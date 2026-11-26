@@ -27,6 +27,10 @@ on:
         description: 'Only upload primary installers (exe/msi/dmg/deb), skip zip/yml/blockmap'
         type: boolean
         default: false
+      require_windows_signing:
+        description: 'Require timestamped Authenticode signatures for Windows release builds from the triggering tag'
+        type: boolean
+        default: false
       openh3_core_run_id:
         description: 'Optional OpenH3 Core Manual Build workflow run id to bundle instead of this checkout'
         type: string
@@ -447,11 +451,34 @@ jobs:
           $LASTEXITCODE = 0
 
           try {
+            $requireSigning = $env:OPENH3_REQUIRE_WINDOWS_SIGNING -eq '1'
+            if ($requireSigning) {
+              if ($env:GITHUB_REF -notlike 'refs/tags/*' -or $env:WINDOWS_BUILD_REF_OVERRIDE) {
+                throw 'Windows release signing requires a tagged build without a checkout override.'
+              }
+              $signer = $env:OPENH3_WINDOWS_CERT_SHA1
+              if ($signer -notmatch '^[0-9A-Fa-f]{40}$') {
+                throw 'Set OPENH3_WINDOWS_CERT_SHA1 to the release signing certificate thumbprint.'
+              }
+              # File-based signing selects its own certificate. Keep the thumbprint for verification.
+              if ($env:WIN_CSC_LINK) { Remove-Item Env:OPENH3_WINDOWS_CERT_SHA1 }
+            }
+
             Write-Host "Running Windows build command: $Command"
             iex $Command
             $BuildExitCode = $LASTEXITCODE
             if ($BuildExitCode -ne 0) {
               throw "Windows build command exited with code $BuildExitCode."
+            }
+            if ($requireSigning) {
+              $version = (node -p "require('./package.json').version").Trim()
+              $arch = $env:npm_config_arch
+              $installer = "out/OpenH3-$version-win-$arch.exe"
+              $unpacked = if ($arch -eq 'x64') { 'out/win-unpacked' } else { "out/win-$arch-unpacked" }
+              if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing installer $installer." }
+              $paths = @("$unpacked/OpenH3.exe")
+              $paths += @(Get-ChildItem out -File | Where-Object Extension -in '.exe', '.msi' | ForEach-Object FullName)
+              & ./scripts/verify-windows-release-signatures.ps1 -Path $paths -SignerThumbprint $signer
             }
             Write-Host "Windows build completed successfully"
           } catch {
@@ -466,6 +493,7 @@ jobs:
           "result=success" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         env:
           WINDOWS_BUILD_COMMAND: ${{ matrix.command }}
+          WINDOWS_BUILD_REF_OVERRIDE: ${{ inputs.ref }}
           OPENH3_BACKEND_RUN_ID: ${{ inputs.openh3_core_run_id || inputs.aioncore_run_id }}
           AIONUI_BACKEND_RUN_ID: ${{ inputs.openh3_core_run_id || inputs.aioncore_run_id }}
           # Node.js memory limit for vite bundling (prevents OOM during build)
@@ -489,6 +517,10 @@ jobs:
           identity: ${{ secrets.IDENTITY }}
           CSC_NAME: ${{ secrets.IDENTITY }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          OPENH3_REQUIRE_WINDOWS_SIGNING: ${{ inputs.require_windows_signing && '1' || '0' }}
+          OPENH3_WINDOWS_CERT_SHA1: ${{ inputs.require_windows_signing && vars.OPENH3_WINDOWS_CERT_SHA1 || '' }}
+          WIN_CSC_LINK: ${{ inputs.require_windows_signing && startsWith(github.ref, 'refs/tags/') && !inputs.ref && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ inputs.require_windows_signing && startsWith(github.ref, 'refs/tags/') && !inputs.ref && secrets.WIN_CSC_KEY_PASSWORD || '' }}
           # Windows build flags / Windows 构建参数
           MSVS_VERSION: 2022
           GYP_MSVS_VERSION: 2022

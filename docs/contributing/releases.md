@@ -32,6 +32,14 @@
 
 参考：[CI](ci.md)、[第三方 NOTICE](../../resources/third-party-licenses/NOTICE.OpenH3.txt)、[源码提供说明](../../resources/third-party-licenses/SOURCE-OFFER.md)。
 
+### Windows 正式安装包签名
+
+正式发布标签的 Windows 构建要求安装包和内部 `OpenH3.exe` 都通过 Authenticode 验证，且带时间戳。使用 Windows 公共信任的代码签名证书，把证书指纹设为 GitHub Repository Variable `OPENH3_WINDOWS_CERT_SHA1`。x64 和 ARM64 构建使用同一证书。
+
+签名证书可由 Windows 签名 runner 的证书存储提供，例如由签名服务的 KSP 连接其硬件保护的私钥。用 `OPENH3_WINDOWS_SIGNING_RUNNER_X64` 和 `OPENH3_WINDOWS_SIGNING_RUNNER_ARM64` 指定对应的 `runs-on` 值，格式为 JSON，例如 `["self-hosted","Windows","X64","release-signing"]`。签名 runner 应仅供受保护的发布工作流使用。若已有可用于 electron-builder 的证书文件凭据，可通过 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 注入，文件本身和私钥不放进仓库。
+
+GitHub 发布前会在干净的 Windows runner 上复验安装包。同步 OSS 时会重新验证已发布文件，再以 SHA-256 确认上传的是同一批文件。首次签名发布应使用新版本，并在干净的 Windows 上从公开下载地址验证下载、发布者显示和覆盖安装。SmartScreen 仍可能对新文件提示信誉不足，签名状态和 SmartScreen 提示应分别记录。[Microsoft SmartScreen 文档](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+
 ## 既有手工入口
 
 继续使用 `🔨 Manual Build`（`.github/workflows/build-manual.yml`），通过显式 `mode` 分开操作，不新增内容发布 workflow：

@@ -187,9 +187,54 @@ jobs:
             done <<< "$FILES"
           } >> $GITHUB_STEP_SUMMARY
 
+  verify-oss-windows-signatures:
+    name: Verify Windows signatures before OSS publishing
+    runs-on: windows-2022
+    if: vars.PUBLISH_OSS_UPDATES == 'true' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false)
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify released Windows installers and record SHA-256
+        id: verify
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          SIGNER_THUMBPRINT: ${{ vars.OPENH3_WINDOWS_CERT_SHA1 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'OSS updates require a stable vMAJOR.MINOR.PATCH tag.'
+          }
+          $release = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json assets
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to list release installers.' }
+          $windowsAssets = @((ConvertFrom-Json ($release -join "`n")).assets | Where-Object name -match '\.(exe|msi)$')
+          if ($windowsAssets.Count -eq 0) {
+            Write-Host 'This release contains no Windows installers.'
+            exit 0
+          }
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir dist --pattern '*.exe' --pattern '*.msi'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows release installers.' }
+          $files = @(Get-ChildItem dist -File | Where-Object Extension -in '.exe', '.msi')
+          if (Compare-Object @($windowsAssets.Name) @($files.Name)) { throw 'Windows release assets changed during verification.' }
+          if ($files.Name -match '[^A-Za-z0-9._-]') { throw 'Unexpected Windows asset filename.' }
+          & ./scripts/verify-windows-release-signatures.ps1 -Path $files.FullName -SignerThumbprint $env:SIGNER_THUMBPRINT
+          'sha256<<EOF' >> $env:GITHUB_OUTPUT
+          foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            "$hash  dist/$($file.Name)" >> $env:GITHUB_OUTPUT
+          }
+          'EOF' >> $env:GITHUB_OUTPUT
+
   distribute-oss:
     name: Publish stable updates to Aliyun OSS
     runs-on: ubuntu-latest
+    needs: verify-oss-windows-signatures
     if: vars.PUBLISH_OSS_UPDATES == 'true' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false)
     permissions:
       contents: read
@@ -238,6 +283,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
+          VERIFIED_WINDOWS_SHA256: ${{ needs.verify-oss-windows-signatures.outputs.sha256 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -253,6 +299,12 @@ jobs:
             --pattern "*.rpm" \
             --pattern "*.blockmap" \
             --pattern "latest*.yml"
+          VERIFIED="$(printf '%s\n' "$VERIFIED_WINDOWS_SHA256" | LC_ALL=C sort)"
+          DOWNLOADED="$(find dist -maxdepth 1 -type f \( -iname '*.exe' -o -iname '*.msi' \) -exec sha256sum {} + | LC_ALL=C sort)"
+          if [[ "$VERIFIED" != "$DOWNLOADED" ]]; then
+            echo "::error::Windows assets do not match the Authenticode-verified release files."
+            exit 1
+          fi
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > dist/release-api.json
           node scripts/build-update-release-index.mjs dist/release-api.json dist/releases.json
           node scripts/validate-update-release-assets.mjs dist "$VERSION"
