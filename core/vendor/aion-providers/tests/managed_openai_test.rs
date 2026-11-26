@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const SENTINEL: &str = "PRIVATE-UPSTREAM-SENTINEL";
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -99,7 +99,7 @@ async fn managed_prefix_preserves_base_path_for_both_protocols() {
 
 #[tokio::test]
 async fn managed_http_errors_are_not_replayed_or_retained() {
-    for status in [500, 502, 429, 401] {
+    for status in [500, 502, 503, 429, 401] {
         let server = server(ResponseTemplate::new(status).set_body_string(SENTINEL)).await;
         let result = timeout(
             DEADLINE,
@@ -114,6 +114,111 @@ async fn managed_http_errors_are_not_replayed_or_retained() {
             matches!(error, ProviderError::Api { status: s, .. } if s == status)
                 || matches!(error, ProviderError::RateLimited { body: None, .. }) && status == 429
         );
+    }
+}
+
+#[tokio::test]
+async fn managed_retries_only_the_gateway_admission_refusal_then_streams_success() {
+    struct AdmissionThenSuccess {
+        refusals_remaining: Mutex<usize>,
+        status: u16,
+        reason: &'static str,
+        stream: String,
+    }
+    impl Respond for AdmissionThenSuccess {
+        fn respond(&self, _: &Request) -> ResponseTemplate {
+            let mut refusals_remaining = self.refusals_remaining.lock().unwrap();
+            if *refusals_remaining > 0 {
+                *refusals_remaining -= 1;
+                return ResponseTemplate::new(self.status).set_body_json(json!({"error": {
+                    "type": "new_api_error", "code": "", "message": format!("{} (request id: fixture-id)", self.reason)
+                }}));
+            }
+            ResponseTemplate::new(200).set_body_raw(self.stream.clone(), "text/event-stream")
+        }
+    }
+    let responses_stream = sse(&[
+        json!({"type":"response.output_text.delta","delta":"ok"}),
+        json!({"type":"response.completed","response":{"output":[]}}),
+    ]);
+    let chat_stream =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    for (mode, status, reason, stream, refusals) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            429,
+            "native_inflight_limit",
+            chat_stream.to_owned(),
+            1,
+        ),
+        (
+            OpenAiApiMode::Responses,
+            503,
+            "native_inference_unavailable",
+            responses_stream,
+            4,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(AdmissionThenSuccess {
+                refusals_remaining: Mutex::new(refusals),
+                status,
+                reason,
+                stream,
+            })
+            .mount(&server)
+            .await;
+        let events = timeout(Duration::from_secs(7), collect(&provider(&server.uri(), mode)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(events.as_slice(), [LlmEvent::TextDelta(text), LlmEvent::Done { .. }] if text == "ok"));
+        let calls = server.received_requests().await.unwrap();
+        assert_eq!(calls.len(), refusals + 1);
+        assert!(calls.iter().all(|call| call.body == calls[0].body));
+    }
+}
+
+#[tokio::test]
+async fn managed_admission_retry_is_bounded_and_honors_long_retry_after() {
+    let admission =
+        json!({"error":{"type":"new_api_error","code":"","message":"native_inflight_limit (request id: fixture-id)"}});
+    for (retry_after, attempts) in [(None, 5), (Some("30"), 1), (Some("Tue, 01 Jan 2030 00:00:00 GMT"), 1)] {
+        let mut response = ResponseTemplate::new(429).set_body_json(&admission);
+        if let Some(seconds) = retry_after {
+            response = response.insert_header("retry-after", seconds);
+        }
+        let server = server(response).await;
+        let error = timeout(
+            Duration::from_secs(7),
+            collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions)),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(error, ProviderError::RateLimited { body: None, .. }));
+        assert_eq!(server.received_requests().await.unwrap().len(), attempts);
+    }
+}
+
+#[tokio::test]
+async fn managed_does_not_replay_mismatched_gateway_errors() {
+    for (status, kind, code) in [
+        (503, "new_api_error", ""),
+        (429, "upstream_error", ""),
+        (429, "new_api_error", "charged"),
+    ] {
+        let server = server(ResponseTemplate::new(status).set_body_json(json!({"error": {
+            "type": kind, "code": code, "message": "native_inflight_limit (request id: fixture-id)"
+        }})))
+        .await;
+        assert!(
+            collect(&provider(&server.uri(), OpenAiApiMode::Responses))
+                .await
+                .is_err()
+        );
+        assert_one(&server).await;
     }
 }
 
@@ -411,7 +516,7 @@ async fn managed_connection_error_values_omit_url() {
     let root = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     let error = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         collect(&provider(&root, OpenAiApiMode::ChatCompletions)),
     )
     .await
@@ -419,6 +524,161 @@ async fn managed_connection_error_values_omit_url() {
     .unwrap_err();
     assert!(matches!(error, ProviderError::Connection(_)));
     assert_safe(&format!("{error:?} {error}"));
+}
+
+#[tokio::test]
+async fn managed_retries_tls_handshake_failures_without_sending_model_http() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("https://{}", listener.local_addr().unwrap());
+    let handshakes = tokio::spawn(async move {
+        for _ in 0..5 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut record_type = [0];
+            socket.read_exact(&mut record_type).await.unwrap();
+            assert_eq!(record_type, [22], "expected a TLS handshake, before any HTTP request");
+            socket
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let error = timeout(
+        Duration::from_secs(7),
+        collect(&provider(&root, OpenAiApiMode::Responses)),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(error, ProviderError::Connection(_)));
+    timeout(DEADLINE, handshakes).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn managed_cancel_before_reading_the_response_deletes_the_original_stream() {
+    let server = server(
+        ResponseTemplate::new(200)
+            .insert_header("x-openh3-stream-resume", "resume_ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            .set_body_raw("", "text/event-stream"),
+    )
+    .await;
+    let provider = provider(&server.uri(), OpenAiApiMode::Responses);
+    drop(provider.stream(&request()).await.unwrap());
+    timeout(DEADLINE, async {
+        loop {
+            let calls = server.received_requests().await.unwrap();
+            if calls.iter().any(|call| call.method.as_str() == "DELETE") {
+                assert_eq!(calls.iter().filter(|call| call.method.as_str() == "POST").count(), 1);
+                let cancel = calls.iter().find(|call| call.method.as_str() == "DELETE").unwrap();
+                assert_eq!(
+                    cancel.url.path(),
+                    "/v1/openh3/streams/resume_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                );
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn managed_responses_reconnects_at_the_exact_byte_offset() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}/hhaiapi", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut initial, _) = listener.accept().await.unwrap();
+        read_request(&mut initial).await;
+        let id = "resume_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let prefix = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"sec";
+        initial.write_all(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-openh3-stream-resume: {id}\r\ncontent-length: 999999\r\n\r\n{prefix}"
+        ).as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(initial);
+
+        let (mut resumed, _) = listener.accept().await.unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            headers.push(resumed.read_u8().await.unwrap());
+        }
+        let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+        assert!(headers.starts_with(&format!(
+            "get /hhaiapi/v1/openh3/streams/{} http/",
+            id.to_ascii_lowercase()
+        )));
+        assert!(headers.contains(&format!("\r\nx-openh3-stream-offset: {}\r\n", prefix.len())));
+        assert!(headers.contains("\r\nauthorization: bearer synthetic-credential\r\n"));
+        let rest = format!(
+            "ond\"}}\n\n{}",
+            sse(&[json!({"type":"response.completed","response":{"output":[]}})])
+        );
+        resumed.write_all(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-openh3-stream-offset: {}\r\ncontent-length: {}\r\n\r\n{rest}",
+            prefix.len(), rest.len(),
+        ).as_bytes()).await.unwrap();
+    });
+    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::Responses)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(events.as_slice(), [LlmEvent::TextDelta(a), LlmEvent::TextDelta(b), LlmEvent::Done { .. }] if a == "first" && b == "second")
+    );
+    timeout(DEADLINE, server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn managed_chat_limits_reconnections_and_never_replays_the_post() {
+    struct StreamReplies(Mutex<usize>);
+    impl Respond for StreamReplies {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            if request.method.as_str() == "DELETE" {
+                return ResponseTemplate::new(204);
+            }
+            if request.method.as_str() == "POST" {
+                return ResponseTemplate::new(200)
+                    .insert_header("x-openh3-stream-resume", "resume_ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                    .set_body_raw(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n",
+                        "text/event-stream",
+                    );
+            }
+            let mut reconnects = self.0.lock().unwrap();
+            *reconnects += 1;
+            let offset = request.headers["x-openh3-stream-offset"].to_str().unwrap();
+            ResponseTemplate::new(200)
+                .insert_header("x-openh3-stream-offset", offset)
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"continued\"}}]}\n\n",
+                    "text/event-stream",
+                )
+        }
+    }
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(StreamReplies(Mutex::new(0)))
+        .mount(&server)
+        .await;
+    let events = timeout(
+        Duration::from_secs(12),
+        collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(events.first(), Some(LlmEvent::TextDelta(text)) if text == "first"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, LlmEvent::TextDelta(_)))
+            .count(),
+        6
+    );
+    assert!(matches!(events.last(), Some(LlmEvent::Error(_))));
+    let calls = server.received_requests().await.unwrap();
+    assert_eq!(calls.iter().filter(|call| call.method.as_str() == "POST").count(), 1);
+    assert_eq!(calls.iter().filter(|call| call.method.as_str() == "GET").count(), 5);
 }
 
 #[tokio::test]

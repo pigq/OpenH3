@@ -430,7 +430,16 @@ private types without Debug/Serialize and the managed authorization HeaderValue
 is marked sensitive.
 
 Verified in `transport.rs` and `stream_runner.rs`: managed clients disable
-redirects, reqwest retries, initial connection/5xx retries and stream resends.
+redirects, reqwest retries, generic initial 5xx retries and model-request resends.
+An initial request may retry up to four times only after a connect failure or
+the native gateway's exact pre-admission refusal, with bounded exponential backoff.
+Verified in `stream_resume.rs`: a gateway-provided resume identifier enables up to
+five authenticated GET reattachments to the original SSE byte stream, preserving
+parser state and partial UTF-8/frame bytes. Reattachment never resubmits the POST.
+It requires an explicitly enabled compatible gateway and the original process's
+bounded buffer. A receiver dropped before completion sends DELETE to cancel the
+original request. Completion disarms cancellation. A gateway restart, expired
+buffer, rejected offset or upstream generation failure remains a terminal error.
 They use a 15-second connection timeout and a 120-second per-read idle timeout,
 with no total generation deadline. Non-success response bodies are dropped
 without reading or allocating their contents. The existing bounded 64 KiB

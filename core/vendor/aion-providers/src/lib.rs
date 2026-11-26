@@ -14,6 +14,7 @@ pub mod provider;
 pub mod retry;
 pub(crate) mod stream_diagnostics;
 pub(crate) mod stream_process;
+pub(crate) mod stream_resume;
 pub(crate) mod stream_runner;
 #[cfg(test)]
 pub(crate) mod test_support;
