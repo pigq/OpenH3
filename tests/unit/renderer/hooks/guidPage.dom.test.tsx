@@ -13,6 +13,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LayoutContext } from '@/renderer/hooks/context/LayoutContext';
 import { COMFY_FAMILIES } from '@/renderer/pages/guid/Creation/comfyDraft';
+import type { ModelCenterEntry } from '@/renderer/pages/guid/Creation/modelCenterEntry';
 
 const {
   modelSelectionMock,
@@ -507,25 +508,83 @@ describe('GuidPage', () => {
     );
   });
 
-  it.each(COMFY_FAMILIES)('drafts only the short Skill instruction for $name without sending', ({ family, name }) => {
+  it.each(COMFY_FAMILIES.filter(({ family }) => !['h3', 'flux-3-image-klein'].includes(family)))(
+    'drafts only the short Skill instruction for $name without sending',
+    ({ family, name }) => {
+      locationMock.pathname = '/ai-creation';
+      guidInputMock.setInput.mockClear();
+      sendMock.sendMessageHandler.mockClear();
+      render(<GuidPage />);
+      const card = screen.getByRole('region', { name });
+      fireEvent.click(within(card).getByRole('button', { name: 'guid.comfy.actions.install' }));
+      expect(guidInputMock.setInput).toHaveBeenCalledExactlyOnceWith('guid.comfy.prompts.install');
+      expect(capturedGuidSendDeps.at(-1)?.creationIntent).toEqual({
+        family,
+        intent: 'install',
+        profileId: undefined,
+        requestId: expect.any(String),
+      });
+      expect(capturedGuidInputCardProps.at(-1)?.focusRequestKey).toBeTruthy();
+      const controls = capturedGuidActionRowProps.at(-1)?.creationControls as React.ReactElement;
+      const target = render(controls);
+      expect(target.getByTestId('creation-install-target').textContent).toContain(name);
+      expect(target.queryByTestId('creation-model-selector')).toBeNull();
+      expect(sendMock.sendMessageHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  it('prepares the H3 card through its pinned model-center handoff before any send', async () => {
+    locationMock.pathname = '/ai-creation';
+    guidInputMock.setInput.mockClear();
+    sendMock.sendMessageHandler.mockClear();
+    const { rerender } = render(<GuidPage />);
+    const card = screen.getByRole('region', { name: 'H3' });
+    fireEvent.click(within(card).getByRole('button', { name: 'guid.comfy.actions.install' }));
+    expect(navigateMock).toHaveBeenCalledExactlyOnceWith('/ai-creation', {
+      replace: true,
+      state: {
+        modelCenterEntry: {
+          token: expect.any(String),
+          action: 'install',
+          intent: { family: 'h3', intent: 'install', profileId: undefined, requestId: expect.any(String) },
+        },
+      },
+    });
+    expect(guidInputMock.setInput).not.toHaveBeenCalled();
+    expect(sendMock.sendMessageHandler).not.toHaveBeenCalled();
+
+    const navigation = navigateMock.mock.calls[0][1] as { state: { modelCenterEntry: ModelCenterEntry } };
+    locationMock.state = navigation.state;
+    locationMock.key = 'h3-model-center-entry';
+    rerender(<GuidPage />);
+    await waitFor(() =>
+      expect(capturedGuidSendDeps.at(-1)?.creationIntent).toMatchObject({
+        family: 'h3',
+        intent: 'install',
+        requestId:
+          navigation.state.modelCenterEntry.action === 'install'
+            ? navigation.state.modelCenterEntry.intent.requestId
+            : undefined,
+        pinnedInstallInput: 'guid.comfy.prompts.install',
+      })
+    );
+    expect(guidInputMock.setInput).toHaveBeenCalledExactlyOnceWith('guid.comfy.prompts.install');
+    const controls = capturedGuidActionRowProps.at(-1)?.creationControls as React.ReactElement;
+    const target = render(controls);
+    expect(target.getByTestId('creation-install-target').textContent).toContain('H3');
+    expect(target.queryByTestId('creation-model-selector')).toBeNull();
+    expect(sendMock.sendMessageHandler).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a fresh gated FLUX installation from the creation gallery', () => {
     locationMock.pathname = '/ai-creation';
     guidInputMock.setInput.mockClear();
     sendMock.sendMessageHandler.mockClear();
     render(<GuidPage />);
-    const card = screen.getByRole('region', { name });
-    fireEvent.click(within(card).getByRole('button', { name: 'guid.comfy.actions.install' }));
-    expect(guidInputMock.setInput).toHaveBeenCalledExactlyOnceWith('guid.comfy.prompts.install');
-    expect(capturedGuidSendDeps.at(-1)?.creationIntent).toEqual({
-      family,
-      intent: 'install',
-      profileId: undefined,
-      requestId: expect.any(String),
-    });
-    expect(capturedGuidInputCardProps.at(-1)?.focusRequestKey).toBeTruthy();
-    const controls = capturedGuidActionRowProps.at(-1)?.creationControls as React.ReactElement;
-    const target = render(controls);
-    expect(target.getByTestId('creation-install-target').textContent).toContain(name);
-    expect(target.queryByTestId('creation-model-selector')).toBeNull();
+
+    expect(screen.queryByRole('region', { name: 'FLUX 3 Image Klein' })).not.toBeInTheDocument();
+    expect(navigateMock).not.toHaveBeenCalled();
+    expect(guidInputMock.setInput).not.toHaveBeenCalled();
     expect(sendMock.sendMessageHandler).not.toHaveBeenCalled();
   });
 
