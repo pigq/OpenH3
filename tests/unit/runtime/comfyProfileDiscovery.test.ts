@@ -14,7 +14,7 @@ let temporary: string;
 let root: string;
 let python: string;
 beforeEach(() => {
-  temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'comfy-discovery-'));
+  temporary = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'comfy-discovery-')));
   root = path.join(temporary, 'ComfyUI');
   python = path.join(root, '.venv', 'Scripts', 'python.exe');
   fs.mkdirSync(path.dirname(python), { recursive: true });
