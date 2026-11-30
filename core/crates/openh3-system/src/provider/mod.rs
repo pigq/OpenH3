@@ -14,17 +14,44 @@ use crate::error::SystemError;
 pub struct ProviderService {
     repo: Arc<dyn IProviderRepository>,
     encryption_key: [u8; 32],
+    cloud_account: Option<Arc<cloud_account::CloudAccountService>>,
 }
 
 impl ProviderService {
     pub fn new(repo: Arc<dyn IProviderRepository>, encryption_key: [u8; 32]) -> Self {
-        Self { repo, encryption_key }
+        Self {
+            repo,
+            encryption_key,
+            cloud_account: None,
+        }
+    }
+
+    pub fn with_cloud_account(mut self, service: Arc<cloud_account::CloudAccountService>) -> Self {
+        self.cloud_account = Some(service);
+        self
     }
 
     /// List providers, exposing API keys only for user-configured BYOK rows.
     pub async fn list(&self, user_id: &str) -> Result<Vec<ProviderResponse>, SystemError> {
         let rows = self.repo.list(user_id).await?;
-        rows.into_iter().map(|row| self.row_to_response(row)).collect()
+        let mut responses: Vec<_> = rows
+            .into_iter()
+            .map(|row| self.row_to_response(row))
+            .collect::<Result<_, _>>()?;
+        if let Some(service) = &self.cloud_account
+            && responses
+                .iter()
+                .any(|row| row.enabled && row.managed_by.as_deref() == Some("cloud_account"))
+        {
+            let active_provider = service.active_provider_id(user_id).await?;
+            for row in &mut responses {
+                // Keep inactive identities available for historical model references.
+                if row.managed_by.as_deref() == Some("cloud_account") {
+                    row.enabled &= active_provider.as_deref() == Some(row.id.as_str());
+                }
+            }
+        }
+        Ok(responses)
     }
 
     /// Create a new provider. The API key is encrypted before storage.

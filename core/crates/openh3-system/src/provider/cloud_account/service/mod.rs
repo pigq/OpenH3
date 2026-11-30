@@ -88,6 +88,25 @@ impl CloudAccountService {
     pub(super) fn gateway(&self) -> Result<&Gateway> {
         self.gateway.as_ref().filter(|_| self.enabled).ok_or(Error::Policy)
     }
+
+    /// Read the local grant that can back a selectable provider. This does not
+    /// refresh credentials, perform network requests or mutate historical rows.
+    pub(in crate::provider) async fn active_provider_id(
+        &self,
+        owner: &str,
+    ) -> std::result::Result<Option<String>, openh3_db::DbError> {
+        let Ok(gateway) = self.gateway() else {
+            return Ok(None);
+        };
+        let Some(row) = self.repo.load(owner, gateway.issuer()).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .decode(&row)
+            .ok()
+            .filter(|stored| stored.inference_key.is_some() && stored.credentials.session_expires_at > now())
+            .map(|stored| stored.provider_id))
+    }
     pub(super) async fn policy(&self) -> Result<Capabilities> {
         let policy: Capabilities = self.gateway()?.get("capabilities", None).await?;
         Self::validate_policy(&policy)?;
