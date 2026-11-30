@@ -11,7 +11,7 @@ import { installationEnvironments } from '@/process/services/media/comfy/plannin
 
 let root: string;
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'comfy-application-paths-'));
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'comfy-application-paths-')));
 });
 afterEach(() => {
   vi.restoreAllMocks();
