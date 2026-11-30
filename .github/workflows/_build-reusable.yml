@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       require_windows_signing:
-        description: 'Require timestamped Authenticode signatures for Windows release builds from the triggering tag'
+        description: 'Require timestamped Authenticode signatures; the release caller defaults to required unless explicitly opted out'
         type: boolean
         default: false
       openh3_core_run_id:
@@ -479,6 +479,8 @@ jobs:
               $paths = @("$unpacked/OpenH3.exe")
               $paths += @(Get-ChildItem out -File | Where-Object Extension -in '.exe', '.msi' | ForEach-Object FullName)
               & ./scripts/verify-windows-release-signatures.ps1 -Path $paths -SignerThumbprint $signer
+            } elseif ($env:GITHUB_REF -like 'refs/tags/*' -and -not $env:WINDOWS_BUILD_REF_OVERRIDE) {
+              Write-Warning 'Unsigned Windows release explicitly enabled. Publisher verification and SmartScreen reputation are not provided by this build.'
             }
             Write-Host "Windows build completed successfully"
           } catch {

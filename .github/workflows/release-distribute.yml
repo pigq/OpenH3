@@ -188,7 +188,7 @@ jobs:
           } >> $GITHUB_STEP_SUMMARY
 
   verify-oss-windows-signatures:
-    name: Verify Windows signatures before OSS publishing
+    name: Verify Windows assets and signing policy before OSS publishing
     runs-on: windows-2022
     if: vars.PUBLISH_OSS_UPDATES == 'true' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false)
     permissions:
@@ -206,6 +206,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           SIGNER_THUMBPRINT: ${{ vars.OPENH3_WINDOWS_CERT_SHA1 }}
+          REQUIRE_WINDOWS_SIGNING: ${{ vars.OPENH3_REQUIRE_WINDOWS_SIGNING != 'false' && '1' || '0' }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
@@ -223,7 +224,11 @@ jobs:
           $files = @(Get-ChildItem dist -File | Where-Object Extension -in '.exe', '.msi')
           if (Compare-Object @($windowsAssets.Name) @($files.Name)) { throw 'Windows release assets changed during verification.' }
           if ($files.Name -match '[^A-Za-z0-9._-]') { throw 'Unexpected Windows asset filename.' }
-          & ./scripts/verify-windows-release-signatures.ps1 -Path $files.FullName -SignerThumbprint $env:SIGNER_THUMBPRINT
+          if ($env:REQUIRE_WINDOWS_SIGNING -ne '0') {
+            & ./scripts/verify-windows-release-signatures.ps1 -Path $files.FullName -SignerThumbprint $env:SIGNER_THUMBPRINT
+          } else {
+            Write-Warning 'Unsigned Windows release explicitly enabled. Exact asset hashes remain required before OSS publishing.'
+          }
           'sha256<<EOF' >> $env:GITHUB_OUTPUT
           foreach ($file in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
@@ -302,7 +307,7 @@ jobs:
           VERIFIED="$(printf '%s\n' "$VERIFIED_WINDOWS_SHA256" | LC_ALL=C sort)"
           DOWNLOADED="$(find dist -maxdepth 1 -type f \( -iname '*.exe' -o -iname '*.msi' \) -exec sha256sum {} + | LC_ALL=C sort)"
           if [[ "$VERIFIED" != "$DOWNLOADED" ]]; then
-            echo "::error::Windows assets do not match the Authenticode-verified release files."
+            echo "::error::Windows assets do not match the verified release files."
             exit 1
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > dist/release-api.json

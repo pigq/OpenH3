@@ -34,7 +34,11 @@
 
 ### Windows 正式安装包签名
 
-正式发布标签的 Windows 构建要求安装包和内部 `OpenH3.exe` 都通过 Authenticode 验证，且带时间戳。使用 Windows 公共信任的代码签名证书，把证书指纹设为 GitHub Repository Variable `OPENH3_WINDOWS_CERT_SHA1`。x64 和 ARM64 构建使用同一证书。
+正式发布标签的 Windows 构建默认要求安装包和内部 `OpenH3.exe` 都通过 Authenticode 验证，且带时间戳。`OPENH3_REQUIRE_WINDOWS_SIGNING` 仓库变量未设置或不是字符串 `false` 时，保持此要求。使用 Windows 公共信任的代码签名证书，把证书指纹设为 GitHub Repository Variable `OPENH3_WINDOWS_CERT_SHA1`。x64 和 ARM64 构建使用同一证书。
+
+证书尚未配置、且维护者明确决定先发布未签名版本时，可以将 GitHub Repository Variable `OPENH3_REQUIRE_WINDOWS_SIGNING` 显式设为字符串 `false`。此例外同时作用于正式 Windows 构建、干净 runner 复验及 OSS 发布前复验；三个流程都会保留未签名警告。安装包存在性、发布附件集合及 SHA-256 一致性、OSS 下载响应头、不可变文件和更新指针检查继续执行，不能用此变量跳过。发布说明必须写明未签名，Windows 或浏览器仍可能提示未知发布者或不信任；HTTPS 下载域名不替代代码签名。
+
+后续接入企业证书时，配置证书与签名 runner，并将 `OPENH3_REQUIRE_WINDOWS_SIGNING` 改为 `true`（或删除该变量），再用新版本验证完整签名发布。不要覆盖已发布的同版本安装包。
 
 签名证书可由 Windows 签名 runner 的证书存储提供，例如由签名服务的 KSP 连接其硬件保护的私钥。用 `OPENH3_WINDOWS_SIGNING_RUNNER_X64` 和 `OPENH3_WINDOWS_SIGNING_RUNNER_ARM64` 指定对应的 `runs-on` 值，格式为 JSON，例如 `["self-hosted","Windows","X64","release-signing"]`。签名 runner 应仅供受保护的发布工作流使用。若已有可用于 electron-builder 的证书文件凭据，可通过 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 注入，文件本身和私钥不放进仓库。
 
