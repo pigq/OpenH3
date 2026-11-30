@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import yaml from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -11,6 +12,139 @@ const shellPath = (value) =>
   value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
 const workflow = yaml.load(fs.readFileSync('.github/workflows/release-distribute.yml', 'utf8'));
 const publishStep = workflow.jobs['distribute-oss'].steps.find((step) => step.name.startsWith('Upload verified'));
+const releaseWorkflow = yaml.load(fs.readFileSync('.github/workflows/build-and-release.yml', 'utf8'));
+const signingRequired = (expression, value, ref = 'refs/tags/v3.1.4') =>
+  runInNewContext(expression.replace(/^\s*\$\{\{|\}\}\s*$/g, ''), {
+    github: { ref },
+    vars: { OPENH3_REQUIRE_WINDOWS_SIGNING: value },
+    startsWith: (text, prefix) => text.startsWith(prefix),
+  });
+const powershell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+const hasPowerShell =
+  process.platform === 'win32' && spawnSync(powershell, ['-NoProfile', '-Command', 'exit 0']).status === 0;
+const verificationFixture = (script, setup = '') => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openh3-windows-release-policy-'));
+  roots.add(root);
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.copyFileSync(
+    'scripts/verify-windows-release-signatures.ps1',
+    path.join(root, 'scripts/verify-windows-release-signatures.ps1')
+  );
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '3.1.4' }));
+  const file = path.join(root, 'verify.ps1');
+  fs.writeFileSync(file, "$ErrorActionPreference = 'Stop'\n" + setup + '\n' + script);
+  // A PowerShell 7 parent can otherwise make Windows PowerShell load incompatible modules.
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath')
+  );
+  return {
+    root,
+    run: (required = '0') =>
+      spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', file], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...environment,
+          REQUIRE_WINDOWS_SIGNING: required,
+          SIGNER_THUMBPRINT: '0'.repeat(40),
+          GITHUB_OUTPUT: path.join(root, 'outputs.txt'),
+          GITHUB_REPOSITORY: 'pigq/OpenH3',
+          TAG: 'v3.1.4',
+        },
+      }),
+  };
+};
+
+describe('explicit Windows release signing policy', () => {
+  it.each([
+    [undefined, true],
+    ['', true],
+    ['true', true],
+    ['false', false],
+    ['invalid', true],
+  ])('keeps signing required unless the repository explicitly opts out: %s', (value, required) => {
+    const buildPolicy = releaseWorkflow.jobs['build-pipeline'].with.require_windows_signing;
+    expect(signingRequired(buildPolicy, value)).toBe(required);
+    for (const step of [
+      releaseWorkflow.jobs['verify-release-windows'].steps.find((item) => item.run),
+      workflow.jobs['verify-oss-windows-signatures'].steps.find((item) => item.id === 'verify'),
+    ]) {
+      expect(signingRequired(step.env.REQUIRE_WINDOWS_SIGNING, value)).toBe(required ? '1' : '0');
+    }
+    expect(signingRequired(buildPolicy, value, 'refs/heads/dev')).toBe(false);
+  });
+
+  it('retains installer presence and exact OSS byte checks when signing is explicitly disabled', () => {
+    const verify = workflow.jobs['verify-oss-windows-signatures'];
+    expect(workflow.jobs['distribute-oss'].needs).toBe('verify-oss-windows-signatures');
+    expect(verify.if).not.toContain('OPENH3_REQUIRE_WINDOWS_SIGNING');
+    const script = verify.steps.find((item) => item.id === 'verify').run;
+    expect(script).toContain('Windows release assets changed during verification.');
+    expect(script).toContain("if ($env:REQUIRE_WINDOWS_SIGNING -ne '0')");
+    expect(script.indexOf("'sha256<<EOF'")).toBeGreaterThan(
+      script.indexOf('Unsigned Windows release explicitly enabled')
+    );
+    expect(script).toContain('Get-FileHash -Algorithm SHA256');
+    const download = workflow.jobs['distribute-oss'].steps.find(
+      (step) => step.name === 'Download and validate release assets'
+    );
+    expect(download.run).toContain('VERIFIED_WINDOWS_SHA256');
+    expect(download.run).toContain('sha256sum');
+    expect(download.run).toContain('Windows assets do not match the verified release files.');
+    const clean = releaseWorkflow.jobs['verify-release-windows'];
+    expect(clean.if).not.toContain('OPENH3_REQUIRE_WINDOWS_SIGNING');
+    expect(clean.steps.find((step) => step.run).run).toContain('Missing installer');
+  });
+
+  it.skipIf(!hasPowerShell)('checks both installer architectures even for the explicit unsigned release', () => {
+    const step = releaseWorkflow.jobs['verify-release-windows'].steps.find((item) => item.run);
+    const f = verificationFixture(step.run);
+    for (const arch of ['x64', 'arm64']) {
+      const directory = path.join(f.root, 'windows-release', 'windows-build-' + arch);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, `OpenH3-3.1.4-win-${arch}.exe`), 'unsigned fixture');
+    }
+    const unsigned = f.run('0');
+    expect(unsigned.status, unsigned.stderr).toBe(0);
+    const signed = f.run('1');
+    expect(signed.status).not.toBe(0);
+    expect(signed.stderr).toContain('requires a valid embedded Authenticode signature');
+    fs.rmSync(path.join(f.root, 'windows-release/windows-build-arm64/OpenH3-3.1.4-win-arm64.exe'));
+    const missing = f.run('0');
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toContain('Missing installer');
+  });
+
+  it.skipIf(!hasPowerShell)(
+    'records exact unsigned asset hashes for OSS while signed mode rejects unsigned files',
+    () => {
+      const step = workflow.jobs['verify-oss-windows-signatures'].steps.find((item) => item.id === 'verify');
+      const f = verificationFixture(
+        step.run,
+        `
+function gh {
+  $global:LASTEXITCODE = 0
+  if ($args[1] -eq 'view') { return '{"assets":[{"name":"OpenH3-3.1.4-win-x64.exe"}]}' }
+  New-Item -ItemType Directory -Path dist -Force | Out-Null
+  [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/OpenH3-3.1.4-win-x64.exe'), 'unsigned fixture')
+}
+`
+      );
+      const unsigned = f.run('0');
+      expect(unsigned.status, unsigned.stderr).toBe(0);
+      const output = fs.readFileSync(
+        path.join(f.root, 'outputs.txt'),
+        process.platform === 'win32' ? 'utf16le' : 'utf8'
+      );
+      expect(output).toMatch(/[a-f0-9]{64}  dist\/OpenH3-3\.1\.4-win-x64\.exe/);
+      fs.rmSync(path.join(f.root, 'outputs.txt'));
+      const signed = f.run('1');
+      expect(signed.status).not.toBe(0);
+      expect(signed.stderr).toContain('requires a valid embedded Authenticode signature');
+      expect(fs.existsSync(path.join(f.root, 'outputs.txt'))).toBe(false);
+    }
+  );
+});
 
 const fixture = () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openh3-oss-publish-'));
