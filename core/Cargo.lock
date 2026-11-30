@@ -258,6 +258,7 @@ dependencies = [
  "aws-sdk-sts",
  "aws-sigv4",
  "base64",
+ "bytes",
  "chrono",
  "dirs",
  "futures",

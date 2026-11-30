@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 use aion_types::llm::LlmRequest;
 use futures::StreamExt;
 use reqwest::ResponseBuilderExt;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 use serde_json::Value;
 
 use crate::bedrock::BedrockTransportState;
@@ -14,10 +16,19 @@ use crate::projector::{
 };
 use crate::retry::MAX_STREAM_RETRIES;
 use crate::stream_process::StreamDecoder;
+use crate::stream_resume::{RESUME_HEADER, StreamResume};
 use crate::stream_runner::RetryPolicy;
 use crate::vertex::VertexTransportState;
 
 const MAX_JSON_ERROR_INSPECTION_BYTES: usize = 64 * 1024;
+const MANAGED_RETRY_BACKOFFS: [Duration; 4] = [
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+const MANAGED_RETRY_WAIT_BUDGET: Duration = Duration::from_secs(4);
+const MANAGED_RETRY_START_WINDOW: Duration = Duration::from_secs(10);
 
 /// Private response marker: never selected by upstream payload or headers.
 #[derive(Clone, Copy)]
@@ -116,6 +127,9 @@ impl OpenAiTransport {
         }
         headers.insert(AUTHORIZATION, auth);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if self.managed && body.get("stream").and_then(Value::as_bool) == Some(true) {
+            headers.insert(RESUME_HEADER, HeaderValue::from_static("1"));
+        }
 
         Ok(ProjectedHttpRequest {
             url: join_base_url_and_api_path(&self.base_url, compat.openai_api_path()),
@@ -131,6 +145,11 @@ impl OpenAiTransport {
             return send_projected_json_request_with_policy(&self.client, request, true)
                 .await
                 .map(|mut response| {
+                    if let Some(resume) =
+                        StreamResume::from_response(&response, &self.client, &self.base_url, &self.api_key)
+                    {
+                        response.extensions_mut().insert(resume);
+                    }
                     response.extensions_mut().insert(ManagedResponse);
                     response
                 })
@@ -332,21 +351,18 @@ async fn send_projected_json_request_with_policy(
     } = request;
 
     let builder = client.post(&url).headers(headers);
-    let response = match body_bytes {
-        Some(bytes) => builder.body(bytes).send().await?,
-        None => builder.json(&body).send().await?,
+    let builder = match body_bytes {
+        Some(bytes) => builder.body(bytes),
+        None => builder.json(&body),
+    };
+    let response = if managed {
+        send_managed_request(builder, tool_wire_shape).await?
+    } else {
+        builder.send().await?
     };
 
     let status = response.status();
     if !status.is_success() {
-        if managed {
-            // Only the native gateway's exact HTTP/code pair is account evidence.
-            // All other status/body combinations retain the generic safe error.
-            if status.as_u16() == 402 && is_native_balance_refusal(response).await {
-                return Err(ProviderError::ManagedInsufficientBalance);
-            }
-            return Err(map_common_status(status.as_u16(), String::new(), tool_wire_shape).managed());
-        }
         let body_text = response.text().await.unwrap_or_default();
         return Err(map_common_status(status.as_u16(), body_text, tool_wire_shape));
     }
@@ -359,7 +375,110 @@ async fn send_projected_json_request_with_policy(
     Ok(response)
 }
 
-async fn is_native_balance_refusal(mut response: reqwest::Response) -> bool {
+async fn send_managed_request(
+    mut builder: reqwest::RequestBuilder,
+    tool_wire_shape: ResolvedToolWireShape,
+) -> Result<reqwest::Response, ProviderError> {
+    let mut backoffs = MANAGED_RETRY_BACKOFFS.into_iter();
+    let mut wait_budget = MANAGED_RETRY_WAIT_BUDGET;
+    let retry_deadline = tokio::time::Instant::now() + MANAGED_RETRY_START_WINDOW;
+    loop {
+        let backoff = backoffs.next();
+        let retry = backoff.zip(builder.try_clone());
+        let (failure, delay) = match builder.send().await {
+            Ok(response) if response.status().is_success() => return Ok(response),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let delay = match (retry.as_ref(), status) {
+                    (_, 402) => {
+                        // Only the native gateway's exact HTTP/code pair is account evidence.
+                        if read_managed_error_body(response).await.is_some_and(|body| {
+                            body.pointer("/error/code").and_then(Value::as_str) == Some("native_insufficient_balance")
+                        }) {
+                            return Err(ProviderError::ManagedInsufficientBalance);
+                        }
+                        None
+                    }
+                    (Some((backoff, _)), 429 | 503) => managed_admission_retry_delay(response, *backoff).await,
+                    _ => None,
+                };
+                (
+                    map_common_status(status, String::new(), tool_wire_shape).managed(),
+                    delay,
+                )
+            }
+            Err(error) => {
+                // A connect failure happens before sending the model request.
+                let delay = backoff.filter(|_| error.is_connect());
+                (ProviderError::Http(error), delay)
+            }
+        };
+
+        // Limit the start of retries without timing out a request that may already be executing.
+        let delay =
+            delay.filter(|delay| *delay <= wait_budget && tokio::time::Instant::now() + *delay < retry_deadline);
+        let (Some((_, next_builder)), Some(delay)) = (retry, delay) else {
+            return Err(failure);
+        };
+        tracing::debug!(
+            remaining_retries = backoffs.len(),
+            "retrying managed model request before admission"
+        );
+        wait_budget -= delay;
+        tokio::time::sleep(delay).await;
+        if tokio::time::Instant::now() >= retry_deadline {
+            return Err(failure);
+        }
+        builder = next_builder;
+    }
+}
+
+async fn managed_admission_retry_delay(response: reqwest::Response, backoff: Duration) -> Option<Duration> {
+    let reason = match response.status().as_u16() {
+        429 => "native_inflight_limit (request id: ",
+        503 => "native_inference_unavailable (request id: ",
+        _ => return None,
+    };
+    let delay = match response.headers().get(RETRY_AFTER) {
+        Some(value) => {
+            let value = value.to_str().ok()?;
+            let requested = if let Ok(seconds) = value.parse::<u64>() {
+                Duration::from_secs(seconds)
+            } else {
+                chrono::DateTime::parse_from_rfc2822(value)
+                    .ok()?
+                    .signed_duration_since(chrono::Utc::now())
+                    .to_std()
+                    .unwrap_or_default()
+            };
+            backoff.max(requested)
+        }
+        None => backoff,
+    };
+    if delay > MANAGED_RETRY_WAIT_BUDGET {
+        return None;
+    }
+
+    // Only these native gateway refusals occur before relay or charging.
+    let body = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
+        .await
+        .ok()??;
+    let error = body.get("error")?;
+    let request_id = error
+        .get("message")?
+        .as_str()?
+        .strip_prefix(reason)?
+        .strip_suffix(')')?;
+    (error.get("type")?.as_str()? == "new_api_error"
+        && error.get("code")?.as_str()?.is_empty()
+        && !request_id.is_empty()
+        && request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    .then_some(delay)
+}
+
+async fn read_managed_error_body(mut response: reqwest::Response) -> Option<Value> {
     let mut bytes = Vec::new();
     loop {
         match response.chunk().await {
@@ -367,11 +486,10 @@ async fn is_native_balance_refusal(mut response: reqwest::Response) -> bool {
                 bytes.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            _ => return false,
+            _ => return None,
         }
     }
-    serde_json::from_slice::<Value>(&bytes)
-        .is_ok_and(|body| body.pointer("/error/code").and_then(Value::as_str) == Some("native_insufficient_balance"))
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn is_json_response(response: &reqwest::Response) -> bool {

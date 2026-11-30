@@ -10,6 +10,7 @@ use crate::framing::{FrameKind, SseBlockFramer, SseLineFramer, Utf8StreamDecoder
 use crate::openai::StreamState as OpenAiStreamState;
 use crate::parser::{AnthropicParser, OpenAiParser, OpenAiResponsesParser, ResponseParser};
 use crate::stream_diagnostics::StreamTermination;
+use crate::stream_resume::OpenAiStreamBody;
 use crate::stream_runner::StreamOutcome;
 use crate::transport::ManagedResponse;
 
@@ -42,15 +43,13 @@ pub(crate) async fn process_openai_responses_sse_stream(
     response: reqwest::Response,
     tx: &mpsc::Sender<LlmEvent>,
 ) -> StreamOutcome {
-    use futures::StreamExt;
-
     let parser = OpenAiResponsesParser;
     let mut state = parser.new_state();
     let mut framer = SseLineFramer::default();
     let mut decoder = Utf8StreamDecoder::default();
     let managed = response.extensions().get::<ManagedResponse>().is_some();
     state.managed = managed;
-    let mut stream = response.bytes_stream();
+    let mut stream = OpenAiStreamBody::new(response);
     let mut emitted_content = false;
 
     while let Some(chunk) = stream.next().await {
@@ -84,6 +83,7 @@ pub(crate) async fn process_openai_responses_sse_stream(
                 }
             }
             if state.is_terminal() {
+                stream.completed();
                 return StreamOutcome::Ok;
             }
         }
@@ -109,6 +109,7 @@ pub(crate) async fn process_openai_responses_sse_stream(
             }
         }
         if state.is_terminal() {
+            stream.completed();
             return StreamOutcome::Ok;
         }
     }
@@ -147,8 +148,6 @@ pub(crate) async fn process_openai_sse_stream(
     tx: &mpsc::Sender<LlmEvent>,
     auto_tool_id: bool,
 ) -> StreamOutcome {
-    use futures::StreamExt;
-
     let parser = OpenAiParser { auto_tool_id };
     let mut state = parser.new_state();
     let managed = response.extensions().get::<ManagedResponse>().is_some();
@@ -165,7 +164,7 @@ pub(crate) async fn process_openai_sse_stream(
     let started_at = Instant::now();
     let mut framer = SseLineFramer::default();
     let mut decoder = Utf8StreamDecoder::default();
-    let mut stream = response.bytes_stream();
+    let mut stream = OpenAiStreamBody::new(response);
     // Only visible answer content (text/tool calls) blocks a stream retry;
     // a turn that produced nothing but reasoning deltas is safe to re-run.
     let mut emitted_answer = false;
@@ -200,6 +199,7 @@ pub(crate) async fn process_openai_sse_stream(
                 return outcome;
             }
             if is_done {
+                stream.completed();
                 state.emit_diagnostics(StreamTermination::Done, started_at.elapsed());
                 return StreamOutcome::Ok;
             }
@@ -226,6 +226,7 @@ pub(crate) async fn process_openai_sse_stream(
             return outcome;
         }
         if is_done {
+            stream.completed();
             state.emit_diagnostics(StreamTermination::Done, started_at.elapsed());
             return StreamOutcome::Ok;
         }
@@ -245,6 +246,7 @@ pub(crate) async fn process_openai_sse_stream(
     }
 
     if emitted_done {
+        stream.completed();
         state.emit_diagnostics(StreamTermination::Eof, started_at.elapsed());
         return StreamOutcome::Ok;
     }

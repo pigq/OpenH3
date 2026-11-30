@@ -20,13 +20,14 @@ pub struct OpenAIProvider {
 }
 
 impl OpenAIProvider {
-    /// Construct a managed paid transport with no client/provider replay.
+    /// Construct a managed paid transport without replaying accepted model requests.
     ///
     /// `issuer_root` must be a trusted, validated issuer origin supplied by the
     /// caller. The explicit catalog mode selects the fixed `/v1` endpoint;
     /// compatibility overrides cannot redirect it. This does not constrain
     /// gateway retries or the caller's higher-level agent retry policy.
-    /// Dropping the stream receiver cancels even a silent upstream response.
+    /// A gateway may opt into byte-exact stream reattachment. Dropping the stream
+    /// receiver cancels even a silent upstream response.
     pub fn new_managed(
         api_key: &str,
         issuer_root: &str,
