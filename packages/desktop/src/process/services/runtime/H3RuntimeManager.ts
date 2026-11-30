@@ -169,6 +169,21 @@ export class H3RuntimeManager {
     this.process?.kill();
     this.process = undefined;
   }
+  /** Stop the managed child only after its queue is idle. Leave other listeners to their owners. */
+  async stopOwnedWhenIdle(confirmIdle: () => Promise<void>, signal: AbortSignal): Promise<void> {
+    if (this.startup) throw new Error('H3_RUNTIME_BUSY');
+    const child = this.process;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    await confirmIdle();
+    signal.throwIfAborted();
+    if (child === this.process) child.kill();
+    const deadline = Date.now() + 5000;
+    while (child.exitCode === null && child.signalCode === null) {
+      if (Date.now() >= deadline) throw new Error('H3_RUNTIME_STOP_TIMEOUT');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (child === this.process) this.process = undefined;
+  }
   installStatus(): H3PortableInstallStatus {
     return new H3PortableInstaller({ bundleRoot: this.options.bundleRoot }).status();
   }

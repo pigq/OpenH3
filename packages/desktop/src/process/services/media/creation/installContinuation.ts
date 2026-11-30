@@ -12,7 +12,7 @@ const conversationSchema = z.object({
   extra: z.object({
     creation_request: z.object({
       requestId: z.string(),
-      installationMode: z.literal('agent').optional(),
+      installationMode: z.enum(['agent', 'pinned']).optional(),
       intent: z.string(),
       id: z.string().optional(),
       profileId: z.string().optional(),

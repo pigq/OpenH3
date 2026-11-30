@@ -173,6 +173,27 @@ describe('local model center planning', () => {
     });
   });
 
+  it('withdraws new FLUX downloads and retains its installed model', () => {
+    const family = 'flux-3-image-klein';
+    const blocked = candidate(family, 4);
+    const publicModel = candidate('z-image');
+    const result = evaluate([blocked, publicModel]);
+    expect(result.models.map((model) => model.family)).toEqual([publicModel.family]);
+    expect(result.recommendations.map((model) => model.family)).toEqual([publicModel.family]);
+
+    const saved = { ...profile(root()), family };
+    const installed = evaluate([blocked, publicModel], [saved]);
+    expect(installed.models.filter((model) => model.family === family)).toMatchObject([
+      { installed: true, candidateId: blocked.id, verifiedProfileId: saved.id },
+    ]);
+  });
+
+  it('offers only the executable pinned MiniMax H3 candidate for a fresh install', () => {
+    const pinned = { ...candidate('h3-matlowai-existing-bundle-discovery'), family: 'h3', kind: 'video' };
+    const upstream = { ...candidate('minimax-h3-official'), family: 'h3', kind: 'video', apiBaselineId: undefined };
+    expect(evaluate([upstream, pinned]).models).toMatchObject([{ family: 'h3', candidateId: pinned.id }]);
+  });
+
   it('groups registered custom image and video workflows without losing verified priority', () => {
     const saved = profile(root());
     const video = {

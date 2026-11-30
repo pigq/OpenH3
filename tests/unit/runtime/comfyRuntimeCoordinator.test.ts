@@ -206,6 +206,24 @@ describe('coordinated install smoke recovery', () => {
 
 describe('shared Comfy runtime coordinator', () => {
   it.runIf(process.platform === 'win32')(
+    'retires an old interpreter after another verified runtime takes its port',
+    async () => {
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), 'comfy-port-reuse-'));
+      const python = path.join(directory, 'python.exe');
+      fs.writeFileSync(python, 'old interpreter');
+      const mismatch = new Error('COMFY_SERVER_ENVIRONMENT_MISMATCH');
+      const census = vi.fn();
+      for (const evidence of [JSON.stringify([python]), JSON.stringify([null]), 'invalid']) {
+        census.mockResolvedValueOnce(evidence);
+        expect(await retiredComfyInterpreter('http://127.0.0.1:8188', python, mismatch, census)).toBe(false);
+      }
+      census.mockRejectedValueOnce(new Error('access denied'));
+      expect(await retiredComfyInterpreter('http://127.0.0.1:8188', python, mismatch, census)).toBe(false);
+      census.mockResolvedValueOnce('[]');
+      expect(await retiredComfyInterpreter('http://127.0.0.1:8188', python, mismatch, census)).toBe(true);
+    }
+  );
+  it.runIf(process.platform === 'win32')(
     'switches a settled legacy lease only after confirming its exact local interpreter exited',
     async () => {
       directory = fs.mkdtempSync(path.join(os.tmpdir(), 'comfy-cold-switch-'));
@@ -271,7 +289,6 @@ describe('shared Comfy runtime coordinator', () => {
       ['http://127.0.0.1:8192', failure('ETIMEDOUT')],
       ['http://127.0.0.1:8192', failure('ECONNREFUSED', 8188)],
       ['http://127.0.0.1:8192', new Error('COMFY_MEMORY_CLEAR_QUEUE_BUSY')],
-      ['http://127.0.0.1:8192', new Error('COMFY_SERVER_ENVIRONMENT_MISMATCH')],
     ] as const)
       expect(await retiredComfyInterpreter(url, 'C:/runtime/python.exe', error, run)).toBe(false);
     expect(run).not.toHaveBeenCalled();

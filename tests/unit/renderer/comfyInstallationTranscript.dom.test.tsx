@@ -114,6 +114,19 @@ it('shows the operation consent in the transcript without depending on an LLM to
   expect(screen.getByText('operation-1')).toBeTruthy();
   expect(screen.queryByText('Install Qwen-Edit')).toBeNull();
 });
+it('retries pinned H3 preparation without sending a chat model turn', async () => {
+  render(
+    <ComfyInstallationTranscript
+      conversationId='conv-1'
+      snapshot={{ ...snapshot, family: 'h3', kind: 'video', installationMode: 'pinned', installationError: 'offline' }}
+      showRequest
+    />
+  );
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith(['comfy.installation-transcript', 'conv-1']));
+  expect(mocks.prepare).toHaveBeenCalledOnce();
+  expect(mocks.send).not.toHaveBeenCalled();
+});
 
 it('does not show a waiting-for-installer banner for an ordinary Agent conversation', () => {
   render(<ComfyInstallationTranscript conversationId='conv-1' snapshot={snapshot} showRequest={false} />);

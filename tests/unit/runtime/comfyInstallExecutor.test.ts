@@ -90,6 +90,21 @@ beforeEach(() => {
 function planPython(): string {
   return path.join(root, 'python.exe');
 }
+it('keeps the verified file identity when the portable worker already wrote the approved workflow', async () => {
+  plan.commands = [];
+  const approved = JSON.stringify(plan.workflow, null, 2) + '\n';
+  const { options } = fixture();
+  let verifiedMtime: number | undefined;
+  await executeComfyInstall(plan, new AbortController().signal, undefined, {
+    ...options,
+    prepareRuntime: async () => {
+      fs.writeFileSync(plan.workflowPath, approved, 'utf8');
+      fs.utimesSync(plan.workflowPath, new Date(100_000), new Date(100_000));
+      verifiedMtime = fs.statSync(plan.workflowPath).mtimeMs;
+    },
+  });
+  expect(fs.statSync(plan.workflowPath).mtimeMs).toBe(verifiedMtime);
+});
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 function fixture() {
   const events: string[] = [];

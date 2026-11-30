@@ -1,6 +1,7 @@
 import { records, record, stringValue, type CatalogRecord } from './catalog';
 import { discoverComfySources } from '../discovery/sourceDiscovery';
 import { fetchH3Download } from '@/process/services/runtime/h3Downloader';
+import { VERIFIED_H3_MODELSCOPE_SOURCES } from '@/process/services/runtime/h3DownloadPlan';
 
 // Fixed-revision mirror HEAD metadata (x-linked-etag/x-linked-size and repo
 // commit) was compared with the catalog on 2026-10-27. Downloads are still
@@ -62,6 +63,10 @@ export function isTrustedComfySource(url: string): boolean {
   return trustedSource(url);
 }
 
+function isProbeRedirect(status: number): boolean {
+  return [301, 302, 303, 307, 308].includes(status);
+}
+
 /** Only byte-identical, documented transports participate in domestic fallback. */
 export function approvedComfyTransports(component: CatalogRecord, discovered: string[] = []): string[] {
   const matches = (item: CatalogRecord) => item.sha256 === component.sha256 && item.sizeBytes === component.sizeBytes;
@@ -73,7 +78,7 @@ export function approvedComfyTransports(component: CatalogRecord, discovered: st
   );
   const score = (provider: unknown) => (provider === 'modelscope' ? 0 : provider === 'domestic-mirror' ? 1 : 2);
   transports.sort((a, b) => score(a.provider) - score(b.provider));
-  const mirrors = VERIFIED_MIRRORS.filter(matches).map((item) => item.url);
+  const mirrors = [...VERIFIED_H3_MODELSCOPE_SOURCES, ...VERIFIED_MIRRORS].filter(matches).map((item) => item.url);
   const urls = [
     ...discovered,
     ...transports.map((item) => stringValue(item.url)),
@@ -99,15 +104,30 @@ export async function selectComfyTransports(
   let authorization = false;
   for (const url of urls) {
     try {
-      const response = await fetcher(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8_000) });
+      const signal = AbortSignal.timeout(8_000);
+      let response = await fetcher(url, { method: 'HEAD', redirect: 'manual', signal });
+      // Canonical redirects without file metadata can lead to a gated upstream repository.
+      if (
+        isProbeRedirect(response.status) &&
+        !response.headers.has('x-linked-size') &&
+        !response.headers.has('x-linked-etag')
+      ) {
+        await response.body?.cancel();
+        response = await fetcher(url, { method: 'HEAD', redirect: 'follow', signal });
+      }
+      const accessDenied = [401, 403].includes(response.status);
+      authorization ||= accessDenied;
       if (isUsableProbe(response, component)) reachable.push(url);
-      else if ([401, 403, 405, 501].includes(response.status)) {
+      else if (
+        response.headers.get('x-error-code')?.toLowerCase() !== 'gatedrepo' &&
+        (accessDenied || [405, 501].includes(response.status))
+      ) {
         await response.body?.cancel();
         const ranged = await fetcher(url, {
           method: 'GET',
           headers: { range: 'bytes=0-0' },
-          redirect: 'manual',
-          signal: AbortSignal.timeout(8_000),
+          redirect: 'follow',
+          signal,
         });
         if (isUsableProbe(ranged, component, true)) reachable.push(url);
         else authorization ||= [401, 403].includes(ranged.status);
@@ -134,9 +154,9 @@ function isUsableProbe(response: Response, component: CatalogRecord, ranged = fa
   const sizeHeader = response.headers.get('x-linked-size') ?? total;
   const digest = response.headers.get('x-linked-etag')?.replace(/^"|"$/g, '').toLowerCase();
   const size = Number(sizeHeader);
-  const redirect = [301, 302, 303, 307, 308].includes(response.status);
+  const redirect = isProbeRedirect(response.status);
   return (
-    (response.ok || redirect) &&
+    (response.ok || (redirect && (response.headers.has('x-linked-size') || Boolean(digest)))) &&
     (!size || size === component.sizeBytes || (redirect && !response.headers.has('x-linked-size'))) &&
     (!digest || digest === stringValue(component.sha256).toLowerCase())
   );

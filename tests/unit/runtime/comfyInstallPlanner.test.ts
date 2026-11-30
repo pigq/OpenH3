@@ -227,6 +227,30 @@ describe('shipped catalog and automatic installation', () => {
     expect(p.prepareRuntime).not.toHaveBeenCalled();
     expect(() => assertComfyInstallPlan(plan)).not.toThrow();
   });
+  it('preserves the portable H3 release pin when the environment probe reports its Git commit', async () => {
+    const initial = await planner().build('initial', { action: 'request', family: 'h3', intent: 'install' });
+    fs.mkdirSync(path.dirname(initial.workflowPath), { recursive: true });
+    fs.writeFileSync(initial.workflowPath, initial.workflowSource!);
+    const profile = asProfile(initial);
+    const report = hardware();
+    report.runtime = {
+      status: 'available',
+      executable: profile.environment.python,
+      packages: { torch: '2.13.0+cu130' },
+      accelerator: 'cuda',
+    };
+    report.comfy.status = 'installed';
+    report.comfy.service = 'offline';
+    report.comfy.revision = '40c4fcdf513a4523e39d54a9d391908af8df8171';
+    const planned = await planner({
+      probe: async () => report,
+      fetchImpl: async () => new Response(null, { status: 503 }),
+    }).build('retry', { action: 'request', family: 'h3', intent: 'install' }, [profile]);
+    expect(planned.id).toBe(profile.id);
+    expect(planned.nodes).toEqual(profile.nodes);
+    expect(planned.environment).toEqual(profile.environment);
+    expect(planned.evidence).toContain(H3_PORTABLE_INSTALL_EVIDENCE);
+  });
   it('repairs a registered profile without changing its weights, ID, defaults or bindings', async () => {
     const initial = await planner().build('request', { action: 'request', family: 'z-image', intent: 'install' });
     fs.mkdirSync(path.dirname(initial.workflowPath), { recursive: true });
@@ -427,6 +451,28 @@ describe('download transports and integrity', () => {
     await expect(selectComfyTransports(component, async () => new Response(null, { status: 403 }))).rejects.toThrow(
       'COMFY_SOURCE_AUTHORIZATION_REQUIRED'
     );
+  });
+  it('reports the gated FLUX source without issuing a range request for each blocked URL', async () => {
+    const component = (
+      catalog.candidates.find((entry) => entry.family === 'flux-3-image-klein')!.components as CatalogRecord[]
+    )[0];
+    const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('hf-mirror.com') && init?.redirect === 'manual')
+        return new Response(null, {
+          status: 308,
+          headers: { location: String(input).replace('hf-mirror.com', 'huggingface.co') },
+        });
+      return new Response(null, { status: 401, headers: { 'x-error-code': 'GatedRepo' } });
+    });
+
+    await expect(selectComfyTransports(component, fetcher)).rejects.toThrow(
+      'COMFY_SOURCE_AUTHORIZATION_REQUIRED:flux3-image-klein-bf16.safetensors'
+    );
+    expect(fetcher.mock.calls.map(([, init]) => [init?.method, init?.redirect])).toEqual([
+      ['HEAD', 'manual'],
+      ['HEAD', 'follow'],
+      ['HEAD', 'manual'],
+    ]);
   });
   it('uses a one-byte range request when a source rejects HEAD', async () => {
     const component = (

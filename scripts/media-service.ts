@@ -35,7 +35,10 @@ import {
   type MediaCore,
 } from '../packages/desktop/src/process/services/media/cloud/accountMediaBroker';
 import { defaultComfyInstallPlanner } from '../packages/desktop/src/process/services/media/comfy/planning/installPlanner';
-import { H3_PORTABLE_INSTALL_EVIDENCE } from '../packages/desktop/src/process/services/media/comfy/planning/legacyInstallPlan';
+import {
+  legacyH3PortableBundle,
+  prepareLegacyH3PortableRuntime,
+} from '../packages/desktop/src/process/services/media/comfy/planning/legacyInstallPlan';
 import { createComfyProfileDiscovery } from '../packages/desktop/src/process/services/media/comfy/discovery';
 import { applicationComfyRoots } from '../packages/desktop/src/process/services/media/comfy/discovery/applicationPaths';
 import {
@@ -74,6 +77,7 @@ import { FileH3JobStore } from '../packages/desktop/src/process/services/runtime
 import { H3JobRunner } from '../packages/desktop/src/process/services/runtime/H3JobRunner';
 import { H3ComfyClient } from '../packages/desktop/src/process/services/runtime/H3ComfyClient';
 import { H3RuntimeManager } from '../packages/desktop/src/process/services/runtime/H3RuntimeManager';
+import { H3PortableInstaller } from '../packages/desktop/src/process/services/runtime/H3PortableInstaller';
 import { H3VersionStore } from '../packages/desktop/src/process/services/runtime/H3VersionStore';
 import { H3ReferencePreflight } from '../packages/desktop/src/process/services/runtime/H3ReferencePreflight';
 import {
@@ -378,56 +382,35 @@ const comfyService = new ComfyService({
   checkPlan: assertComfyInstallPlan,
   resolveApproval: createComfyApprovalResolver({ backendPort: () => approvalBackendPort }),
   install: async (plan, signal, progress) => {
-    const legacyRoot = path.join(h3Runtime.installStatus().runtimeRoot, 'ComfyUI');
+    const h3Install = h3Runtime.installStatus();
+    const legacyRoot = path.join(h3Install.runtimeRoot, 'ComfyUI');
+    const h3Busy = () => runtimeStarting || h3Dispatching || h3Store.listActive().length > 0 || h3Runner.blocked();
     if (
       (path.resolve(plan.environment.root).toLowerCase() === path.resolve(legacyRoot).toLowerCase() ||
         plan.environment.baseUrl === h3Client.getBaseUrl()) &&
-      (h3Setup.busy() || runtimeStarting || h3Store.listActive().length || h3Runner.blocked())
+      (h3Setup.busy() || h3Busy())
     )
       throw new Error('H3_RUNTIME_BUSY');
+    const portableBundle = legacyH3PortableBundle(plan, h3Client.getBaseUrl());
+    const switchBundle = portableBundle !== undefined && path.relative(h3Install.bundleRoot, portableBundle) !== '';
+    if (switchBundle && (process.env.OPENH3_H3_BUNDLE_ROOT || process.env.AIONUI_H3_BUNDLE_ROOT))
+      throw new Error('H3_ENVIRONMENT_OVERRIDE_ACTIVE');
+    if (portableBundle && (switchBundle || plan.repair || h3Runtime.installReadiness() !== 'ready'))
+      await h3Runtime.stopOwnedWhenIdle(() => h3Client.confirmIdle(), signal);
     return executeComfyInstall(plan, signal, progress, {
       engine: comfyEngine,
       snapshotRoot: path.join(dataDir, 'comfy-snapshots'),
       snapshotFiles: [comfyManifest],
-      prepareRuntime: async (plan, signal, onProgress) => {
-        const progress = onProgress ?? (() => undefined);
-        const legacyRoot = path.join(h3Runtime.installStatus().runtimeRoot, 'ComfyUI');
-        if (plan.evidence.includes(H3_PORTABLE_INSTALL_EVIDENCE)) {
-          if (
-            plan.family !== 'h3' ||
-            path.resolve(plan.environment.root).toLowerCase() !== path.resolve(legacyRoot).toLowerCase()
-          )
-            throw new Error('COMFY_H3_PORTABLE_PLAN_SCOPE_MISMATCH');
-          if (signal.aborted) throw new Error('COMFY_INSTALL_CANCELLED');
-          // This callback runs only after the operation's normal permission check.
-          // Reuse the pinned portable installer for archive extraction; no Agent
-          // tool discovery, secondary consent, shell or guessed runtime is needed.
-          if (h3Runtime.installReadiness() !== 'ready' || plan.repair) {
-            const pause = () => {
-              void h3Setup.pause().catch(() => undefined);
-            };
-            h3Setup.start(h3Runtime.installStatus().bundleRoot, true);
-            signal.addEventListener('abort', pause, { once: true });
-            const timer = setInterval(() => {
-              const state = h3Setup.status();
-              progress(`h3:${state.phase}${state.filename ? `:${state.filename}` : ''}`);
-              if (signal.aborted) pause();
-            }, 750);
-            timer.unref();
-            try {
-              if (signal.aborted) pause();
-              await h3Setup.wait();
-              if (signal.aborted) throw new Error('COMFY_INSTALL_CANCELLED');
-              const state = h3Setup.status();
-              if (state.phase !== 'installed')
-                throw new Error(state.error ?? `COMFY_H3_INSTALL_${state.phase.toUpperCase()}`);
-            } finally {
-              clearInterval(timer);
-              signal.removeEventListener('abort', pause);
-            }
-          }
-        }
-      },
+      prepareRuntime: (approved, installSignal, onProgress) =>
+        prepareLegacyH3PortableRuntime(approved, installSignal, onProgress, {
+          baseUrl: h3Client.getBaseUrl(),
+          busy: h3Busy,
+          setup: h3Setup,
+          readiness: (bundleRoot) => new H3PortableInstaller({ bundleRoot }).readiness(),
+          activate: (bundleRoot) => {
+            if (switchBundle) h3Runtime.setBundleRoot(persistH3BundleRoot(dataDir, bundleRoot));
+          },
+        }),
       onProfile: (profile) => comfyService.recordProgressProfile(profile),
     });
   },

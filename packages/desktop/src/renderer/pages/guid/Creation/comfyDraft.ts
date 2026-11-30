@@ -14,6 +14,7 @@ export type ComfyDraftIntent = {
   name?: string;
   kind?: 'image' | 'video';
   installContext?: import('@/common/chat/document/creation/workflows/localModels').LocalModelInstallContext;
+  pinnedInstallInput?: string;
 };
 
 let pendingIntent: ComfyDraftIntent | undefined;

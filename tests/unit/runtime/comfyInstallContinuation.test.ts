@@ -48,6 +48,15 @@ it('wakes the original idle Agent once and keeps delivery durable across restart
   await setup().pump();
   expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
+it('leaves a pinned H3 terminal operation in the transcript without starting an Agent turn', async () => {
+  operation.plan.family = 'h3';
+  const current = conversation();
+  current.extra.creation_request.installationMode = 'pinned';
+  fetchImpl.mockResolvedValueOnce(response(current));
+  await setup().pump();
+  await setup().pump();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
 it('delivers the first managed clip to the original Agent once, using its exact existing job', async () => {
   const managed = () =>
     new ComfyInstallContinuation({

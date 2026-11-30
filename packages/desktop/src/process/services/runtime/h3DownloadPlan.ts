@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import workflows from './h3EmbeddedWorkflows.json';
 import {
   matlowaiCompleteOfflineBundle,
+  MATLOWAI_ARCHIVE_EXTRACTOR,
   MATLOWAI_CUSTOM_NODE_ARCHIVES,
   MATLOWAI_PORTABLE_RUNTIME_ARCHIVE,
   MATLOWAI_RUNTIME_DEPENDENCIES,
@@ -13,6 +14,31 @@ import { H3_MATLOWAI_COMFY_MODEL_MANIFEST } from './h3Profiles';
 
 export type H3DownloadFile = H3OfflineFile & { url?: string; urls?: string[]; embeddedBase64?: string };
 export type H3SourceConfig = { baseUrls?: string[]; publicSources?: boolean };
+
+// ModelScope file metadata matched every pinned digest and size on 2026-11-26.
+// Transfers still verify the complete payload before it can enter the runtime.
+export const VERIFIED_H3_MODELSCOPE_SOURCES = [
+  {
+    sha256: '4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b',
+    sizeBytes: 20980178976,
+    url: 'https://modelscope.cn/models/MATLOWAI/minimax-h3-fused-turbo-int8-convrot/resolve/b9b760b733f00de9f84de9c9bc5d0b0dcad0be14/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors',
+  },
+  {
+    sha256: '9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410',
+    sizeBytes: 3171670912,
+    url: 'https://modelscope.cn/models/Kijai/MiniMax-H3-experimental/resolve/f9f6a3e4ae8d763fcc20214a4c685ad1751aebd8/minimax_h3_video_vae_int8_convrot.safetensors',
+  },
+  {
+    sha256: '8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48',
+    sizeBytes: 605254808,
+    url: 'https://modelscope.cn/models/Comfy-Org/MiniMax-H3/resolve/dcdcca14e93e72d8cba0b6312771cf0779e85cc1/vae/minimax_h3_audio_vae_fp32.safetensors',
+  },
+  {
+    sha256: '35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6',
+    sizeBytes: 15687142551,
+    url: 'https://modelscope.cn/models/Comfy-Org/MiniMax-H3/resolve/160418ce87d04db418a33a0dbe904d5a2d774e3f/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+  },
+];
 export function buildH3DownloadPlan(config: H3SourceConfig = {}) {
   const bases = config.baseUrls ?? [];
   if (bases.length > 8) throw new Error('H3_DOWNLOAD_SOURCE_CONFIG_INVALID');
@@ -30,8 +56,7 @@ export function buildH3DownloadPlan(config: H3SourceConfig = {}) {
   const urls: Record<string, string> = {
     [H3_MATLOWAI_COMFY_MODEL_MANIFEST.relativePath]: H3_MATLOWAI_COMFY_MODEL_MANIFEST.url,
     [MATLOWAI_PORTABLE_RUNTIME_ARCHIVE.relativePath]: MATLOWAI_PORTABLE_RUNTIME_ARCHIVE.source,
-    // This URL can change upstream: the pinned size/hash fail closed, never silently update.
-    'runtime/7zr.exe': 'https://www.7-zip.org/a/7zr.exe',
+    [MATLOWAI_ARCHIVE_EXTRACTOR.relativePath]: MATLOWAI_ARCHIVE_EXTRACTOR.source,
   };
   for (const node of MATLOWAI_CUSTOM_NODE_ARCHIVES)
     urls[node.relativePath] = `${node.source}/archive/${node.revision}.zip`;
@@ -52,14 +77,38 @@ export function buildH3DownloadPlan(config: H3SourceConfig = {}) {
       (base) => base.replace(/\/$/, '') + '/' + file.relativePath.split('/').map(encodeURIComponent).join('/')
     );
     if (config.publicSources !== false) {
-      if (new URL(origin).hostname === 'huggingface.co')
+      candidates.push(
+        ...VERIFIED_H3_MODELSCOPE_SOURCES.filter(
+          (source) => source.sha256 === file.sha256 && source.sizeBytes === file.sizeBytes
+        ).map((source) => source.url)
+      );
+      const host = new URL(origin).hostname;
+      if (host === 'huggingface.co')
         candidates.push(origin.replace('https://huggingface.co/', 'https://hf-mirror.com/'));
+      const node = MATLOWAI_CUSTOM_NODE_ARCHIVES.find((entry) => entry.relativePath === file.relativePath);
+      if (node) {
+        const repository = new URL(node.source).pathname;
+        candidates.push(`https://codeload.github.com${repository}/zip/${node.revision}`);
+      }
+      const release = [MATLOWAI_PORTABLE_RUNTIME_ARCHIVE, MATLOWAI_ARCHIVE_EXTRACTOR].find(
+        (entry) => entry.relativePath === file.relativePath
+      );
+      if (release) candidates.push(release.releaseAssetUrl);
+      // These are fixed release/commit archives from the offline manifest.
+      // The same pinned SHA-256 and size apply regardless of transport.
+      if (host === 'github.com') {
+        if (file.relativePath === MATLOWAI_PORTABLE_RUNTIME_ARCHIVE.relativePath)
+          candidates.push(`https://gh-proxy.com/${origin}`);
+        candidates.push(`https://ghproxy.net/${origin}`);
+      }
       candidates.push(origin);
     }
     if (!candidates.length)
       throw new Error('H3_DOWNLOAD_NO_SOURCE: configure a LAN bundle server or use offline installation');
     return { ...file, url: origin, urls: [...new Set(candidates)] };
   });
+  // Check the runtime and node sources before starting tens of gigabytes of weight downloads.
+  files.sort((a, b) => Number(a.relativePath.startsWith('models/')) - Number(b.relativePath.startsWith('models/')));
   return { files, totalBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0), reserveBytes: 15 * 2 ** 30 };
 }
 

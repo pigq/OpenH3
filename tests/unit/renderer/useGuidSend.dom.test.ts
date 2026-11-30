@@ -258,55 +258,54 @@ describe('useGuidSend', () => {
         ['claude', 'aionrs'].map((backend) => ({ family, name, kind, intent, backend }))
       )
     )
-  )(
-    'keeps the short $family $intent Skill request bound in $backend sessions',
-    async ({ family, name, kind, intent, backend }) => {
-      const deps = createDeps();
-      const profileId = intent === 'repair' ? `${family}-existing` : undefined;
-      deps.creationIntent = { family, intent, profileId };
-      deps.input = `Use comfyui-local for ${name}.`;
-      deps.selectedAssistantBackend = backend;
-      deps.current_model = {
-        id: 'provider',
-        platform: 'openai',
-        use_model: 'test-model',
-        models: ['test-model'],
-      } as GuidSendDeps['current_model'];
-      deps.guidEnabledSkills = ['other-skill'];
-      deps.guidDisabledBuiltinSkills = ['comfyui-local', 'disabled-skill'];
-      const { result } = renderHook(() => useGuidSend(deps));
-      await act(async () => {
-        expect(await result.current.handleSend()).toBe(true);
-      });
-      const payload = createConversationInvokeMock.mock.calls[0][0];
-      expect(payload.assistant.conversation_overrides).toMatchObject({
-        skill_ids: ['other-skill', 'comfyui-local'],
-        disabled_builtin_skill_ids: ['disabled-skill'],
-        permission: 'bypassPermissions',
-      });
-      expect(payload.extra.creation_request).toMatchObject({
-        family,
-        intent,
-        profileId,
-        name,
-        kind,
-        source: 'local',
-        installationMode: 'agent',
-      });
-      expect(payload.extra.selected_session_mcp_servers).toHaveLength(1);
-      expect(payload.extra.selected_session_mcp_servers[0].transport.env).toMatchObject({
-        OPENH3_CREATION_FAMILY: family,
-        OPENH3_CREATION_INTENT: intent,
-        ...(profileId ? { OPENH3_CREATION_PROFILE: profileId } : {}),
-      });
-      const storagePrefix = backend === 'aionrs' ? 'aionrs' : 'acp';
-      const initial = JSON.parse(sessionStorage.getItem(`${storagePrefix}_initial_message_conv-1`)!);
-      expect(initial.guidDraft).toBe(deps.input);
-      expect(initial.input).toBe(deps.input);
-      expect(initial.creationRequest).toEqual(payload.extra.creation_request);
-      expect(initial.creationRequestId).toBe(payload.extra.creation_request.requestId);
-    }
-  );
+  )('keeps the $family $intent request bound in $backend sessions', async ({ family, name, kind, intent, backend }) => {
+    const deps = createDeps();
+    const pinned = family === 'h3' && intent === 'install';
+    const profileId = intent === 'repair' ? `${family}-existing` : undefined;
+    deps.creationIntent = { family, intent, profileId };
+    deps.input = `Use comfyui-local for ${name}.`;
+    if (pinned) deps.creationIntent.pinnedInstallInput = deps.input;
+    deps.selectedAssistantBackend = backend;
+    deps.current_model = {
+      id: 'provider',
+      platform: 'openai',
+      use_model: 'test-model',
+      models: ['test-model'],
+    } as GuidSendDeps['current_model'];
+    deps.guidEnabledSkills = ['other-skill'];
+    deps.guidDisabledBuiltinSkills = ['comfyui-local', 'disabled-skill'];
+    const { result } = renderHook(() => useGuidSend(deps));
+    await act(async () => {
+      expect(await result.current.handleSend()).toBe(true);
+    });
+    const payload = createConversationInvokeMock.mock.calls[0][0];
+    expect(payload.assistant.conversation_overrides).toMatchObject({
+      skill_ids: ['other-skill', 'comfyui-local'],
+      disabled_builtin_skill_ids: ['disabled-skill'],
+      permission: 'bypassPermissions',
+    });
+    expect(payload.extra.creation_request).toMatchObject({
+      family,
+      intent,
+      profileId,
+      name,
+      kind,
+      source: 'local',
+      installationMode: pinned ? 'pinned' : 'agent',
+    });
+    expect(payload.extra.selected_session_mcp_servers).toHaveLength(1);
+    expect(payload.extra.selected_session_mcp_servers[0].transport.env).toMatchObject({
+      OPENH3_CREATION_FAMILY: family,
+      OPENH3_CREATION_INTENT: intent,
+      ...(profileId ? { OPENH3_CREATION_PROFILE: profileId } : {}),
+    });
+    const storagePrefix = backend === 'aionrs' ? 'aionrs' : 'acp';
+    const initial = JSON.parse(sessionStorage.getItem(`${storagePrefix}_initial_message_conv-1`)!);
+    expect(initial.guidDraft).toBe(deps.input);
+    expect(initial.input).toBe(pinned ? '' : deps.input);
+    expect(initial.creationRequest).toEqual(payload.extra.creation_request);
+    expect(initial.creationRequestId).toBe(payload.extra.creation_request.requestId);
+  });
 
   it('refreshes the optional media transport without requiring an Agent tool call for model-card installation', async () => {
     const deps = createDeps();
