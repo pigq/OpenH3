@@ -487,6 +487,58 @@ async fn copied_ciphertext_cannot_cross_owner_or_issuer() {
 }
 
 #[tokio::test]
+async fn provider_list_only_enables_the_active_grant_for_the_configured_gateway() {
+    use openh3_db::{IProviderRepository, SqliteProviderRepository};
+
+    let (old_gateway, db, old_account, owner) = fixture().await;
+    let current_gateway = MockServer::start().await;
+    let current_account = service_for(&db, &current_gateway);
+    Mock::given(method("GET"))
+        .and(path("/api/openh3/capabilities"))
+        .respond_with(ok(capabilities()))
+        .mount(&current_gateway)
+        .await;
+
+    for (gateway, account) in [(&old_gateway, &old_account), (&current_gateway, &current_account)] {
+        mount_login(gateway).await;
+        Mock::given(method("POST"))
+            .and(path("/api/openh3/activate"))
+            .respond_with(ok(active()))
+            .expect(1)
+            .mount(gateway)
+            .await;
+        account.login(&owner, login()).await.unwrap();
+    }
+    let old = old_account.read(&owner).await.unwrap().unwrap();
+    let current = current_account.read(&owner).await.unwrap().unwrap();
+    sqlx::query("UPDATE providers SET models = '[\"gpt-6-astra\"]' WHERE user_id = ?")
+        .bind(&owner)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO providers(id,user_id,platform,name,base_url,api_key_encrypted,models,enabled,capabilities,model_settings,is_full_url,created_at,updated_at) VALUES ('byok',?,'new-api','Cloud account','https://byok.test/','', '[\"gpt-6-astra\"]',1,'[]','{}',0,1,1)")
+        .bind(&owner).execute(db.pool()).await.unwrap();
+    let repo = Arc::new(SqliteProviderRepository::new(db.pool().clone()));
+    let list = crate::provider::ProviderService::new(repo.clone(), [7; 32]).with_cloud_account(current_account.clone());
+    let rows = list.list(&owner).await.unwrap();
+    assert_eq!(rows.iter().filter(|p| p.enabled && p.managed_by.is_some()).count(), 1);
+    assert!(rows.iter().any(|p| p.id == current.provider_id && p.enabled));
+    assert!(rows.iter().any(|p| p.id == old.provider_id && !p.enabled));
+    assert!(rows.iter().any(|p| p.id == "byok" && p.enabled));
+    assert!(
+        repo.find_by_id(&owner, &old.provider_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+
+    current_account.disconnect_local(&owner, &current.issuer).await.unwrap();
+    let rows = list.list(&owner).await.unwrap();
+    assert!(rows.iter().filter(|p| p.managed_by.is_some()).all(|p| !p.enabled));
+}
+
+#[tokio::test]
 async fn external_identity_adoption_does_not_transfer_cloud_grants_or_managed_provider() {
     use openh3_db::{ExternalUserProjection, IUserRepository, SqliteUserRepository, UserType};
     let (server, db, svc, owner) = fixture().await;
