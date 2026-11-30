@@ -9398,6 +9398,18 @@
       ]
     },
     {
+      "name": "docx-preview",
+      "version": "0.3.7",
+      "declaredLicense": "Apache-2.0",
+      "scopes": ["installed-project-dependencies"],
+      "documents": [
+        {
+          "file": "LICENSE",
+          "sha256": "577657f57991ceed32f9a373db6e9a53110d50f00d9ea477e28a3f4ce788f2d0"
+        }
+      ]
+    },
+    {
       "name": "docx",
       "version": "9.6.1",
       "declaredLicense": "MIT",
