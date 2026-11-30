@@ -56,6 +56,37 @@ describe('model-card creation orchestration', () => {
     expect(mocks.requestInstall).not.toHaveBeenCalled();
   });
 
+  it('prepares the pinned H3 plan in the selected directory for normal user consent', async () => {
+    mocks.requestInstall.mockResolvedValueOnce({ id: 'operation-h3', state: 'awaiting-consent' });
+    const installContext = {
+      candidateId: 'h3-matlowai-existing-bundle-discovery',
+      checkedAt: '2026-11-26T00:00:00Z',
+      installDirectory: 'D:/models',
+    };
+    await prepareCreationEntry('request-h3', 'conversation-h3', {
+      source: 'local',
+      kind: 'video',
+      family: 'h3',
+      intent: 'install',
+      installationMode: 'pinned',
+      installContext,
+    });
+    expect(mocks.bind).toHaveBeenCalledExactlyOnceWith(
+      'request-h3',
+      'conversation-h3',
+      undefined,
+      'h3',
+      'install',
+      expect.objectContaining({ installContext })
+    );
+    expect(mocks.requestInstall).toHaveBeenCalledExactlyOnceWith('request-h3', 'conversation-h3', {
+      action: 'request',
+      family: 'h3',
+      intent: 'install',
+      installContext,
+    });
+  });
+
   it('forwards the selected model revision and fixed workflow to binding', async () => {
     const modelConstraint = {
       modelSetId: 'model:qwen',

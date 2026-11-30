@@ -190,7 +190,7 @@ function pinnedSource(component: ComfyProfile['components'][number]): boolean {
 }
 async function checksum(file: string, signal: AbortSignal): Promise<string> {
   const hash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(file, { signal })) {
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1024 * 1024, signal })) {
     checkedAbort(signal);
     hash.update(chunk as Buffer);
   }
@@ -1439,13 +1439,13 @@ export async function executeComfyInstall(
     const workflowSha256 = crypto.createHash('sha256').update(workflow).digest('hex');
     if (frozen.workflowSha256 && frozen.workflowSha256.toLowerCase() !== workflowSha256)
       throw new Error('COMFY_WORKFLOW_HASH_MISMATCH');
-    if (
-      fs.existsSync(frozen.workflowPath) &&
-      fs.readFileSync(frozen.workflowPath, 'utf8') !== workflow &&
-      !frozen.repair
-    )
-      throw new Error('COMFY_EXISTING_WORKFLOW_CONFLICT');
-    fs.writeFileSync(frozen.workflowPath, workflow);
+    const existingWorkflow = fs.existsSync(frozen.workflowPath)
+      ? fs.readFileSync(frozen.workflowPath, 'utf8')
+      : undefined;
+    if (existingWorkflow !== workflow) {
+      if (existingWorkflow !== undefined && !frozen.repair) throw new Error('COMFY_EXISTING_WORKFLOW_CONFLICT');
+      fs.writeFileSync(frozen.workflowPath, workflow);
+    }
     const {
       targetRoot: _targetRoot,
       downloadBytes: _downloadBytes,

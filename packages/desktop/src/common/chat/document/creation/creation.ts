@@ -76,7 +76,7 @@ export type CreationRequest = Pick<
   templateSnapshot?: TemplateSnapshot;
   installationInput?: string;
   installationError?: string;
-  installationMode?: 'agent';
+  installationMode?: 'agent' | 'pinned';
   installContext?: LocalModelInstallContext;
 };
 

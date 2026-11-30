@@ -1,5 +1,10 @@
 import type { ComfyInventory, ComfyProfile } from '../comfy';
 
+/** Pause new installs while the shipped recipes lack complete public download sources. */
+export function offersLocalModelInstall(family: string): boolean {
+  return family !== 'flux-3-image-klein';
+}
+
 export type LocalModelInstallContext = {
   candidateId?: string;
   checkedAt: string;

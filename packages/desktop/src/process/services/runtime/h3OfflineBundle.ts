@@ -10,6 +10,7 @@ export const MATLOWAI_PORTABLE_RUNTIME_ARCHIVE = {
   sizeBytes: 1910039517,
   sha256: '6fb005a8269c6f5972a8fb76d7a4fc251578ccc7906671a801b382591c791dd2',
   source: 'https://github.com/Comfy-Org/ComfyUI/releases/download/v0.35.0/ComfyUI_windows_portable_nvidia.7z',
+  releaseAssetUrl: 'https://api.github.com/repos/Comfy-Org/ComfyUI/releases/assets/552061634',
   status: 'downloaded-and-verified',
 } as const;
 
@@ -17,7 +18,8 @@ export const MATLOWAI_ARCHIVE_EXTRACTOR = {
   relativePath: 'runtime/7zr.exe',
   sizeBytes: 602624,
   sha256: 'ad4c82fadcbdf93c03b4fc440f300509c7d60c5c2f4d183e35d9d70d6957037d',
-  source: 'https://www.7-zip.org/download.html',
+  source: 'https://github.com/ip7z/7zip/releases/download/26.03/7zr.exe',
+  releaseAssetUrl: 'https://api.github.com/repos/ip7z/7zip/releases/assets/543966244',
 } as const;
 
 export const MATLOWAI_CUSTOM_NODE_ARCHIVES = [
@@ -162,8 +164,8 @@ export const MATLOWAI_RUNTIME_DEPENDENCIES = [
   },
   {
     id: 'h3-video-vae',
-    source: 'GuangyuanSD/minimax_h3_video_vae_int8_convrot',
-    revision: 'fc2f3c9dcb4449ef08d46fc3dc6b0e353a586321',
+    source: 'Kijai/MiniMax-H3-experimental',
+    revision: '43680538b2fc75274b1852b41b1e9cc7956b5dfb',
     relativePath: 'models/vae/minimax_h3_video_vae_int8_convrot.safetensors',
     sizeBytes: 3171670912,
     sha256: '9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410',

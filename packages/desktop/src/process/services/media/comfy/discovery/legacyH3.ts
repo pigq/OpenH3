@@ -14,6 +14,7 @@ import type { H3PortableInstallStatus } from '@/process/services/runtime/H3Porta
 import type { H3RuntimeStartOptions } from '@/process/services/runtime/H3RuntimeManager';
 import type { ComfyProfile } from '@/common/chat/document/creation/comfy';
 import embeddedWorkflows from '@/process/services/runtime/h3EmbeddedWorkflows.json';
+import { buildH3DownloadPlan } from '@/process/services/runtime/h3DownloadPlan';
 
 /** Preserve the portable launcher's acceleration setup for the exact selected runtime. */
 export async function startLegacyH3Runtime(
@@ -53,6 +54,7 @@ export function importLegacyH3(
 ): ComfyProfile[] {
   if (!install.runtimePresent || install.missingAssets.length) return [];
   const manifest = matlowaiCompleteOfflineBundle();
+  const download = buildH3DownloadPlan();
   const components: ComfyProfile['components'] = manifest.files
     .filter((file) => file.relativePath.startsWith('models/'))
     .map((file) => {
@@ -66,10 +68,8 @@ export function importLegacyH3(
               ? 'video-vae'
               : 'diffusion';
       const precision = role === 'encoder' ? 'NVFP4-AWQ' : role === 'audio-vae' ? 'FP32' : 'INT8-ConvRot';
-      const url =
-        dependency?.source && !dependency.source.startsWith('https:')
-          ? `https://huggingface.co/${dependency.source}/resolve/${dependency.revision}/${file.relativePath.replace(/^models\//, '')}`
-          : H3_MATLOWAI_COMFY_MODEL_MANIFEST.url;
+      const source = download.files.find((item) => item.relativePath === file.relativePath);
+      const url = source?.url ?? H3_MATLOWAI_COMFY_MODEL_MANIFEST.url;
       return {
         role,
         name,
@@ -79,6 +79,7 @@ export function importLegacyH3(
         sizeBytes: file.sizeBytes,
         sha256: file.sha256,
         url,
+        sourceUrls: source?.urls,
       };
     });
   const candidates = [

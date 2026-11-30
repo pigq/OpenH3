@@ -37,7 +37,7 @@ $images = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%.exe'" | Fo
 ConvertTo-Json -InputObject $images -Compress
 `;
 
-/** Check the previous local Comfy interpreter after a refused initial connection or cleanup. */
+/** Prove the previous local interpreter exited before retiring its settled runtime lease. */
 export async function retiredComfyInterpreter(
   baseUrl: string,
   interpreter: string,
@@ -54,6 +54,15 @@ export async function retiredComfyInterpreter(
     const url = new URL(baseUrl);
     const host = url.hostname === '[::1]' ? '::1' : url.hostname;
     const cause = (error as { cause?: NodeJS.ErrnoException & { address?: string; port?: number } })?.cause;
+    // A newly validated runtime can already own the old port. Its identity
+    // mismatch never permits cleanup, but an exhaustive process census can
+    // still prove that the previous interpreter and its device cache are gone.
+    const replaced = error instanceof Error && error.message === 'COMFY_SERVER_ENVIRONMENT_MISMATCH';
+    const refused =
+      cause?.code === 'ECONNREFUSED' &&
+      cause.syscall === 'connect' &&
+      cause.address === host &&
+      cause.port === Number(url.port || 80);
     if (
       url.protocol !== 'http:' ||
       !['127.0.0.1', '::1'].includes(host) ||
@@ -62,10 +71,7 @@ export async function retiredComfyInterpreter(
       url.pathname !== '/' ||
       url.search ||
       url.hash ||
-      cause?.code !== 'ECONNREFUSED' ||
-      cause.syscall !== 'connect' ||
-      cause.address !== host ||
-      cause.port !== Number(url.port || 80)
+      (!replaced && !refused)
     )
       return false;
     const old = fs.statSync(interpreter, { bigint: true });

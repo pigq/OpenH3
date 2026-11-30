@@ -513,7 +513,7 @@
       "family": "h3",
       "status": "discovery-only",
       "verifiedOnThisMachine": false,
-      "source": "OpenH3 pinned legacy bundle constants (h3OfflineBundle.ts / h3DownloadPlan.ts); recorded upstream and previously published hashes, no new local generation performed",
+      "source": "OpenH3 pinned portable bundle (h3OfflineBundle.ts / h3DownloadPlan.ts); matching public ModelScope weights and text-to-video test on PC05 recorded in h3.md",
       "modelRevision": "8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3",
       "runtime": {
         "version": "v0.35.0",
@@ -535,11 +535,11 @@
         {
           "role": "video-vae",
           "path": "models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
-          "repository": "GuangyuanSD/minimax_h3_video_vae_int8_convrot",
-          "revision": "fc2f3c9dcb4449ef08d46fc3dc6b0e353a586321",
+          "repository": "Kijai/MiniMax-H3-experimental",
+          "revision": "43680538b2fc75274b1852b41b1e9cc7956b5dfb",
           "sizeBytes": 3171670912,
           "sha256": "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
-          "url": "https://huggingface.co/GuangyuanSD/minimax_h3_video_vae_int8_convrot/resolve/fc2f3c9dcb4449ef08d46fc3dc6b0e353a586321/minimax_h3_video_vae_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/43680538b2fc75274b1852b41b1e9cc7956b5dfb/minimax_h3_video_vae_int8_convrot.safetensors",
           "identityRole": "base"
         },
         {

@@ -25,11 +25,16 @@ export function useModelCenterEntry(options: Options) {
   useLayoutEffect(() => {
     if (!entry || prepared.current === entry.token) return;
     prepared.current = entry.token;
-    setIntent(entry.action === 'install' ? entry.intent : undefined);
     if (entry.action === 'use') {
+      setIntent(undefined);
       selectProfile(entry.profileId, entry.kind);
       consume();
     } else {
+      setIntent(
+        entry.intent.family === 'h3' && entry.intent.intent === 'install'
+          ? { ...entry.intent, pinnedInstallInput: prompt }
+          : entry.intent
+      );
       resetAttachments();
       setInput(prompt);
     }

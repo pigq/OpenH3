@@ -18,6 +18,7 @@ const profile = (id: string, state: ComfyProfile['state']) =>
   ({ id, name: id, family: 'qwen-edit', kind: 'image', state, version: '2509', quantization: 'FP8' }) as ComfyProfile;
 
 const h3Profile = (id = 'h3-sample') => ({ ...profile(id, 'verified'), family: 'h3', kind: 'video' }) as ComfyProfile;
+const fluxProfile = { ...profile('flux-local', 'verified'), family: 'flux-3-image-klein' };
 const omniProfile = (id = 'fasth3-omni-v1') =>
   ({ ...profile(id, 'verified'), family: 'fasth3-omni', kind: 'video' }) as ComfyProfile;
 
@@ -108,7 +109,7 @@ describe('ComfyUI family cards', () => {
           onUseProfile={onUseProfile}
         />
       );
-      expect(screen.getAllByRole('region')).toHaveLength(8);
+      expect(screen.getAllByRole('region')).toHaveLength(7);
       const h3 = within(screen.getByRole('region', { name: 'H3' }));
       expect(h3.getByLabelText('guid.comfy.preview.video: H3')).toBeInTheDocument();
       fireEvent.click(h3.getByRole('button', { name: 'guid.comfy.use' }));
@@ -130,7 +131,11 @@ describe('ComfyUI family cards', () => {
     async (family) => {
       const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
       const card = galleryFixture.models.find((model) => model.family === family)!;
-      const props = { profiles: [], onAction: vi.fn(), onUseProfile: vi.fn() };
+      const props = {
+        profiles: [family === 'h3' ? h3Profile() : omniProfile()],
+        onAction: vi.fn(),
+        onUseProfile: vi.fn(),
+      };
       const view = render(<ComfyModelCards {...props} catalog={galleryFixture} />);
       try {
         const region = within(screen.getByRole('region', { name: card.name }));
@@ -138,7 +143,7 @@ describe('ComfyUI family cards', () => {
         const source = bundled.getAttribute('src');
         const poster = bundled.getAttribute('poster');
         view.rerender(<ComfyModelCards {...props} catalog={{ ...galleryFixture, releaseSequence: 1 }} />);
-        expect(screen.getAllByRole('region')).toHaveLength(8);
+        expect(screen.getAllByRole('region')).toHaveLength(7);
         const video = region.getByLabelText(`guid.comfy.preview.video: ${card.name}`);
         expect(region.queryByRole('img')).not.toBeInTheDocument();
         fireEvent.mouseEnter(video.parentElement!);
@@ -185,7 +190,7 @@ describe('ComfyUI family cards', () => {
     );
     expect(container.querySelectorAll('video')).toHaveLength(2);
     expect(screen.queryAllByRole('button', { name: /guid.comfy.preview.play/ })).toHaveLength(2);
-    expect(screen.getAllByRole('region')).toHaveLength(8);
+    expect(screen.getAllByRole('region')).toHaveLength(7);
     expect(screen.queryByRole('region', { name: 'Unknown video family' })).not.toBeInTheDocument();
   });
 
@@ -205,7 +210,7 @@ describe('ComfyUI family cards', () => {
         }
       }
     );
-    const props = { profiles: [], onAction: vi.fn(), onUseProfile: vi.fn() };
+    const props = { profiles: [h3Profile()], onAction: vi.fn(), onUseProfile: vi.fn() };
     const view = render(<ComfyModelCards {...props} catalog={galleryFixture} />);
     try {
       const preview = () =>
@@ -236,12 +241,34 @@ describe('ComfyUI family cards', () => {
     }
   });
 
-  it('preserves every supported family and the real video preview in the offline catalog', () => {
-    render(<ComfyModelCards catalog={galleryFixture} profiles={[]} onAction={vi.fn()} onUseProfile={vi.fn()} />);
-    expect(screen.getAllByRole('region')).toHaveLength(galleryFixture.models.length);
-    expect(
-      within(screen.getByRole('region', { name: 'H3' })).getByLabelText('guid.comfy.preview.video: H3')
-    ).toBeInTheDocument();
+  it('offers MiniMax H3 installation, hides fresh FLUX installs and keeps existing profiles accessible', () => {
+    const onUseProfile = vi.fn();
+    const props = { catalog: galleryFixture, onAction: vi.fn(), onUseProfile };
+    const { rerender } = render(<ComfyModelCards {...props} profiles={[]} />);
+    const entries = [
+      { name: 'H3', saved: h3Profile() },
+      { name: 'FLUX 3 Image Klein', saved: fluxProfile },
+    ];
+    expect(screen.queryByRole('region', { name: 'FLUX 3 Image Klein' })).not.toBeInTheDocument();
+    const h3Install = within(screen.getByRole('region', { name: 'H3' })).getByRole('button', {
+      name: 'guid.comfy.actions.install',
+    });
+    fireEvent.click(h3Install);
+    expect(props.onAction).toHaveBeenCalledExactlyOnceWith({ family: 'h3', intent: 'install', profileId: undefined });
+
+    rerender(<ComfyModelCards {...props} profiles={entries.map(({ saved }) => saved)} />);
+    for (const { name, saved } of entries) {
+      const card = within(screen.getByRole('region', { name }));
+      fireEvent.click(card.getByRole('button', { name: 'guid.comfy.use' }));
+      expect(onUseProfile).toHaveBeenCalledWith(saved);
+      expect(card.queryByRole('button', { name: 'guid.comfy.actions.install' })).not.toBeInTheDocument();
+    }
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'FLUX 3 Image Klein' })).getByRole('button', {
+        name: 'guid.comfy.workflows.details',
+      })
+    );
+    expect(screen.queryByRole('button', { name: 'guid.comfy.actions.install-other' })).not.toBeInTheDocument();
   });
 
   it('applies remote description and cover metadata without altering the installed model profile', () => {
@@ -269,7 +296,6 @@ describe('ComfyUI family cards', () => {
     expect(installed).toEqual(original);
   });
   it.each([
-    ['flux-3-image-klein', 'FLUX 3 Image Klein'],
     ['moss-image-base', 'MOSS-Image-Base'],
     ['moss-image-sft', 'MOSS-Image-SFT'],
     ['krea2', 'Krea 2'],
@@ -330,7 +356,7 @@ describe('ComfyUI family cards', () => {
   it('plays a muted preview on hover and pauses when the pointer leaves', () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
-    render(<ComfyModelCards profiles={[]} onAction={vi.fn()} onUseProfile={vi.fn()} />);
+    render(<ComfyModelCards profiles={[h3Profile()]} onAction={vi.fn()} onUseProfile={vi.fn()} />);
     const preview = within(screen.getByRole('region', { name: 'H3' })).getByLabelText('guid.comfy.preview.video: H3');
     fireEvent.mouseEnter(preview.parentElement!);
     expect(play).toHaveBeenCalledOnce();
@@ -409,7 +435,7 @@ describe('ComfyUI family cards', () => {
     const user = userEvent.setup();
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
-    render(<ComfyModelCards profiles={[]} onAction={vi.fn()} onUseProfile={vi.fn()} />);
+    render(<ComfyModelCards profiles={[h3Profile()]} onAction={vi.fn()} onUseProfile={vi.fn()} />);
     const card = within(screen.getByRole('region', { name: 'H3' }));
     card.getByRole('button', { name: 'guid.comfy.preview.play' }).focus();
     await user.keyboard('{Enter}');

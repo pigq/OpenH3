@@ -54,6 +54,7 @@ export function ComfyInstallationTranscript({
     let sending = false;
     try {
       await prepareCreationEntry(snapshot.requestId, conversationId, snapshot);
+      if (snapshot.installationMode === 'pinned') return;
       runtime.markSendStarted();
       sending = true;
       const result = await ipcBridge.conversation.sendMessage.invoke({
@@ -105,7 +106,7 @@ export function ComfyInstallationTranscript({
           ) : (
             <div role='status'>
               {t(
-                preparation?.status === 'detecting'
+                preparation?.status === 'detecting' || snapshot.installationMode === 'pinned'
                   ? 'conversation.workProgress.detecting'
                   : 'guid.comfy.operation.agentPreparing'
               )}

@@ -327,6 +327,15 @@ const GuidPage: React.FC = () => {
   const handleComfyAction = useCallback(
     (intent: ComfyDraftIntent) => {
       setGuidTemplateSnapshot(undefined);
+      if (intent.family === 'h3' && intent.intent === 'install') {
+        const entry: ModelCenterEntry = {
+          token: crypto.randomUUID(),
+          action: 'install',
+          intent: { ...intent, requestId: crypto.randomUUID() },
+        };
+        navigate('/ai-creation', { replace: true, state: { modelCenterEntry: entry } });
+        return;
+      }
       setCreationIntent(intent);
       guidInput.setInput(
         t(`guid.comfy.prompts.${intent.intent}`, {
@@ -336,7 +345,7 @@ const GuidPage: React.FC = () => {
       );
       setTemplateFocusKey(crypto.randomUUID());
     },
-    [guidInput.setInput, setCreationIntent, t]
+    [guidInput.setInput, navigate, setCreationIntent, t]
   );
   const handleInputChange = useCallback(
     (value: string) => {

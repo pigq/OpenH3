@@ -32,7 +32,7 @@ import {
 } from './transportSelection';
 import { ensureComfySmokeReference } from './smokeReference';
 import { installationEnvironments, runtimeCompatibility, sameEnvironmentPath } from './environmentSelection';
-import { createLegacyH3InstallPlan, H3_PORTABLE_INSTALL_EVIDENCE } from './legacyInstallPlan';
+import { createLegacyH3InstallPlan, H3_PORTABLE_CANDIDATE_ID, H3_PORTABLE_INSTALL_EVIDENCE } from './legacyInstallPlan';
 
 export type ComfyInstallPlannerOptions = RuntimePreparationOptions & {
   dataDir: string;
@@ -47,6 +47,28 @@ export type ComfyInstallPlannerOptions = RuntimePreparationOptions & {
   prepareRuntime?: typeof prepareComfyRuntime;
   selectTransports?: typeof selectComfyTransports;
 };
+
+function portableH3Bundle(profile: ComfyProfile): string | undefined {
+  const { root, python, launchArgs } = profile.environment;
+  const portable = path.dirname(root);
+  const bundle = path.resolve(portable, '../..');
+  const core = profile.nodes.find((node) => node.id === 'ComfyUI');
+  if (
+    profile.family !== 'h3' ||
+    core?.version !== 'v0.35.0' ||
+    !sameEnvironmentPath(root, path.join(bundle, 'runtime', 'ComfyUI_windows_portable', 'ComfyUI')) ||
+    !sameEnvironmentPath(python, path.join(portable, 'python_embeded', 'python.exe')) ||
+    JSON.stringify(launchArgs) !==
+      JSON.stringify([
+        '--windows-standalone-build',
+        '--disable-auto-launch',
+        '--models-directory',
+        path.join(bundle, 'models'),
+      ])
+  )
+    return undefined;
+  return bundle;
+}
 
 export type ComfyInstallPlanningContext = {
   /** Application-observed schema failures; never supplied by model tool arguments. */
@@ -250,7 +272,7 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
     });
     assertPlanningHardware(report);
 
-    if (existingProfile && !request.profileId && request.intent === 'install') {
+    if (existingProfile && !request.profileId && request.intent === 'install' && !portableH3Bundle(existingProfile)) {
       const candidate = candidateForProfile(catalog, existingProfile);
       if (candidate?.apiBaselineId) {
         const baseline = baselineFor(catalog, candidate);
@@ -291,7 +313,8 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
       } else if (baseline.graph) workflow = record(baseline.graph) as ComfyInstallPlan['workflow'];
       else throw new Error('COMFY_DETECTION_INCOMPLETE:REPAIR_FIXED_WORKFLOW_MISSING');
       const { state: _state, validation: _validation, ...identity } = structuredClone(existingProfile);
-      if (candidate && report.comfy.revision && report.runtime.status === 'available') {
+      const legacyBundle = portableH3Bundle(existingProfile);
+      if (!legacyBundle && candidate && report.comfy.revision && report.runtime.status === 'available') {
         const core = identity.nodes.find((node) => ['ComfyUI', 'comfyui-core'].includes(node.id));
         if (core && core.version !== report.comfy.revision) {
           const compatibility = await runtimeCompatibility(
@@ -312,7 +335,7 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
       }
       let runtime: Awaited<ReturnType<typeof prepareComfyRuntime>> = { commands: [], components: [], evidence: [] };
       const coreRevision = identity.nodes.find((node) => ['ComfyUI', 'comfyui-core'].includes(node.id))?.version;
-      const legacy = existingProfile.family === 'h3' && coreRevision === 'v0.35.0';
+      const legacy = Boolean(legacyBundle);
       const managedRoot = managedRuntimeRoot(existingProfile, coreRevision);
       if (
         !legacy &&
@@ -378,10 +401,7 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
         }
         return sum + (component.sizeBytes ?? 0);
       }, 0);
-      const targetRoot =
-        legacy && path.basename(path.dirname(identity.environment.root)) === 'ComfyUI_windows_portable'
-          ? path.resolve(identity.environment.root, '../../..')
-          : (managedRoot ?? path.dirname(existingProfile.workflowPath));
+      const targetRoot = legacyBundle ?? managedRoot ?? path.dirname(existingProfile.workflowPath);
       const writableRoots = [targetRoot, identity.environment.root];
       const args = identity.environment.launchArgs ?? [];
       const modelsIndex = args.indexOf('--models-directory');
@@ -417,7 +437,7 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
     }
 
     if (request.family === 'h3') {
-      const candidate = catalog.candidates.find((entry) => entry.id === 'h3-matlowai-existing-bundle-discovery');
+      const candidate = catalog.candidates.find((entry) => entry.id === H3_PORTABLE_CANDIDATE_ID);
       const bundleRoot = installDirectory ? path.join(installDirectory, 'h3-bundle') : options.h3BundleRoot?.();
       if (!candidate || !bundleRoot) throw new Error('COMFY_TOOL_NOT_READY:H3_PINNED_BUNDLE_RECIPE');
       return comfyInstallPlanSchema.parse(createLegacyH3InstallPlan(bundleRoot, candidate, report));

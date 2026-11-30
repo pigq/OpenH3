@@ -27,12 +27,12 @@ describe('model center handoff', () => {
     expect(model.profiles[0].state).toBe('invalid');
     expect(model.status).toBe('unknown');
   });
-  it('waits for a prepared real message and sends exactly once when ready', async () => {
+  it.each(['moss-image-sft', 'h3'] as const)('prepares %s and submits exactly once when ready', async (family) => {
     const entry: ModelCenterEntry = {
       token: 'click',
       action: 'install',
       intent: {
-        family: 'moss-image-sft',
+        family,
         intent: 'install',
         requestId: 'request',
         installContext: { checkedAt: 'now', installDirectory: 'E:/Models' },
@@ -40,7 +40,7 @@ describe('model center handoff', () => {
     };
     const send = vi.fn(),
       consume = vi.fn();
-    const { rerender } = renderHook(
+    const { rerender, result } = renderHook(
       ({ ready }) => {
         const [intent, setIntent] = useState<ComfyDraftIntent>();
         const [input, setInput] = useState('unrelated draft');
@@ -61,6 +61,7 @@ describe('model center handoff', () => {
       },
       { initialProps: { ready: false } }
     );
+    expect(result.current.intent?.pinnedInstallInput).toBe(family === 'h3' ? 'Install selected model' : undefined);
     expect(send).not.toHaveBeenCalled();
     rerender({ ready: true });
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));

@@ -24,6 +24,7 @@ import {
 import { diagnoseComfyError } from '@/process/services/runtime/h3ComfyError';
 import { MATLOWAI_CUSTOM_NODE_ARCHIVES } from '@/process/services/runtime/h3OfflineBundle';
 import { H3ReferencePreflight } from '@/process/services/runtime/H3ReferencePreflight';
+import { H3_PORTABLE_INSTALL_EVIDENCE } from './planning/legacyInstallPlan';
 import { withComfyReferenceVideo } from './referenceVideo';
 import { resolveComfyModelFiles } from './routing/modelFiles';
 import {
@@ -132,7 +133,8 @@ function nodeDependencyFiles(root: string): string[] {
 }
 async function fileHash(file: string, signal?: AbortSignal): Promise<string> {
   const digest = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(file, { signal })) digest.update(chunk as Buffer);
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1024 * 1024, signal }))
+    digest.update(chunk as Buffer);
   return digest.digest('hex');
 }
 function revisionFiles(root: string): string[] {
@@ -1841,7 +1843,12 @@ export class ComfyWorkflowEngine {
 
   /** Check loader support before downloading into an existing environment. Startup occurs only after plan approval. */
   async validateInstallRuntime(plan: ComfyInstallPlan): Promise<void> {
-    if (plan.commands.length || !fs.existsSync(path.join(plan.environment.root, 'main.py'))) return;
+    if (
+      plan.evidence.includes(H3_PORTABLE_INSTALL_EVIDENCE) ||
+      plan.commands.length ||
+      !fs.existsSync(path.join(plan.environment.root, 'main.py'))
+    )
+      return;
     const profile: ComfyProfile = { ...plan, state: 'downloaded' };
     const origin = loopbackUrl(profile).origin;
     const previous = this.owned.get(origin);

@@ -262,14 +262,22 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
     const cloudVideo = creationRequest?.source === 'cloud' && creationRequest.kind === 'video';
     const managedH3 = creationRequest?.id === MANAGED_H3_MODEL_ID && creationRequest.source === 'local';
     const requiresCreationBinding = creationRequest?.source === 'local' || cloudVideo;
-    const agentInstallation =
+    const localInstallation =
       requiresCreationBinding && creationRequest.family && creationRequest.intent !== 'generate';
+    const pinnedInstallation =
+      localInstallation &&
+      creationRequest.family === 'h3' &&
+      creationRequest.intent === 'install' &&
+      creationIntent?.pinnedInstallInput === input;
     const creationSnapshot = creationRequest
       ? {
           ...creationRequest,
           requestId: creationRequestId!,
-          ...(agentInstallation
-            ? { installationInput: initialInput, installationMode: 'agent' as const }
+          ...(localInstallation
+            ? {
+                installationInput: initialInput,
+                installationMode: pinnedInstallation ? ('pinned' as const) : ('agent' as const),
+              }
             : { templateSnapshot: getGuidTemplateSnapshot() }),
         }
       : undefined;
@@ -314,7 +322,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
           creationRequest.source === 'cloud' ? creationModel?.provider : undefined,
           creationRequestId
         );
-        if (!requiresCreationBinding || agentInstallation) {
+        if (!requiresCreationBinding || localInstallation) {
           selectedSessionMcpServersToSend = prepared;
           toolsReady = true;
           continue;
@@ -361,7 +369,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
       }
       // Preserve the installation request when managed tools are unavailable;
       // the Agent can diagnose availability and use the Skill's permitted fallback.
-      if (!toolsReady && !agentInstallation) {
+      if (!toolsReady && !localInstallation) {
         Message.error(t('guid.creation.toolsCheckFailed', { reason }));
         return false;
       }
@@ -466,7 +474,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
         // auto-sending a blank first turn.
         if (input.trim() || creationRequestId) {
           const initialMessage = {
-            input: initialInput,
+            input: pinnedInstallation ? '' : initialInput,
             files: files.length > 0 ? files : undefined,
             guidDraft: input,
             guidDraftScope,
@@ -536,7 +544,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
       // auto-sending a blank first turn.
       if (input.trim() || creationRequestId) {
         const initialMessage = {
-          input: initialInput,
+          input: pinnedInstallation ? '' : initialInput,
           files: files.length > 0 ? files : undefined,
           guidDraft: input,
           guidDraftScope,

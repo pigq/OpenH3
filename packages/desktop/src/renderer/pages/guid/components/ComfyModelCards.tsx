@@ -13,6 +13,7 @@ import {
 } from '@/common/chat/document/creation/comfy';
 import { workflowTaskSchema } from '@/common/chat/document/creation/workflows/contracts';
 import { comfyWorkflowStatus, groupComfyModels } from '@/common/chat/document/creation/workflows/identity';
+import { offersLocalModelInstall } from '@/common/chat/document/creation/workflows/localModels';
 import { COMFY_FAMILIES, type ComfyDraftIntent } from '../Creation/comfyDraft';
 import styles from '../Creation/creation.module.css';
 // Maintainer-provided real H3/ComfyUI result demo (source: docs/assets/openh3-demo.gif).
@@ -229,9 +230,10 @@ export default function ComfyModelCards({
         .map((profile) => [profile.family, { family: profile.family, name: profile.name, kind: profile.kind }])
     ).values(),
   ];
-  const cards = [...COMFY_FAMILIES, ...customModels].map((base) => {
+  const cards = [...COMFY_FAMILIES, ...customModels].flatMap((base) => {
+    if (!offersLocalModelInstall(base.family) && !profiles.some((profile) => profile.family === base.family)) return [];
     const official = catalog?.models.find((model) => model.family === base.family);
-    return { official, card: official ? { ...base, ...official } : base };
+    return [{ official, card: official ? { ...base, ...official } : base }];
   });
   return (
     <div className={styles.familySection}>
@@ -424,9 +426,11 @@ export default function ComfyModelCards({
                       <Button size='small' onClick={() => action('repair', profile)}>
                         {t('guid.comfy.actions.repair')}
                       </Button>
-                      <Button size='small' type='text' onClick={() => action('install-other')}>
-                        {t('guid.comfy.actions.install-other')}
-                      </Button>
+                      {offersLocalModelInstall(family) && (
+                        <Button size='small' type='text' onClick={() => action('install-other')}>
+                          {t('guid.comfy.actions.install-other')}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}

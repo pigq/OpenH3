@@ -180,33 +180,50 @@ export async function fetchH3Download(
   if (redirects > 8) throw new Error('H3_DOWNLOAD_TOO_MANY_REDIRECTS');
   const parsed = new URL(url);
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('H3_DOWNLOAD_URL_SCHEME_UNSUPPORTED');
+  const method = init.method?.toUpperCase() ?? 'GET';
   return new Promise((resolve, reject) => {
-    const request = (parsed.protocol === 'https:' ? https : http).get(
+    const request = (parsed.protocol === 'https:' ? https : http).request(
       parsed,
       {
         agent: new HttpsProxyAgent(proxy),
+        method,
         headers: Object.fromEntries(new Headers(init.headers).entries()),
         signal: init.signal ?? undefined,
       },
       (response) => {
         const status = response.statusCode ?? 500;
-        if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+        const location = response.headers.location;
+        if ([301, 302, 303, 307, 308].includes(status) && location && init.redirect !== 'manual') {
           response.resume();
-          resolve(fetchH3Download(new URL(response.headers.location, parsed).href, init, proxy, redirects + 1));
+          if (init.redirect === 'error') {
+            reject(new Error('H3_DOWNLOAD_UNEXPECTED_REDIRECT'));
+            return;
+          }
+          try {
+            const target = new URL(location, parsed);
+            const headers = new Headers(init.headers);
+            if (parsed.origin !== target.origin) {
+              headers.delete('authorization');
+              headers.delete('cookie');
+              headers.delete('proxy-authorization');
+            }
+            resolve(fetchH3Download(target.href, { ...init, headers }, proxy, redirects + 1));
+          } catch (error) {
+            reject(error);
+          }
           return;
         }
         const headers = new Headers();
         for (const [name, value] of Object.entries(response.headers))
           if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
-        resolve(
-          new Response(
-            [204, 205, 304].includes(status) ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>),
-            { status, headers }
-          )
-        );
+        const bodyless = method === 'HEAD' || [204, 205, 304].includes(status);
+        if (bodyless) response.resume();
+        const body = bodyless ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>);
+        resolve(new Response(body, { status, headers }));
       }
     );
     request.once('error', reject);
+    request.end();
   });
 }
 
@@ -291,6 +308,10 @@ export async function downloadH3(
   }
   const headers: Record<string, string> = {
     'Accept-Encoding': 'identity',
+    // The fixed GitHub asset API serves metadata by default and redirects to the CDN for octet streams.
+    ...(/^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/releases\/assets\/\d+$/.test(manifest.url)
+      ? { Accept: 'application/octet-stream' }
+      : {}),
     ...(resumedBytes > 0 ? { Range: `bytes=${resumedBytes}-` } : {}),
   };
   const idle = new AbortController();
@@ -354,6 +375,10 @@ export async function downloadH3(
       await output.close();
     }
     clearTimeout(timer);
+    // A mirror can close cleanly after sending just part of a pinned file.
+    // Keep the bytes for a Range retry and verify size and hash before promotion.
+    if (manifest.sizeBytes !== undefined && bytes < manifest.sizeBytes)
+      throw new Error('H3_DOWNLOAD_TRANSFER_INCOMPLETE');
     return promote(start);
   } catch (error) {
     if (idle.signal.aborted && !signal.aborted) throw new Error('H3_DOWNLOAD_IDLE_TIMEOUT');

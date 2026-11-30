@@ -6,6 +6,9 @@ import { importLegacyH3, startLegacyH3Runtime } from '@/process/services/media/c
 import embedded from '@/process/services/runtime/h3EmbeddedWorkflows.json';
 import { matlowaiCompleteOfflineBundle } from '@/process/services/runtime/h3OfflineBundle';
 import type { H3PortableInstallStatus } from '@/process/services/runtime/H3PortableInstaller';
+import { prepareLegacyH3PortableRuntime } from '@/process/services/media/comfy/planning/legacyInstallPlan';
+import { H3_PORTABLE_INSTALL_EVIDENCE } from '@/process/services/media/comfy/planning/legacyInstallPlan';
+import type { ComfyInstallPlan } from '@/common/chat/document/creation/comfy';
 
 let root: string;
 let install: H3PortableInstallStatus;
@@ -28,6 +31,95 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 describe('legacy H3 discovery', () => {
+  function portablePlan(): ComfyInstallPlan {
+    const bundle = path.join(root, 'selected', 'h3-bundle');
+    const status = {
+      ...install,
+      bundleRoot: bundle,
+      runtimeRoot: path.join(bundle, 'runtime', 'ComfyUI_windows_portable'),
+      modelsDirectory: path.join(bundle, 'models'),
+    };
+    fs.cpSync(path.join(root, 'workflows'), path.join(bundle, 'workflows'), { recursive: true });
+    const { state: _state, validation: _validation, ...profile } = importLegacyH3(status, 'http://127.0.0.1:8188')[0];
+    return {
+      ...profile,
+      targetRoot: bundle,
+      evidence: [H3_PORTABLE_INSTALL_EVIDENCE],
+      commands: [],
+      workflow: JSON.parse(fs.readFileSync(profile.workflowPath, 'utf8')),
+      repair: false,
+      reason: 'test',
+      downloadBytes: 0,
+      requiredBytes: 0,
+      smokeInput: { prompt: 'test' },
+    };
+  }
+  function portableOptions() {
+    return {
+      baseUrl: 'http://127.0.0.1:8188',
+      busy: vi.fn(() => false),
+      setup: {
+        busy: vi.fn(() => false),
+        start: vi.fn(),
+        wait: vi.fn(async () => undefined),
+        pause: vi.fn(async () => ({ phase: 'paused' as const })),
+        status: vi.fn(() => ({ phase: 'installed' as const })),
+      },
+      readiness: vi.fn(() => 'needs-download' as const),
+      activate: vi.fn(),
+    };
+  }
+  it('installs and activates the approved selected portable directory before validation', async () => {
+    const plan = portablePlan(),
+      options = portableOptions();
+    await prepareLegacyH3PortableRuntime(plan, new AbortController().signal, undefined, options);
+    expect(options.setup.start).toHaveBeenCalledExactlyOnceWith(plan.targetRoot, true);
+    expect(options.activate).toHaveBeenCalledExactlyOnceWith(plan.targetRoot);
+    expect(options.setup.wait.mock.invocationCallOrder[0]).toBeLessThan(options.activate.mock.invocationCallOrder[0]);
+  });
+  it.each(['busy', 'failed', 'cancelled'] as const)(
+    'does not activate a selected bundle when %s',
+    async (condition) => {
+      const plan = portablePlan(),
+        options = portableOptions(),
+        controller = new AbortController();
+      if (condition === 'busy') options.busy.mockReturnValue(true);
+      if (condition === 'failed')
+        options.setup.wait.mockImplementation(async () => {
+          throw new Error('test failure');
+        });
+      if (condition === 'cancelled') controller.abort();
+      await expect(prepareLegacyH3PortableRuntime(plan, controller.signal, undefined, options)).rejects.toThrow();
+      expect(options.activate).not.toHaveBeenCalled();
+      if (condition !== 'failed') expect(options.setup.start).not.toHaveBeenCalled();
+    }
+  );
+  it.each(['root', 'python', 'baseUrl', 'launchArgs', 'component', 'node', 'command'] as const)(
+    'rejects a portable plan with altered %s',
+    async (field) => {
+      const plan = portablePlan(),
+        options = portableOptions();
+      if (field === 'component') plan.components[0].path = path.join(root, 'outside.safetensors');
+      else if (field === 'node') plan.nodes[0].version = 'other';
+      else if (field === 'command')
+        plan.commands = [
+          {
+            stage: 'prepare',
+            executable: plan.environment.python,
+            args: ['-c', 'print(1)'],
+            cwd: plan.environment.root,
+            label: 'unapproved',
+          },
+        ];
+      else if (field === 'launchArgs') plan.environment.launchArgs = ['--cpu'];
+      else plan.environment[field] += '-other';
+      await expect(
+        prepareLegacyH3PortableRuntime(plan, new AbortController().signal, undefined, options)
+      ).rejects.toThrow('COMFY_H3_PORTABLE_PLAN_SCOPE_MISMATCH');
+      expect(options.setup.start).not.toHaveBeenCalled();
+      expect(options.activate).not.toHaveBeenCalled();
+    }
+  );
   it('reconstructs absent legacy workflow profiles from bundled templates without writing to the ComfyUI installation', () => {
     const original = importLegacyH3(install, 'http://127.0.0.1:8188');
     fs.rmSync(path.join(root, 'workflows'), { recursive: true });
@@ -86,6 +178,13 @@ describe('legacy H3 discovery', () => {
         const pinned = manifest.files.find((file) => path.join(root, file.relativePath) === component.path);
         expect(component.sha256).toBe(pinned?.sha256);
         expect(component.version).not.toMatch(/^(latest|main)$/);
+        expect(component.sourceUrls?.[0]).toContain('https://modelscope.cn/models/');
+        if (component.role === 'video-vae') {
+          expect(component.url).toMatch(
+            /Kijai\/MiniMax-H3-experimental\/resolve\/[a-f0-9]{40}\/minimax_h3_video_vae_int8_convrot.safetensors$/
+          );
+          expect(component.url).not.toContain('/vae/minimax');
+        }
       }
     }
     expect(profiles.find((profile) => profile.capabilities.includes('text-to-video'))?.bindings.image).toBeUndefined();

@@ -162,7 +162,7 @@ export function useCreationModels(enabled: boolean) {
       });
       if (
         kind === 'video' &&
-        managedInventory &&
+        managedInventory?.installed &&
         (preferredId === MANAGED_H3_MODEL_ID || !choices.some((choice) => choice.family === 'h3' && choice.available))
       ) {
         const managed: CreationModel = {
@@ -170,7 +170,7 @@ export function useCreationModels(enabled: boolean) {
           name: 'MiniMax H3',
           kind,
           source,
-          state: managedInventory.installed ? 'installed' : 'not-installed',
+          state: 'installed',
           available: true,
           intent: 'generate',
         };
@@ -198,7 +198,10 @@ export function useCreationModels(enabled: boolean) {
   const unavailableSelection: CreationModel | undefined =
     savedModelId &&
     !models.some((item) => item.id === savedModelId) &&
-    !(selection.source === 'local' && COMFY_FAMILIES.some((item) => item.family === savedModelId))
+    !(
+      selection.source === 'local' &&
+      (COMFY_FAMILIES.some((item) => item.family === savedModelId) || savedModelId === MANAGED_H3_MODEL_ID)
+    )
       ? {
           id: savedModelId,
           name: savedAccount

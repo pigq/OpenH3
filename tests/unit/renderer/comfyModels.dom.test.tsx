@@ -1,11 +1,13 @@
 import React from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANAGED_H3_MODEL_ID } from '@/common/chat/document/creation/creation';
 import { useCreationModels } from '@/renderer/pages/guid/Creation/useCreationModels';
 
 const mocks = vi.hoisted(() => ({
   profiles: [] as Array<Record<string, unknown>>,
   diagnostics: [] as Array<{ code: string; path?: string }>,
+  managedH3: undefined as { installed: boolean } | undefined,
   refresh: vi.fn(),
 }));
 vi.mock('@/common/chat/document/creation/comfyApi', () => ({
@@ -18,7 +20,9 @@ vi.mock('swr', () => ({
     data:
       key === 'creation.comfy-inventory'
         ? { profiles: mocks.profiles, complete: !mocks.diagnostics.length, diagnostics: mocks.diagnostics }
-        : undefined,
+        : key === 'creation.managed-h3-inventory'
+          ? mocks.managedH3
+          : undefined,
     mutate: mocks.refresh,
     isLoading: false,
   }),
@@ -133,6 +137,7 @@ describe('local ComfyUI profile selection', () => {
   beforeEach(() => {
     mocks.profiles = [];
     mocks.diagnostics = [];
+    mocks.managedH3 = undefined;
     localStorage.clear();
   });
 
@@ -196,6 +201,22 @@ describe('local ComfyUI profile selection', () => {
     expect(result.current.models).toEqual([]);
     expect(result.current.model).toMatchObject({ name: '', available: false, state: 'not-installed' });
     expect(result.current.model.profileId).toBeUndefined();
+  });
+
+  it('offers the managed H3 choice only when its local bundle is installed', () => {
+    mocks.managedH3 = { installed: false };
+    localStorage.setItem(
+      'creation.selection',
+      JSON.stringify({ source: 'local', kind: 'video', modelIds: { 'local-video': MANAGED_H3_MODEL_ID } })
+    );
+    const { result, rerender } = renderHook(() => useCreationModels(true));
+    expect(result.current.models).toEqual([]);
+    expect(result.current.model).toMatchObject({ state: 'not-installed', available: false });
+
+    mocks.managedH3 = { installed: true };
+    rerender();
+    expect(result.current.models).toHaveLength(1);
+    expect(result.current.model).toMatchObject({ id: MANAGED_H3_MODEL_ID, state: 'installed', available: true });
   });
 
   it('clears an old family-only preference without treating it as a missing installed profile', () => {

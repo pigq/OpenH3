@@ -18,10 +18,11 @@ type Entry = {
   kind?: 'image' | 'video';
   templateSnapshot?: TemplateSnapshot;
   installationInput?: string;
+  installationMode?: CreationRequest['installationMode'];
 } & Pick<CreationRequest, 'modelSetId' | 'workflowMode' | 'fixedWorkflowId' | 'modelConstraint' | 'installContext'>;
 const pending = new Map<string, Promise<undefined>>();
 
-/** Bind the card selection; the session Agent owns planning and installation tool calls. */
+/** Bind the selection and prepare the fixed recipe when the model card requests it. */
 export function prepareCreationEntry(requestId: string, conversationId: string, entry: Entry): Promise<undefined> {
   const key = JSON.stringify([requestId, conversationId, entry]);
   const prior = pending.get(key);
@@ -57,6 +58,17 @@ export function prepareCreationEntry(requestId: string, conversationId: string, 
       installContext: entry.installContext,
     });
     if (!bound.ok) throw new Error('COMFY_BIND_FAILED');
+    if (entry.installationMode === 'pinned') {
+      if (entry.source !== 'local' || entry.family !== 'h3' || entry.kind !== 'video' || entry.intent !== 'install')
+        throw new Error('COMFY_SCOPE_MISMATCH');
+      await comfyApi.requestInstall(requestId, conversationId, {
+        action: 'request',
+        family: entry.family,
+        intent: entry.intent,
+        profileId: entry.profileId,
+        installContext: entry.installContext,
+      });
+    }
     return undefined;
   })().catch(async (error: unknown): Promise<undefined> => {
     await mutate(
@@ -94,6 +106,7 @@ export function prepareCreationEntry(requestId: string, conversationId: string, 
     // optional integration is unavailable. Tool-level selection checks still apply.
     if (
       localGoal &&
+      entry.installationMode !== 'pinned' &&
       !/COMFY_(?:FAMILY_MISMATCH|PROFILE_ID_MISMATCH|SELECTION_CHANGED|CONVERSATION_MISMATCH|CONVERSATION_UNAVAILABLE|REQUEST_MISMATCH|SCOPE_MISMATCH)/.test(
         detail
       )

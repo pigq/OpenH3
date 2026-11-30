@@ -6,6 +6,8 @@ import {
   getComfyModelSetId,
   groupComfyModels,
 } from '@/common/chat/document/creation/workflows/identity';
+import { offersLocalModelInstall } from '@/common/chat/document/creation/workflows/localModels';
+import { H3_PORTABLE_CANDIDATE_ID } from '../legacyInstallPlan';
 import type {
   LocalDeviceSnapshot,
   LocalModelCenterSnapshot,
@@ -378,7 +380,12 @@ export function evaluateLocalModelCenter(options: ModelCenterOptions): LocalMode
     return evaluate(candidate, group.profiles, options);
   });
   for (const candidate of options.catalog.candidates) {
-    if (!consumed.has(stringValue(candidate.id))) models.push(evaluate(candidate, [], options));
+    if (
+      !consumed.has(stringValue(candidate.id)) &&
+      offersLocalModelInstall(stringValue(candidate.family)) &&
+      (candidate.family !== 'h3' || candidate.id === H3_PORTABLE_CANDIDATE_ID)
+    )
+      models.push(evaluate(candidate, [], options));
   }
   const rank = { verified: 0, compatible: 1, unknown: 2, insufficient: 3 };
   models.sort(
