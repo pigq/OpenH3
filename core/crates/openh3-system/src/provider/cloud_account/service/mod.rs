@@ -25,7 +25,7 @@ pub struct CloudAccountService {
     pub(super) catalog_flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     media_transfers: tokio::sync::Semaphore,
     ceremonies: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    pub(super) lifetimes: Mutex<HashMap<(String, i64), tokio::sync::watch::Sender<bool>>>,
+    pub(super) lifetimes: Arc<Mutex<HashMap<(String, i64), tokio::sync::watch::Sender<bool>>>>,
 }
 
 /// Core inference handoff only. Intentionally neither Debug nor serializable.
@@ -44,7 +44,7 @@ impl CloudAccountInferenceCredentials {
 
 /// Ownership metadata is authenticated inside the encrypted payload as well as
 /// compared against the indexed SQL columns before any credential is accepted.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stored {
     pub owner: String,
@@ -72,7 +72,7 @@ impl CloudAccountService {
             catalog_flights: Mutex::new(HashMap::new()),
             media_transfers: tokio::sync::Semaphore::new(2),
             ceremonies: Mutex::new(HashMap::new()),
-            lifetimes: Mutex::new(HashMap::new()),
+            lifetimes: Arc::new(Mutex::new(HashMap::new())),
         })
     }
     pub(super) async fn ceremony(&self, owner: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -328,8 +328,19 @@ impl CloudAccountService {
         // A pending deadline can be stale after a lost successful activation.
         // Ask the server while access is valid; otherwise refresh that same grant.
         if stored.credentials.access_expires_at <= now() + 30 {
-            let response = gateway.post::<Refreshed>("token", &json!({"refresh_token": stored.credentials.refresh_token, "device_id": stored.credentials.device_id}), None).await;
-            let refreshed = self.invalidate_auth(&stored, response).await?.credentials;
+            let body =
+                json!({"refresh_token": stored.credentials.refresh_token, "device_id": stored.credentials.device_id});
+            let response = if stored.inference_key.is_some() {
+                self.recover_control(&stored, "token", || async {
+                    gateway.post::<Refreshed>("token", &body, None).await
+                })
+                .await
+            } else {
+                // Pending activation keeps the existing single-shot login contract.
+                self.invalidate_auth(&stored, gateway.post::<Refreshed>("token", &body, None).await)
+                    .await
+            };
+            let refreshed = response?.credentials;
             validate_credentials(&refreshed)?;
             if refreshed.device_id != stored.credentials.device_id {
                 return Err(Error::Protocol);
@@ -556,6 +567,7 @@ fn validate_credentials(c: &Credentials) -> Result<()> {
 
 mod billing;
 mod media;
+mod recovery;
 mod validation;
 
 mod topup;

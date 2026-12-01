@@ -26,6 +26,68 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[test]
+fn account_adapter_preserves_domain_failure_classification() {
+    use openh3_system::provider::cloud_account::CloudAccountError;
+
+    for (source, expected_status, expected_message) in [
+        (CloudAccountError::Input, 400, "Managed account request invalid"),
+        (
+            CloudAccountError::Authentication,
+            401,
+            "Managed account authentication required",
+        ),
+        (CloudAccountError::Policy, 403, "Managed model selection unavailable"),
+        (CloudAccountError::Conflict, 409, "Managed account binding changed"),
+        (CloudAccountError::Storage, 500, "Managed account storage unavailable"),
+        (
+            CloudAccountError::Transport,
+            503,
+            "Managed account gateway temporarily unavailable",
+        ),
+    ] {
+        let error = account_error(source);
+        assert!(
+            matches!(&error, ProviderError::Api { status, message } if *status == expected_status && message == expected_message),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn account_adapter_preserves_rate_limit_delay_without_a_response_body() {
+    use openh3_system::provider::cloud_account::CloudAccountError;
+
+    for (retry_after, expected_ms) in [(None, 5000), (Some(0), 0), (Some(7), 7000), (Some(u64::MAX), u64::MAX)] {
+        let error = account_error(CloudAccountError::RateLimited { retry_after });
+        assert!(
+            matches!(&error, ProviderError::RateLimited { retry_after_ms, body: None } if *retry_after_ms == expected_ms),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn account_adapter_rejects_protocol_and_unrelated_domain_failures_without_claiming_authentication() {
+    use openh3_system::provider::cloud_account::CloudAccountError;
+
+    for source in [
+        CloudAccountError::Protocol,
+        CloudAccountError::Verification,
+        CloudAccountError::MediaCatalogMissing,
+        CloudAccountError::MediaModelUnavailable,
+        CloudAccountError::MediaCapabilityUnsupported,
+        CloudAccountError::MediaJobNotFound,
+        CloudAccountError::MediaQuota,
+        CloudAccountError::TopupConflict,
+        CloudAccountError::WalletCapacity,
+        CloudAccountError::TopupUnavailable,
+    ] {
+        let error = account_error(source);
+        assert!(matches!(&error, ProviderError::Parse(message) if message == "Managed account response invalid"));
+    }
+}
+
 #[derive(Default)]
 struct Gateway {
     actor: AtomicUsize,
@@ -310,7 +372,7 @@ async fn actual_gateway_auth_devices_mfa_and_smtp_recovery() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    assert_eq!(first.session(&owner).await.unwrap_err(), CloudAccountError::Transport);
+    // One session read recovers the committed refresh whose response was lost.
     assert!(matches!(
         first.session(&owner).await.unwrap(),
         CloudAccountSessionResponse::Connected { .. }
@@ -1092,7 +1154,12 @@ async fn real_account_refresh_logout_closes_silent_socket_before_revoke_and_neve
         state.withdrawn.store(true, Ordering::SeqCst);
         service.models(&owner).await.unwrap();
         let error = manager.send_message(message()).await.unwrap_err();
-        assert!(format!("{error:?}").contains("Managed account authentication required"));
+        assert_eq!(
+            error.code(),
+            Some(openh3_api_types::AgentErrorCode::UserLlmProviderModelNotFound)
+        );
+        assert!(format!("{error:?}").contains("API error 403: Managed model selection unavailable"));
+        assert_eq!(error.into_stream_error().retryable, Some(false));
         assert_eq!(state.calls.lock().unwrap().len(), 1);
         state.withdrawn.store(false, Ordering::SeqCst);
         service.models(&owner).await.unwrap();

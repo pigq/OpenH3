@@ -171,14 +171,21 @@ async fn queued_catalog_request_keeps_original_account_before_waiting() {
 #[tokio::test]
 async fn queued_catalog_reads_reload_same_grant_credentials_before_io() {
     for expire in [true, false] {
-        tokio::time::timeout(std::time::Duration::from_secs(5), queued_catalog_credentials(expire))
-            .await
-            .unwrap();
+        // Fixture migrations and login are not part of the queue deadline.
+        let fixture = connected().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            queued_catalog_credentials(expire, fixture),
+        )
+        .await
+        .unwrap();
     }
 }
 
-async fn queued_catalog_credentials(expire: bool) {
-    let (server, db, svc, owner) = connected().await;
+async fn queued_catalog_credentials(
+    expire: bool,
+    (server, db, svc, owner): (MockServer, openh3_db::Database, Arc<CloudAccountService>, String),
+) {
     let mut stored = svc.read(&owner).await.unwrap().unwrap();
     let gate = Arc::new(tokio::sync::Mutex::new(()));
     svc.catalog_flights.lock().await.insert(owner.clone(), gate.clone());

@@ -64,11 +64,27 @@ impl CloudAccountService {
         // The queue can outlive access expiry or a same-grant rotation. Reload
         // and refresh only the captured grant before authenticated HTTP.
         let s = self.usable_grant(s).await?;
-        let response = self
-            .gateway()?
-            .get::<Catalog>("models", Some(&s.credentials.access_token))
-            .await;
-        let response = self.invalidate_auth(&s, response).await;
+        let gateway = self.gateway()?;
+        let mut recovery = recovery::ControlRecovery::new(self, &s, "models").await?;
+        let response = loop {
+            // Preparation owns its own bounded recovery. Never wrap it in the
+            // outer lifetime select or restart it after credential failure.
+            let current = self.usable_grant(s.clone()).await?;
+            let response = recovery
+                .request(
+                    self,
+                    &s,
+                    gateway.get::<Catalog>("models", Some(&current.credentials.access_token)),
+                )
+                .await;
+            match response {
+                Ok(catalog) => break Ok(catalog),
+                Err(error) => match recovery.retry(self, &s, error).await {
+                    Ok(()) => {}
+                    Err(error) => break Err(error),
+                },
+            }
+        };
         let catalog = response.and_then(validate_catalog);
         let catalog = match catalog {
             Ok(catalog) => catalog,

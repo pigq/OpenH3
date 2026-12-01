@@ -31,6 +31,7 @@ aes-gcm.workspace = true
 base64.workspace = true
 sha2.workspace = true
 hmac = "0.12"
+httpdate = "1"
 getrandom.workspace = true
 rsa = "0.9.10"
 
@@ -38,6 +39,7 @@ rsa = "0.9.10"
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true }
 http-body-util.workspace = true
 reqwest.workspace = true

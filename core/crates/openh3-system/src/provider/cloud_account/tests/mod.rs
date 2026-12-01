@@ -71,9 +71,515 @@ async fn mount_login(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/api/openh3/login"))
         .respond_with(ok(pending()))
+        .up_to_n_times(1)
         .expect(1)
         .mount(server)
         .await;
+}
+
+async fn control_connected() -> (MockServer, openh3_db::Database, Arc<CloudAccountService>, String) {
+    let fixture = fixture().await;
+    mount_login(&fixture.0).await;
+    Mock::given(path("/api/openh3/activate"))
+        .respond_with(ok(active()))
+        .mount(&fixture.0)
+        .await;
+    fixture.2.login(&fixture.3, login()).await.unwrap();
+    fixture
+}
+
+async fn control_expire_access(svc: &CloudAccountService, db: &openh3_db::Database, owner: &str) -> service::Stored {
+    let mut stored = svc.read(owner).await.unwrap().unwrap();
+    stored.credentials.access_expires_at = now();
+    let encrypted = openh3_common::encrypt_string(&serde_json::to_string(&stored).unwrap(), &[7; 32]).unwrap();
+    sqlx::query("UPDATE cloud_accounts SET encrypted=? WHERE owner=?")
+        .bind(encrypted)
+        .bind(owner)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    stored
+}
+
+#[tokio::test]
+async fn control_http_transient_status_does_not_require_a_json_error_envelope() {
+    let (server, _, svc, _) = fixture().await;
+    for status in [408, 429, 500, 502, 504, 599] {
+        let guard = Mock::given(path("/api/openh3/me"))
+            .respond_with(ResponseTemplate::new(status).set_body_string("<html>private upstream detail</html>"))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let error = svc.gateway().unwrap().get::<Value>("me", None).await.unwrap_err();
+        let expected = if status == 429 {
+            CloudAccountError::RateLimited { retry_after: None }
+        } else {
+            CloudAccountError::Transport
+        };
+        assert_eq!(error, expected, "status {status}");
+        assert!(!format!("{error:?}").contains("private"));
+        drop(guard);
+    }
+}
+
+#[tokio::test]
+async fn control_rate_limit_retry_after_accepts_numeric_and_http_date_headers() {
+    use std::time::{Duration, SystemTime};
+    let (server, _, svc, _) = fixture().await;
+    let date = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(2));
+    for (header, dated) in [("2".to_owned(), false), (date, true)] {
+        let guard = Mock::given(path("/api/openh3/me"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", header.as_str())
+                    .set_body_string("private"),
+            )
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let error = svc.gateway().unwrap().get::<Value>("me", None).await.unwrap_err();
+        if dated {
+            assert!(matches!(
+                error,
+                CloudAccountError::RateLimited {
+                    retry_after: Some(1..=2)
+                }
+            ));
+        } else {
+            assert_eq!(error, CloudAccountError::RateLimited { retry_after: Some(2) });
+        }
+        drop(guard);
+    }
+}
+
+#[tokio::test]
+async fn control_refresh_recovers_transient_status_and_shares_the_rotated_grant() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (server, db, svc, owner) = control_connected().await;
+    let grant = control_expire_access(&svc, &db, &owner).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    Mock::given(path("/api/openh3/token"))
+        .respond_with({
+            let attempts = attempts.clone();
+            move |_: &wiremock::Request| {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ResponseTemplate::new(502).set_body_string("private reverse proxy failure")
+                } else {
+                    let mut credentials = creds();
+                    credentials["access_token"] = json!("rotated-control-access");
+                    credentials["refresh_token"] = json!("rotated-control-refresh");
+                    ok(json!({"credentials": credentials}))
+                }
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (first, second) = tokio::join!(
+        svc.inference_credentials(&owner, &grant.provider_id),
+        svc.inference_credentials(&owner, &grant.provider_id),
+    );
+    assert_eq!(first.unwrap().key(), "raw-inference-secret");
+    assert_eq!(second.unwrap().key(), "raw-inference-secret");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let stored = svc.read(&owner).await.unwrap().unwrap();
+    assert_eq!(stored.credentials.refresh_token, "rotated-control-refresh");
+    assert_eq!(stored.provider_id, grant.provider_id);
+    assert_eq!(stored.generation, grant.generation);
+}
+
+#[tokio::test]
+async fn control_refresh_authentication_and_conflict_are_not_retried() {
+    for (status, code, expected) in [
+        (401, "authentication_failed", CloudAccountError::Authentication),
+        (409, "refresh_conflict", CloudAccountError::Conflict),
+    ] {
+        let (server, db, svc, owner) = control_connected().await;
+        let grant = control_expire_access(&svc, &db, &owner).await;
+        Mock::given(path("/api/openh3/token"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "success": false, "code": code, "message": "private upstream detail", "data": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            svc.inference_credentials(&owner, &grant.provider_id)
+                .await
+                .err()
+                .unwrap(),
+            expected,
+        );
+        assert_eq!(svc.read(&owner).await.unwrap().is_some(), status != 401);
+    }
+}
+
+#[tokio::test]
+async fn control_unknown_or_non_json_401_is_not_proof_to_invalidate_a_grant() {
+    for response in [
+        ResponseTemplate::new(401).set_body_string("private upstream failure"),
+        ResponseTemplate::new(401).set_body_json(json!({
+            "success": false, "code": "untrusted_unknown", "message": "private upstream failure", "data": null,
+        })),
+    ] {
+        let (server, _, svc, owner) = control_connected().await;
+        let stored = svc.read(&owner).await.unwrap().unwrap();
+        let lifetime = svc.inference_lifetime(&owner, &stored.provider_id).await.unwrap();
+        Mock::given(path("/api/openh3/me"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(svc.me(&owner).await.unwrap_err(), CloudAccountError::Protocol);
+        assert!(svc.read(&owner).await.unwrap().is_some());
+        assert!(!*lifetime.borrow());
+    }
+}
+
+#[tokio::test]
+async fn control_logout_cancels_refresh_backoff_before_another_request() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    let (server, db, svc, owner) = control_connected().await;
+    let grant = control_expire_access(&svc, &db, &owner).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    Mock::given(path("/api/openh3/token"))
+        .respond_with({
+            let attempts = attempts.clone();
+            move |_: &wiremock::Request| {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(503).set_body_json(json!({
+                    "success": false, "code": "temporarily_unavailable", "message": "private", "data": null,
+                }))
+            }
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let resolving = tokio::spawn({
+        let svc = svc.clone();
+        let owner = owner.clone();
+        async move {
+            svc.inference_credentials(&owner, &grant.provider_id)
+                .await
+                .err()
+                .unwrap()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while attempts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    svc.logout(&owner).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_millis(500), resolving)
+            .await
+            .unwrap()
+            .unwrap(),
+        CloudAccountError::Conflict,
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(svc.read(&owner).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn control_catalog_retries_at_most_five_times_and_preserves_the_grant_on_exhaustion() {
+    let (server, _, svc, owner) = control_connected().await;
+    Mock::given(path("/api/openh3/models"))
+        .respond_with(ResponseTemplate::new(502).set_body_string("private reverse proxy failure"))
+        .expect(6)
+        .mount(&server)
+        .await;
+    assert_eq!(svc.models(&owner).await.err().unwrap(), CloudAccountError::Transport,);
+    assert!(svc.read(&owner).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn control_refresh_does_not_ignore_retry_after_beyond_the_recovery_budget() {
+    let (server, db, svc, owner) = control_connected().await;
+    let grant = control_expire_access(&svc, &db, &owner).await;
+    Mock::given(path("/api/openh3/token"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "61")
+                .set_body_string("private"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        svc.inference_credentials(&owner, &grant.provider_id)
+            .await
+            .err()
+            .unwrap(),
+        CloudAccountError::RateLimited { retry_after: Some(61) },
+    );
+    assert!(svc.read(&owner).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn control_catalog_recovers_before_clearing_same_grant_admission() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (server, _, svc, owner) = control_connected().await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    Mock::given(path("/api/openh3/models"))
+        .respond_with({
+            let attempts = attempts.clone();
+            move |_: &wiremock::Request| {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ResponseTemplate::new(500).set_body_string("private upstream failure")
+                } else {
+                    ok(billing_tests::catalog(vec![billing_tests::model(
+                        "chat",
+                        "ChatCompletions",
+                    )]))
+                }
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    assert_eq!(svc.models(&owner).await.unwrap().models.len(), 1);
+    let stored = svc.read(&owner).await.unwrap().unwrap();
+    assert!(
+        svc.authorize_model(&owner, &stored.provider_id, "chat", "ChatCompletions")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn control_refresh_stops_before_replaying_a_rotated_token_outside_its_grace_window() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    let (_, _, svc, owner) = control_connected().await;
+    let stored = svc.read(&owner).await.unwrap().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let first_started = Arc::new(tokio::sync::Notify::new());
+    let first_failed = Arc::new(tokio::sync::Notify::new());
+    let second_started = Arc::new(tokio::sync::Notify::new());
+    let forbidden_replay = Arc::new(tokio::sync::Notify::new());
+    let resolving = tokio::spawn({
+        let svc = svc.clone();
+        let attempts = attempts.clone();
+        let first_started = first_started.clone();
+        let first_failed = first_failed.clone();
+        let second_started = second_started.clone();
+        let forbidden_replay = forbidden_replay.clone();
+        async move {
+            svc.recover_control(&stored, "token", || {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                let first_started = first_started.clone();
+                let first_failed = first_failed.clone();
+                let second_started = second_started.clone();
+                let forbidden_replay = forbidden_replay.clone();
+                async move {
+                    if attempt == 0 {
+                        first_started.notify_one();
+                        // Model a successful rotation whose response is lost after 18s.
+                        tokio::time::sleep(Duration::from_secs(18)).await;
+                        first_failed.notify_one();
+                    } else if attempt == 1 {
+                        second_started.notify_one();
+                    } else {
+                        forbidden_replay.notify_one();
+                    }
+                    Err::<(), _>(CloudAccountError::Transport)
+                }
+            })
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), first_started.notified())
+        .await
+        .unwrap();
+    // Keep automatic clock advancement from outrunning SQLite's worker thread.
+    // The test advances each fault boundary explicitly instead.
+    let clock_guard = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(18_100)).await;
+    first_failed.notified().await;
+    tokio::time::advance(Duration::from_millis(1_100)).await;
+    second_started.notified().await;
+    tokio::time::advance(Duration::from_millis(2_100)).await;
+    tokio::select! {
+        result = resolving => assert_eq!(result.unwrap(), Err(CloudAccountError::Transport)),
+        _ = forbidden_replay.notified() => panic!("old refresh token replayed after the 20-second recovery boundary"),
+    }
+    tokio::time::resume();
+    clock_guard.abort();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(svc.read(&owner).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn control_old_recovery_cannot_invalidate_malformed_replacement_storage() {
+    let (server, db, svc, owner) = control_connected().await;
+    let old = svc.read(&owner).await.unwrap().unwrap();
+    svc.logout(&owner).await.unwrap();
+    Mock::given(path("/api/openh3/login"))
+        .respond_with(ok(pending()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    svc.login(&owner, login()).await.unwrap();
+    let new = svc.read(&owner).await.unwrap().unwrap();
+    let encrypted = "malformed-replacement-ciphertext";
+    sqlx::query("UPDATE cloud_accounts SET encrypted=? WHERE owner=?")
+        .bind(encrypted)
+        .bind(&owner)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.recover_control(&old, "token", || async { Ok(()) }).await,
+        Err(CloudAccountError::Conflict),
+    );
+    let row = svc.repo.load(&owner, &new.issuer).await.unwrap().unwrap();
+    assert_eq!(row.generation, new.generation);
+    assert_eq!(row.state, "active");
+    assert_eq!(row.encrypted.as_deref(), Some(encrypted));
+}
+
+#[tokio::test]
+async fn control_catalog_reloads_expired_access_between_attempts_without_invalidating_the_grant() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    let (server, db, svc, owner) = control_connected().await;
+    let first_started = Arc::new(tokio::sync::Notify::new());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    Mock::given(path("/api/openh3/token"))
+        .respond_with({
+            let mut credentials = creds();
+            credentials["access_token"] = json!("rotated-catalog-access");
+            ok(json!({"credentials": credentials}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/openh3/models"))
+        .respond_with({
+            let first_started = first_started.clone();
+            let attempts = attempts.clone();
+            move |request: &wiremock::Request| {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    first_started.notify_one();
+                    ResponseTemplate::new(503).set_body_string("private upstream failure")
+                } else if request.headers.get("authorization").and_then(|v| v.to_str().ok())
+                    == Some("Bearer rotated-catalog-access")
+                {
+                    ok(billing_tests::catalog(vec![billing_tests::model(
+                        "chat",
+                        "ChatCompletions",
+                    )]))
+                } else {
+                    ResponseTemplate::new(401).set_body_json(json!({
+                        "success": false, "code": "authentication_failed", "message": "private", "data": null,
+                    }))
+                }
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let reading = tokio::spawn({
+        let svc = svc.clone();
+        let owner = owner.clone();
+        async move { svc.models(&owner).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), first_started.notified())
+        .await
+        .unwrap();
+    let original = control_expire_access(&svc, &db, &owner).await;
+    assert_eq!(reading.await.unwrap().unwrap().models.len(), 1);
+    let current = svc.read(&owner).await.unwrap().unwrap();
+    assert_eq!(current.generation, original.generation);
+    assert_eq!(current.provider_id, original.provider_id);
+    assert_eq!(current.credentials.access_token, "rotated-catalog-access");
+}
+
+#[tokio::test]
+async fn control_absolute_session_expiry_cancels_a_slow_success() {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+    let (_, db, svc, owner) = control_connected().await;
+    let mut stored = svc.read(&owner).await.unwrap().unwrap();
+    stored.credentials.session_expires_at = now() + 1;
+    let encrypted = openh3_common::encrypt_string(&serde_json::to_string(&stored).unwrap(), &[7; 32]).unwrap();
+    sqlx::query("UPDATE cloud_accounts SET encrypted=? WHERE owner=?")
+        .bind(encrypted)
+        .bind(&owner)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let completed = Arc::new(AtomicBool::new(false));
+    let result = svc
+        .recover_control(&stored, "models", || {
+            let completed = completed.clone();
+            async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                completed.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .await;
+    assert_eq!(result, Err(CloudAccountError::Authentication));
+    assert!(!completed.load(Ordering::SeqCst));
+    assert!(svc.read(&owner).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn control_catalog_credential_failure_finishes_invalidation_without_outer_replay() {
+    use std::time::Duration;
+    let (server, db, svc, owner) = control_connected().await;
+    let first_started = Arc::new(tokio::sync::Notify::new());
+    Mock::given(path("/api/openh3/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "success": false, "code": "authentication_failed", "message": "private", "data": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/openh3/models"))
+        .respond_with({
+            let first_started = first_started.clone();
+            move |_: &wiremock::Request| {
+                first_started.notify_one();
+                ResponseTemplate::new(503).set_body_string("private upstream failure")
+            }
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let reading = tokio::spawn({
+        let svc = svc.clone();
+        let owner = owner.clone();
+        async move { svc.models(&owner).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), first_started.notified())
+        .await
+        .unwrap();
+    let original = control_expire_access(&svc, &db, &owner).await;
+    assert_eq!(reading.await.unwrap().unwrap_err(), CloudAccountError::Authentication);
+    let row = svc.repo.load(&owner, &original.issuer).await.unwrap().unwrap();
+    assert_eq!(row.state, "reauth_required");
+    assert_eq!(row.generation, original.generation + 1);
+    assert!(row.encrypted.is_none());
 }
 
 #[tokio::test]
@@ -1102,14 +1608,22 @@ async fn delayed_login_activation_and_refresh_cannot_resurrect_logout() {
                 .unwrap();
         }
         logout.await.unwrap().unwrap();
-        held.respond
-            .send(match blocked {
-                "login" => pending(),
-                "activate" => active(),
-                _ => json!({"credentials":creds()}),
-            })
-            .unwrap();
-        assert_eq!(worker.await.unwrap().unwrap_err(), CloudAccountError::Conflict);
+        if blocked == "token" {
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(1), worker)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap_err(),
+                CloudAccountError::Conflict,
+            );
+            assert!(held.respond.send(json!({"credentials":creds()})).is_err());
+        } else {
+            held.respond
+                .send(if blocked == "login" { pending() } else { active() })
+                .unwrap();
+            assert_eq!(worker.await.unwrap().unwrap_err(), CloudAccountError::Conflict);
+        }
         assert!(matches!(
             svc.session(&owner).await.unwrap(),
             CloudAccountSessionResponse::Disconnected { .. }

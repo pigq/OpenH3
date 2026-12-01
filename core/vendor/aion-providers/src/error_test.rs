@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn managed_redaction_preserves_only_exact_configuration_and_timeout_classifications() {
+    for error in [
+        ProviderError::Api {
+            status: 400,
+            message: "Managed transport configuration invalid".into(),
+        },
+        ProviderError::Connection("Managed transport timeout".into()),
+    ] {
+        let expected = error.to_string();
+        assert_eq!(error.managed().managed().to_string(), expected);
+    }
+    for (status, message) in [
+        (400, "Managed transport configuration invalid: private"),
+        (401, "Managed transport configuration invalid"),
+        (500, "private upstream response"),
+    ] {
+        let error = ProviderError::Api {
+            status,
+            message: message.into(),
+        }
+        .managed();
+        assert!(
+            matches!(error, ProviderError::Api { status: actual, message } if actual == status && message == "Managed provider request failed")
+        );
+    }
+}
+
 #[cfg(test)]
 mod retryable_tests {
     use super::*;

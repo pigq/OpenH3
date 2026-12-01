@@ -4,7 +4,7 @@ use openh3_api_types::{
     AgentErrorCode, AgentErrorOwnership, AgentErrorResolution, AgentErrorResolutionKind, AgentErrorResolutionTarget,
 };
 
-use crate::protocol::send_error::{AgentSendError, classify_upstream_detail};
+use crate::protocol::send_error::{AgentSendError, classify_managed_account_detail, classify_upstream_detail};
 
 pub(super) fn aionrs_engine_error_to_send_error(error: &AionrsAgentError) -> AgentSendError {
     let detail = format!("Aionrs agent error: {error}");
@@ -105,6 +105,9 @@ pub(super) fn aionrs_runtime_error_summary(error: &AionrsAgentError) -> AionrsRu
 }
 
 fn aionrs_provider_error_to_send_error(error: &ProviderError, detail: String) -> AgentSendError {
+    if let Some(classified) = classify_managed_account_detail(&detail) {
+        return classified;
+    }
     match error {
         ProviderError::ManagedInsufficientBalance => provider_send_error(
             "Cloud account balance is insufficient",
@@ -155,7 +158,15 @@ fn aionrs_provider_error_to_send_error(error: &ProviderError, detail: String) ->
 
 fn aionrs_provider_status_to_send_error(status: u16, detail: String) -> AgentSendError {
     match status {
-        400 => provider_send_error(
+        300..=399 => provider_send_error(
+            "The model provider endpoint configuration is invalid",
+            AgentErrorCode::UserLlmProviderConfigError,
+            detail,
+            false,
+            AgentErrorResolutionKind::CheckProviderBaseUrl,
+            Some(AgentErrorResolutionTarget::ProviderSettings),
+        ),
+        400 | 405 | 409..=412 | 414..=428 | 430..=499 => provider_send_error(
             "The model provider rejected the request",
             AgentErrorCode::UserLlmProviderInvalidRequest,
             detail,
@@ -195,6 +206,14 @@ fn aionrs_provider_status_to_send_error(status: u16, detail: String) -> AgentSen
             AgentErrorResolutionKind::CheckProviderBaseUrl,
             Some(AgentErrorResolutionTarget::ProviderSettings),
         ),
+        413 => provider_send_error(
+            "The request is too large for the configured model context window",
+            AgentErrorCode::UserLlmProviderContextTooLarge,
+            detail,
+            false,
+            AgentErrorResolutionKind::ReduceContext,
+            None,
+        ),
         408 | 504 => provider_send_error(
             "The model provider did not respond in time",
             AgentErrorCode::UserLlmProviderTimeout,
@@ -220,12 +239,12 @@ fn aionrs_provider_status_to_send_error(status: u16, detail: String) -> AgentSen
             None,
         ),
         _ => provider_send_error(
-            "The model provider returned an error",
-            AgentErrorCode::UserLlmProviderGatewayError,
+            "The model provider returned an unsupported response",
+            AgentErrorCode::UserLlmProviderInvalidRequest,
             detail,
-            true,
-            AgentErrorResolutionKind::Retry,
-            None,
+            false,
+            AgentErrorResolutionKind::SendFeedback,
+            Some(AgentErrorResolutionTarget::Feedback),
         ),
     }
 }

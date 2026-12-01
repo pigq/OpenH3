@@ -168,18 +168,120 @@ describe('MessageTips — FeedbackButton wiring', () => {
         'This text-only model cannot continue tool history, or its verified tool support changed. Choose a tools-capable model or start a new conversation.'
       )
     ).toBeInTheDocument();
-    expect(screen.getByText('settings.cloudAccount.failureUnknown')).toBeInTheDocument();
+    expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings.cloudAccount.refreshWallet' })).not.toBeInTheDocument();
     expect(screen.queryByText('Model provider billing is required')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['USER_LLM_PROVIDER_AUTH_FAILED', false, 'check_provider_credentials'],
+    ['USER_LLM_PROVIDER_PERMISSION_DENIED', false, 'check_provider_credentials'],
+    ['USER_LLM_PROVIDER_INVALID_REQUEST', false, 'send_feedback'],
+    ['USER_LLM_PROVIDER_MODEL_NOT_FOUND', false, 'change_model'],
+    ['USER_LLM_PROVIDER_CONTEXT_TOO_LARGE', false, 'reduce_context'],
+    ['USER_LLM_PROVIDER_CONFIG_ERROR', false, 'check_provider_base_url'],
+    ['USER_LLM_PROVIDER_ENDPOINT_NOT_FOUND', false, 'check_provider_base_url'],
+    ['USER_LLM_PROVIDER_RATE_LIMITED', true, 'retry'],
+    ['USER_LLM_PROVIDER_TIMEOUT', true, 'retry'],
+    ['USER_LLM_PROVIDER_NETWORK_ERROR', true, 'check_provider_base_url'],
+    ['USER_LLM_PROVIDER_GATEWAY_ERROR', true, 'retry'],
+  ] as const)('shows the classified managed %s after retries finish', (code, retryable, resolution) => {
+    const message = buildTips('error', 'Managed provider request failed', {
+      message: 'Managed provider request failed',
+      code,
+      ownership: 'user_llm_provider',
+      retryable,
+      feedback_recommended: false,
+      resolution: { kind: resolution },
+    });
+    message.model_source = {
+      kind: 'cloud_account',
+      issuer: 'fixture',
+      subject: '42',
+      provider_id: 'official',
+      model: 'original',
+      protocol: 'Responses',
+    };
+    render(<MessageTips message={message} />);
+
+    const displayCode = code === 'USER_LLM_PROVIDER_AUTH_FAILED' ? 'USER_LLM_PROVIDER_GATEWAY_ERROR' : code;
+    expect(screen.getByText(enConversation.agentError.codes[displayCode].title)).toBeInTheDocument();
+    expect(screen.queryByText('Retryable') !== null).toBe(retryable);
+    expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Check the model provider API key/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Base URL/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings.cloudAccount.refreshWallet' })).not.toBeInTheDocument();
+    if (code === 'USER_LLM_PROVIDER_AUTH_FAILED') {
+      expect(screen.queryByText('settings.cloudAccount.reauthRequired')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'settings.cloudAccount.login' })).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(enConversation.agentError.codes.USER_LLM_PROVIDER_AUTH_FAILED.title)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText(enConversation.agentError.codes.USER_LLM_PROVIDER_GATEWAY_ERROR.body)
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.title' }));
+      expect(recovery.navigate).toHaveBeenCalledWith('/settings/cloud-account');
+    }
+  });
+
+  it.each([
+    'Managed account authentication required',
+    'Managed account binding changed',
+    'Managed account invocation cancelled',
+  ])('uses sign-in recovery for trusted local account evidence: %s', (messageText) => {
+    const message = buildTips('error', messageText, {
+      message: messageText,
+      code: 'USER_LLM_PROVIDER_AUTH_FAILED',
+      retryable: false,
+      feedback_recommended: false,
+      resolution: { kind: 'check_provider_credentials', target: 'provider_settings' },
+    });
+    message.model_source = {
+      kind: 'cloud_account',
+      issuer: 'fixture',
+      subject: '42',
+      provider_id: 'official',
+      model: 'original',
+      protocol: 'Responses',
+    };
+    render(<MessageTips message={message} />);
+    expect(screen.getByText(enConversation.agentError.codes.USER_LLM_PROVIDER_AUTH_FAILED.title)).toBeInTheDocument();
+    expect(screen.getByText('settings.cloudAccount.reauthRequired')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.login' }));
+    expect(recovery.navigate).toHaveBeenCalledWith('/settings/cloud-account');
+    expect(screen.queryByText('Retryable')).not.toBeInTheDocument();
+  });
+
+  it('does not infer a local account expiry from a phrase embedded in upstream diagnostics', () => {
+    const message = buildTips('error', 'The model provider rejected the request', {
+      message: 'The model provider rejected the request',
+      code: 'USER_LLM_PROVIDER_AUTH_FAILED',
+      detail: 'API error 401: Managed account authentication required by the supplier',
+      retryable: false,
+    });
+    message.model_source = {
+      kind: 'cloud_account',
+      issuer: 'fixture',
+      subject: '42',
+      provider_id: 'official',
+      model: 'original',
+      protocol: 'Responses',
+    };
+    render(<MessageTips message={message} />);
+    expect(screen.queryByText('settings.cloudAccount.reauthRequired')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings.cloudAccount.login' })).not.toBeInTheDocument();
   });
   beforeEach(() => {
     openFeedbackMock.mockClear();
+    recovery.navigate.mockClear();
   });
 
   afterEach(() => {
     cleanup();
   });
   it.each(['plain', 'json', 'structured'] as const)(
-    'keeps manual official recovery outside the %s error body without treating billing text as financial proof',
+    'keeps the %s managed failure separate from authoritative wallet refusals',
     (shape) => {
       recovery.refreshWallet.mockClear();
       recovery.navigate.mockClear();
@@ -204,28 +306,23 @@ describe('MessageTips — FeedbackButton wiring', () => {
         protocol: 'Responses',
       };
       const view = render(<MessageTips message={message} />);
-      expect(screen.getByText('settings.cloudAccount.failureUnknown')).toBeInTheDocument();
-      expect(screen.getByText('settings.cloudAccount.manualByok')).toBeInTheDocument();
-      expect(screen.queryByText('Model provider billing is required')).not.toBeInTheDocument();
-      expect(
-        screen.queryByText(
-          'The selected provider needs active billing, credits, or quota before it can complete this request.'
-        )
-      ).not.toBeInTheDocument();
-      expect(screen.queryByText(/Check the model provider balance, credits, or quota/)).not.toBeInTheDocument();
-      expect(screen.getByText('The agent could not reply')).toBeInTheDocument();
+      expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
+      expect(screen.queryByText('settings.cloudAccount.manualByok')).not.toBeInTheDocument();
+      if (shape === 'structured') {
+        expect(screen.getByText('Model provider billing is required')).toBeInTheDocument();
+        expect(screen.getByText(/needs active billing, credits, or quota/)).toBeInTheDocument();
+      } else {
+        expect(screen.getByText('The agent could not reply')).toBeInTheDocument();
+      }
       expect(screen.getByText('common.technical_details').closest('.arco-collapse-item')).not.toHaveClass(
         'arco-collapse-item-active'
       );
       fireEvent.click(screen.getByText('common.technical_details'));
       expect(screen.getAllByText(/insufficient funds/).length).toBeGreaterThan(0);
-      fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.refreshWallet' }));
-      fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.entry' }));
-      expect(recovery.refreshWallet).toHaveBeenCalledTimes(1);
-      expect(recovery.navigate).toHaveBeenCalledWith('/settings/cloud-account');
+      expect(screen.queryByRole('button', { name: 'settings.cloudAccount.refreshWallet' })).not.toBeInTheDocument();
       view.rerender(<MessageTips message={{ ...message, model_source: null }} />);
       expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
-      expect(recovery.refreshWallet).toHaveBeenCalledTimes(1);
+      expect(recovery.refreshWallet).not.toHaveBeenCalled();
     }
   );
   it('preserves ordinary BYOK billing diagnosis and resolution', () => {
@@ -455,7 +552,7 @@ describe('MessageTips — FeedbackButton wiring', () => {
     expect(screen.getByText('Model provider authentication failed')).toBeInTheDocument();
     expect(screen.getByText(/rejected the API key or account credentials/)).toBeInTheDocument();
     expect(screen.getByText('Model provider')).toBeInTheDocument();
-    expect(screen.getByText('Needs configuration')).toBeInTheDocument();
+    expect(screen.queryByText('Needs configuration')).not.toBeInTheDocument();
     expect(screen.queryByText('settings.oneClickFeedback')).not.toBeInTheDocument();
   });
 

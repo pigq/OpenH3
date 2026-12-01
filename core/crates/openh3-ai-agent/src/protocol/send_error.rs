@@ -73,6 +73,15 @@ impl AgentSendError {
 
     pub fn from_agent_error_ref(err: &AgentError) -> Self {
         let detail = err.public_message();
+        let managed_detail = match err {
+            AgentError::Unauthorized(message) if message == "Managed account authentication required" => {
+                format!("API error 401: {detail}")
+            }
+            _ => detail.clone(),
+        };
+        if let Some(classified) = classify_managed_account_detail(&managed_detail) {
+            return classified;
+        }
         match err {
             AgentError::WorkspacePathRuntimeUnavailable(path) => Self {
                 stream_error: AgentStreamErrorData {
@@ -520,6 +529,9 @@ fn is_uninformative_acp_message(message: &str) -> bool {
 }
 
 pub(crate) fn classify_upstream_detail(detail: &str) -> AgentSendError {
+    if let Some(classified) = classify_managed_account_detail(detail) {
+        return classified;
+    }
     let lower = detail.to_ascii_lowercase();
     let classified = classify_agent_lifecycle(&lower)
         .or_else(|| classify_provider_text(&lower))
@@ -527,6 +539,90 @@ pub(crate) fn classify_upstream_detail(detail: &str) -> AgentSendError {
         .unwrap_or_else(unknown_upstream_classification);
 
     classified.into_send_error(detail.to_owned())
+}
+
+/// Preserve the fixed, redacted account adapter messages across engine and
+/// factory wrappers. Generic supplier authentication text is not account proof.
+pub(crate) fn classify_managed_account_detail(detail: &str) -> Option<AgentSendError> {
+    let mut normalized = detail.trim().to_ascii_lowercase();
+    let mut native_auth_status = false;
+    loop {
+        native_auth_status |= normalized.starts_with("api error 401: ");
+        let stripped = [
+            "aionrs agent error: ",
+            "provider error: ",
+            "connection error: ",
+            "sse parse error: ",
+            "api error: ",
+            "api error 400: ",
+            "api error 401: ",
+            "api error 403: ",
+            "api error 409: ",
+            "api error 500: ",
+            "api error 503: ",
+        ]
+        .into_iter()
+        .find_map(|prefix| normalized.strip_prefix(prefix).map(str::to_owned));
+        match stripped {
+            Some(value) => normalized = value,
+            None => break,
+        }
+    }
+    let classification = match normalized.as_str() {
+        "managed account authentication required" if native_auth_status => provider_error(
+            "Managed account authentication required",
+            AgentErrorCode::UserLlmProviderAuthFailed,
+            false,
+            AgentErrorResolutionKind::CheckProviderCredentials,
+            Some(AgentErrorResolutionTarget::ProviderSettings),
+        ),
+        "managed account binding changed" | "managed account invocation cancelled" => provider_error(
+            "Managed account authentication required",
+            AgentErrorCode::UserLlmProviderAuthFailed,
+            false,
+            AgentErrorResolutionKind::CheckProviderCredentials,
+            Some(AgentErrorResolutionTarget::ProviderSettings),
+        ),
+        "managed model selection unavailable" => provider_error(
+            "Managed model selection unavailable",
+            AgentErrorCode::UserLlmProviderModelNotFound,
+            false,
+            AgentErrorResolutionKind::ChangeModel,
+            Some(AgentErrorResolutionTarget::ProviderSettings),
+        ),
+        "managed account response invalid" | "managed transport configuration invalid" => provider_error(
+            "Managed account response invalid",
+            AgentErrorCode::UserLlmProviderConfigError,
+            false,
+            AgentErrorResolutionKind::CheckProviderBaseUrl,
+            Some(AgentErrorResolutionTarget::ProviderSettings),
+        ),
+        "managed account request invalid" => provider_error(
+            "Managed account request invalid",
+            AgentErrorCode::UserLlmProviderInvalidRequest,
+            false,
+            AgentErrorResolutionKind::SendFeedback,
+            Some(AgentErrorResolutionTarget::Feedback),
+        ),
+        "managed account storage unavailable" => ClassifiedError {
+            message: "Managed account storage unavailable",
+            code: AgentErrorCode::AionuiInternalError,
+            ownership: AgentErrorOwnership::Aionui,
+            retryable: false,
+            feedback_recommended: true,
+            resolution_kind: Some(AgentErrorResolutionKind::SendFeedback),
+            resolution_target: Some(AgentErrorResolutionTarget::Feedback),
+        },
+        "managed transport timeout" => provider_error(
+            "The model provider did not respond in time",
+            AgentErrorCode::UserLlmProviderTimeout,
+            true,
+            AgentErrorResolutionKind::Retry,
+            None,
+        ),
+        _ => return None,
+    };
+    Some(classification.into_send_error(detail.to_owned()))
 }
 
 fn unknown_upstream_error(detail: String) -> AgentSendError {
@@ -1119,6 +1215,59 @@ mod tests {
     use super::*;
     use openh3_api_types::{AgentErrorResolutionKind, AgentErrorResolutionTarget};
     use serde_json::json;
+
+    #[test]
+    fn managed_control_failures_preserve_classification_across_factory_and_legacy_text_paths() {
+        for (error, code, ownership) in [
+            (
+                AgentError::unauthorized("Managed account authentication required"),
+                AgentErrorCode::UserLlmProviderAuthFailed,
+                AgentErrorOwnership::UserLlmProvider,
+            ),
+            (
+                AgentError::forbidden("Managed model selection unavailable"),
+                AgentErrorCode::UserLlmProviderModelNotFound,
+                AgentErrorOwnership::UserLlmProvider,
+            ),
+            (
+                AgentError::conflict("Managed account binding changed"),
+                AgentErrorCode::UserLlmProviderAuthFailed,
+                AgentErrorOwnership::UserLlmProvider,
+            ),
+            (
+                AgentError::internal("Managed account storage unavailable"),
+                AgentErrorCode::AionuiInternalError,
+                AgentErrorOwnership::Aionui,
+            ),
+            (
+                AgentError::bad_request("Managed account response invalid"),
+                AgentErrorCode::UserLlmProviderConfigError,
+                AgentErrorOwnership::UserLlmProvider,
+            ),
+        ] {
+            let classified = AgentSendError::from_agent_error_ref(&error);
+            assert_eq!(classified.code(), Some(code));
+            assert_eq!(classified.ownership(), Some(ownership));
+            assert_eq!(classified.stream_error().retryable, Some(false));
+            for wrapper in ["", "API error: ", "SSE parse error: ", "API error: SSE parse error: "] {
+                let legacy =
+                    classify_upstream_detail(&format!("Aionrs agent error: {wrapper}{}", error.public_message()));
+                if error.public_message() == "Managed account authentication required" {
+                    // Older adapters erased all failure types into this string.
+                    assert_ne!(legacy.code(), Some(AgentErrorCode::UserLlmProviderAuthFailed));
+                    let trusted = classify_upstream_detail(&format!(
+                        "Aionrs agent error: {wrapper}API error 401: {}",
+                        error.public_message()
+                    ));
+                    assert_eq!(trusted.code(), Some(code));
+                    assert_eq!(trusted.stream_error().retryable, Some(false));
+                } else {
+                    assert_eq!(legacy.code(), Some(code), "wrapper {wrapper}");
+                    assert_eq!(legacy.stream_error().retryable, Some(false), "wrapper {wrapper}");
+                }
+            }
+        }
+    }
 
     fn assert_classification(
         detail: &str,

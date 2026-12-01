@@ -8,6 +8,8 @@ const ADMIT: u8 = 2;
 const DISCONNECT: u8 = 3;
 const CATALOG: u8 = 4;
 const LOAD_SNAPSHOT: u8 = 5;
+const INVALIDATE: u8 = 6;
+const INVALIDATE_STORAGE: u8 = 7;
 
 /// Scheduling wrapper only; every operation still executes real SQLite SQL.
 struct RepositoryBarrier {
@@ -15,6 +17,7 @@ struct RepositoryBarrier {
     armed: AtomicU8,
     held: Notify,
     release: Notify,
+    finished: Notify,
 }
 impl RepositoryBarrier {
     async fn pause(&self, operation: u8) {
@@ -71,7 +74,17 @@ impl ICloudAccountRepository for RepositoryBarrier {
         expected: Option<i64>,
         reauth: bool,
     ) -> std::result::Result<i64, DbError> {
-        self.inner.invalidate(owner, issuer, expected, reauth).await
+        let operation = self.armed.load(Ordering::SeqCst);
+        if matches!(operation, INVALIDATE | INVALIDATE_STORAGE) {
+            self.pause(operation).await;
+        }
+        let result = if operation == INVALIDATE_STORAGE {
+            Err(DbError::Init("synthetic storage failure".into()))
+        } else {
+            self.inner.invalidate(owner, issuer, expected, reauth).await
+        };
+        self.finished.notify_one();
+        result
     }
     async fn save_pending(&self, p: SaveCloudAccount<'_>) -> std::result::Result<(), DbError> {
         self.inner.save_pending(p).await
@@ -145,6 +158,7 @@ async fn fixture_with_barrier(
         armed: AtomicU8::new(operation),
         held: Notify::new(),
         release: Notify::new(),
+        finished: Notify::new(),
     });
     let svc = Arc::new(
         CloudAccountService::new(
@@ -167,6 +181,148 @@ fn start_login(
     let svc = svc.clone();
     let owner = owner.to_owned();
     tokio::spawn(async move { svc.login(&owner, login()).await })
+}
+
+#[tokio::test]
+async fn invalidation_survives_a_lifetime_caller_drop_without_touching_replacement() {
+    for replacement in [false, true] {
+        let server = MockServer::start().await;
+        let (_, repo, svc, owner) = fixture_with_barrier(server.uri(), 0).await;
+        for (route, value) in [
+            ("capabilities", capabilities()),
+            ("login", pending()),
+            ("activate", active()),
+            ("revoke", json!({"state":"revoked"})),
+        ] {
+            Mock::given(path(format!("/api/openh3/{route}")))
+                .respond_with(ok(value))
+                .mount(&server)
+                .await;
+        }
+        svc.login(&owner, login()).await.unwrap();
+        let old = svc.read(&owner).await.unwrap().unwrap();
+        let mut lifetime = svc.inference_lifetime(&owner, &old.provider_id).await.unwrap();
+        repo.armed.store(INVALIDATE, Ordering::SeqCst);
+        let caller = tokio::spawn({
+            let svc = svc.clone();
+            async move {
+                tokio::select! {
+                    biased;
+                    _ = lifetime.wait_for(|cancelled| *cancelled) => None,
+                    result = svc.invalidate_auth::<()>(&old, Err(CloudAccountError::Authentication)) => Some(result),
+                }
+            }
+        });
+        repo.wait().await;
+        assert!(caller.await.unwrap().is_none(), "outer lifetime cancelled its resolver");
+        let new = if replacement {
+            svc.logout(&owner).await.unwrap();
+            svc.login(&owner, login()).await.unwrap();
+            Some(svc.read(&owner).await.unwrap().unwrap())
+        } else {
+            None
+        };
+        repo.release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), repo.finished.notified())
+            .await
+            .unwrap();
+        let row = repo
+            .inner
+            .load(&owner, svc.gateway().unwrap().issuer())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(new) = new {
+            assert_eq!(row.generation, new.generation);
+            assert_eq!(row.provider_id.as_deref(), Some(new.provider_id.as_str()));
+            assert_eq!(row.state, "active");
+            assert!(!*svc.inference_lifetime(&owner, &new.provider_id).await.unwrap().borrow());
+        } else {
+            assert_eq!(row.state, "reauth_required");
+            assert!(row.encrypted.is_none());
+            assert!(row.provider_id.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_durable_invalidation_keeps_the_original_lifetime_cancelled() {
+    let server = MockServer::start().await;
+    let (_, repo, svc, owner) = fixture_with_barrier(server.uri(), 0).await;
+    for (route, value) in [
+        ("capabilities", capabilities()),
+        ("login", pending()),
+        ("activate", active()),
+    ] {
+        Mock::given(path(format!("/api/openh3/{route}")))
+            .respond_with(ok(value))
+            .mount(&server)
+            .await;
+    }
+    svc.login(&owner, login()).await.unwrap();
+    let stored = svc.read(&owner).await.unwrap().unwrap();
+    let provider = stored.provider_id.clone();
+    let mut lifetime = svc.inference_lifetime(&owner, &provider).await.unwrap();
+    repo.armed.store(INVALIDATE_STORAGE, Ordering::SeqCst);
+    let caller = tokio::spawn({
+        let svc = svc.clone();
+        async move {
+            tokio::select! {
+                biased;
+                _ = lifetime.wait_for(|cancelled| *cancelled) => None,
+                result = svc.invalidate_auth::<()>(&stored, Err(CloudAccountError::Authentication)) => Some(result),
+            }
+        }
+    });
+    repo.wait().await;
+    assert!(caller.await.unwrap().is_none());
+    repo.release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(2), repo.finished.notified())
+        .await
+        .unwrap();
+    let row = repo
+        .inner
+        .load(&owner, svc.gateway().unwrap().issuer())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, "active", "persistence failed deliberately");
+    assert!(
+        *svc.inference_lifetime(&owner, &provider).await.unwrap().borrow(),
+        "failed persistence must not admit the old grant again"
+    );
+}
+
+#[tokio::test]
+async fn failed_durable_invalidation_latches_cancellation_without_a_prior_subscriber() {
+    let server = MockServer::start().await;
+    let (_, repo, svc, owner) = fixture_with_barrier(server.uri(), 0).await;
+    for (route, value) in [
+        ("capabilities", capabilities()),
+        ("login", pending()),
+        ("activate", active()),
+    ] {
+        Mock::given(path(format!("/api/openh3/{route}")))
+            .respond_with(ok(value))
+            .mount(&server)
+            .await;
+    }
+    svc.login(&owner, login()).await.unwrap();
+    let stored = svc.read(&owner).await.unwrap().unwrap();
+    assert!(svc.lifetimes.lock().await.is_empty());
+    let provider = stored.provider_id.clone();
+    repo.armed.store(INVALIDATE_STORAGE, Ordering::SeqCst);
+    let caller = tokio::spawn({
+        let svc = svc.clone();
+        async move {
+            svc.invalidate_auth::<()>(&stored, Err(CloudAccountError::Authentication))
+                .await
+        }
+    });
+    repo.wait().await;
+    repo.release.notify_one();
+    assert_eq!(caller.await.unwrap(), Err(CloudAccountError::Storage));
+    assert!(*svc.inference_lifetime(&owner, &provider).await.unwrap().borrow());
 }
 
 #[tokio::test]

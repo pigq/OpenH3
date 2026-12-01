@@ -1,4 +1,7 @@
-import { OfficialFailure } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/Failure';
+import {
+  isManagedAccountAuthRequired,
+  OfficialFailure,
+} from '@/renderer/components/settings/SettingsModal/CloudAccount/History/Failure';
 /**
  * @license
  * Copyright 2025 AionUi (aionui.com)
@@ -76,50 +79,59 @@ const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
   // what the Butler diagnoses best.
   const shouldShowButler = type === 'error';
   const shouldShowFeedback = type === 'error' && structuredError?.feedback_recommended !== false;
-  // Historical binding and supplier classifications carry no request/funding
-  // evidence. Keep official outcomes neutral; raw errors remain diagnostics.
-  const neutralOfficial = type === 'error' && message.model_source?.kind === 'cloud_account';
+  const managedAccount = type === 'error' && message.model_source?.kind === 'cloud_account';
 
-  if (structuredError || neutralOfficial) {
+  if (structuredError || managedAccount) {
     const errorCode = structuredError?.code;
-    const nativeBalanceRefusal = errorCode === 'CLOUD_ACCOUNT_INSUFFICIENT_BALANCE';
+    const managedAuthRequired = managedAccount && isManagedAccountAuthRequired(structuredError);
+    const displayErrorCode =
+      managedAccount && errorCode === 'USER_LLM_PROVIDER_AUTH_FAILED' && !managedAuthRequired
+        ? 'USER_LLM_PROVIDER_GATEWAY_ERROR'
+        : errorCode;
+    const managedSettingsRequired =
+      managedAccount &&
+      (errorCode === 'USER_LLM_PROVIDER_CONFIG_ERROR' ||
+        errorCode === 'USER_LLM_PROVIDER_ENDPOINT_NOT_FOUND' ||
+        errorCode === 'USER_LLM_PROVIDER_PERMISSION_DENIED');
+    const managedNetworkError = managedAccount && errorCode === 'USER_LLM_PROVIDER_NETWORK_ERROR';
     const ownership = structuredError?.ownership;
-    const title =
-      errorCode && (!neutralOfficial || nativeBalanceRefusal)
-        ? t(`conversation.agentError.codes.${errorCode}.title`, {
-            defaultValue: t('conversation.agentError.fallbackTitle'),
-          })
-        : t('conversation.agentError.fallbackTitle');
-    const body =
-      neutralOfficial && !nativeBalanceRefusal
-        ? errorCode === 'USER_LLM_PROVIDER_TOOL_CAPABILITY'
-          ? t('conversation.agentError.codes.USER_LLM_PROVIDER_TOOL_CAPABILITY.body')
-          : undefined
-        : errorCode
-          ? t(
-              structuredError?.workspacePath
-                ? `conversation.agentError.codes.${errorCode}.bodyWithPath`
-                : `conversation.agentError.codes.${errorCode}.body`,
-              {
-                workspacePath: structuredError?.workspacePath,
-                defaultValue: structuredError?.message || content,
-              }
-            )
-          : structuredError?.message || content;
+    const title = displayErrorCode
+      ? t(`conversation.agentError.codes.${displayErrorCode}.title`, {
+          defaultValue: t('conversation.agentError.fallbackTitle'),
+        })
+      : t('conversation.agentError.fallbackTitle');
+    const body = managedAuthRequired
+      ? t('settings.cloudAccount.reauthRequired')
+      : managedSettingsRequired
+        ? t('settings.cloudAccount.managedNotice')
+        : managedNetworkError
+          ? t('conversation.agentError.resolution.retry')
+          : displayErrorCode
+            ? t(
+                structuredError?.workspacePath
+                  ? `conversation.agentError.codes.${displayErrorCode}.bodyWithPath`
+                  : `conversation.agentError.codes.${displayErrorCode}.body`,
+                {
+                  workspacePath: structuredError?.workspacePath,
+                  defaultValue: structuredError?.message || content,
+                }
+              )
+            : structuredError?.message || content;
     const ownershipLabel =
-      ownership && !neutralOfficial
+      ownership && !managedAccount
         ? t(`conversation.agentError.ownership.${ownership}`, {
             defaultValue: t('conversation.agentError.ownership.unknown_upstream'),
           })
         : null;
-    const retryHint =
-      neutralOfficial || structuredError?.retryable === undefined
-        ? null
-        : structuredError.retryable
-          ? t('conversation.agentError.retryable')
-          : t('conversation.agentError.notRetryable');
+    // Permanent failures have distinct recovery steps (sign-in, model, context,
+    // parameters); a generic "needs configuration" chip obscures those steps.
+    const retryHint = structuredError?.retryable === true ? t('conversation.agentError.retryable') : null;
+    const providerConfigurationResolution =
+      managedAccount &&
+      (structuredError?.resolution?.kind === 'check_provider_credentials' ||
+        structuredError?.resolution?.kind === 'check_provider_base_url');
     const resolutionHint =
-      structuredError?.resolution && !neutralOfficial
+      structuredError?.resolution && !managedAuthRequired && !providerConfigurationResolution && !managedNetworkError
         ? `${t('conversation.agentError.resolutionPrefix')}${t(
             `conversation.agentError.resolution.${structuredError.resolution.kind}`
           )}`
@@ -181,7 +193,7 @@ const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
                 <Collapse
                   bordered={false}
                   className='bg-transparent'
-                  defaultActiveKey={neutralOfficial ? [] : ['technical-details']}
+                  defaultActiveKey={managedAccount ? [] : ['technical-details']}
                 >
                   <Collapse.Item
                     name='technical-details'
