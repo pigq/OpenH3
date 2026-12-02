@@ -30,6 +30,13 @@ vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/transport', (
   requestCloudAccount: f.request,
 }));
 vi.mock('@/renderer/pages/conversation/Preview', () => ({ usePreviewContext: () => ({ isOpen: false }) }));
+// Settings navigation does not depend on Arco's calendar or its delayed blur.
+vi.mock('@arco-design/web-react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@arco-design/web-react')>()),
+  DatePicker: ({ inputProps }: { inputProps: React.InputHTMLAttributes<HTMLInputElement> }) => (
+    <input {...inputProps} />
+  ),
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }) }));
 vi.mock('@/renderer/components/settings/SettingsModal/contents/ModelModalContent', () => ({
   default: () => <div>model-content</div>,
