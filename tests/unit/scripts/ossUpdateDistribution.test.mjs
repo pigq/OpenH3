@@ -179,6 +179,7 @@ shift
 digest=""; force=false; content_type=""; disposition=""; cache=""; directive=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --parallel) [[ "$2" =~ ^[1-9][0-9]*$ ]]; shift 2 ;;
     --metadata) digest="\${2#sha256=}"; shift 2 ;;
     --content-type) content_type="$2"; shift 2 ;;
     --content-disposition) disposition="$2"; shift 2 ;;
