@@ -304,6 +304,8 @@ jobs:
             --pattern "*.rpm" \
             --pattern "*.blockmap" \
             --pattern "latest*.yml"
+          # Preview DMGs are manual GitHub downloads without an updater channel.
+          rm -f -- "dist/OpenH3-${VERSION}-mac-arm64-preview.dmg" "dist/OpenH3-${VERSION}-mac-x64-preview.dmg"
           VERIFIED="$(printf '%s\n' "$VERIFIED_WINDOWS_SHA256" | LC_ALL=C sort)"
           DOWNLOADED="$(find dist -maxdepth 1 -type f \( -iname '*.exe' -o -iname '*.msi' \) -exec sha256sum {} + | LC_ALL=C sort)"
           if [[ "$VERIFIED" != "$DOWNLOADED" ]]; then

@@ -38,6 +38,21 @@ describe('buildUpdateReleaseIndex', () => {
     });
   });
 
+  it('keeps manual Mac previews out of the stable update index', () => {
+    const stable = release();
+    const index = buildUpdateReleaseIndex(
+      release({
+        assets: [
+          ...stable.assets,
+          { name: 'OpenH3-3.0.8-mac-arm64-preview.dmg', size: 128, digest: `sha256:${'b'.repeat(64)}` },
+          { name: 'OpenH3-3.0.8-mac-x64-preview.dmg', size: 128, digest: `sha256:${'b'.repeat(64)}` },
+          { name: 'OpenH3-3.0.8-mac-arm64.zip', size: 1024, digest: `sha256:${'c'.repeat(64)}` },
+        ],
+      })
+    );
+    expect(index.assets.map(({ name }) => name)).toEqual(['OpenH3-3.0.8-mac-arm64.zip', stable.assets[0].name]);
+  });
+
   it.each([
     ['prerelease', { prerelease: true }],
     ['draft', { draft: true }],

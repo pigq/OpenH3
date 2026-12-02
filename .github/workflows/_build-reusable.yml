@@ -787,6 +787,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Verify macOS disk image and bundled Core
+        if: startsWith(matrix.platform, 'macos')
+        shell: bash
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          image="out/OpenH3-${version}-mac-${BUILD_ARCH}.dmg"
+          case "$BUILD_ARCH" in
+            arm64) macho_arch=arm64 ;;
+            x64) macho_arch=x86_64 ;;
+            *) echo "::error::Unsupported macOS build architecture: $BUILD_ARCH"; exit 1 ;;
+          esac
+          test -s "$image"
+          mount_dir="$(mktemp -d)"
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir" >/dev/null' EXIT
+          app="$mount_dir/OpenH3.app/Contents"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "$version"
+          core="$app/Resources/bundled-openh3-core/darwin-${BUILD_ARCH}/openh3-core"
+          for binary in "$app/MacOS/OpenH3" "$core"; do
+            test -x "$binary"
+            lipo -verify_arch "$macho_arch" "$binary"
+            file "$binary"
+          done
+          "$core" --version
+          codesign --display --verbose=2 "$mount_dir/OpenH3.app" || true
+          xcrun stapler validate "$mount_dir/OpenH3.app" || true
+          shasum -a 256 "$image"
+
       - name: Clean up non-installer artifacts
         if: >-
           inputs.upload_installers_only && success() &&

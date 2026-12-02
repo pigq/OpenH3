@@ -51,9 +51,10 @@ export const buildUpdateReleaseIndex = (release) => {
 
   const assets = [];
   const names = new Set();
+  const manualMacPreviews = new Set(['arm64', 'x64'].map((arch) => `OpenH3-${version}-mac-${arch}-preview.dmg`));
   for (const asset of release.assets) {
     assert(isRecord(asset), 'Release asset must be an object');
-    if (typeof asset.name !== 'string') continue;
+    if (typeof asset.name !== 'string' || manualMacPreviews.has(asset.name)) continue;
     const extension = asset.name.slice(asset.name.lastIndexOf('.')).toLowerCase();
     if (!INSTALLER_EXTENSIONS.has(extension)) continue;
 
