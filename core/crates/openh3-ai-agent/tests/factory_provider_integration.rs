@@ -323,6 +323,148 @@ struct AccountResolver {
     lifetime: tokio::sync::watch::Sender<bool>,
     mode: aion_config::compat::OpenAiApiMode,
 }
+
+struct FailingAccountResolver {
+    error: std::sync::Mutex<Option<openh3_ai_agent::managed::ProviderError>>,
+    fail_binding: bool,
+    lifetime: tokio::sync::watch::Sender<bool>,
+}
+
+#[async_trait::async_trait]
+impl openh3_ai_agent::managed::ManagedCredentialResolver for FailingAccountResolver {
+    async fn supports_tools(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: aion_config::compat::OpenAiApiMode,
+    ) -> Result<bool, openh3_ai_agent::managed::ProviderError> {
+        Err(self.error.lock().unwrap().take().unwrap())
+    }
+
+    async fn subscribe(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<tokio::sync::watch::Receiver<bool>, openh3_ai_agent::managed::ProviderError> {
+        if self.fail_binding {
+            Err(self.error.lock().unwrap().take().unwrap())
+        } else {
+            Ok(self.lifetime.subscribe())
+        }
+    }
+
+    async fn resolve(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: aion_config::compat::OpenAiApiMode,
+    ) -> Result<openh3_ai_agent::managed::ManagedCredentials, openh3_ai_agent::managed::ProviderError> {
+        panic!("failed binding must not resolve inference credentials")
+    }
+}
+
+#[tokio::test]
+async fn managed_factory_preserves_binding_failure_classification_without_resolver_payloads() {
+    use openh3_ai_agent::{error::AgentError, managed::ProviderError};
+
+    let (repo, registry, sessions, db) = setup().await;
+    insert_test_provider(&*repo, "managed-factory", "new-api").await;
+    sqlx::query("UPDATE providers SET managed_by='cloud_account', model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"chat_completions\"}}' WHERE id='managed-factory'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let payload = "synthetic-secret-token https://private.invalid/account";
+    for fail_binding in [true, false] {
+        let mut cases = vec![
+            (
+                ProviderError::Connection(payload.into()),
+                "API error 503: Managed account gateway temporarily unavailable".to_owned(),
+            ),
+            (
+                ProviderError::Parse(payload.into()),
+                "SSE parse error: Managed account response invalid".to_owned(),
+            ),
+            (
+                ProviderError::Connection("Managed account invocation cancelled".into()),
+                "API error 409: Managed account binding changed".to_owned(),
+            ),
+            (
+                ProviderError::PromptTooLong(payload.into()),
+                "Prompt too long: Managed request exceeds provider limit".to_owned(),
+            ),
+            (
+                ProviderError::RateLimited {
+                    retry_after_ms: 7001,
+                    body: Some(payload.into()),
+                },
+                "Rate limited, retry after 7001ms".to_owned(),
+            ),
+            (
+                ProviderError::ManagedInsufficientBalance,
+                "Cloud account balance is insufficient".to_owned(),
+            ),
+        ];
+        for (status, message) in [
+            (401, "Managed account authentication required"),
+            (403, "Managed model selection unavailable"),
+            (409, "Managed account binding changed"),
+            (500, "Managed account storage unavailable"),
+            (503, "Managed account gateway temporarily unavailable"),
+            (400, "Managed account request invalid"),
+        ] {
+            cases.push((
+                ProviderError::Api {
+                    status,
+                    message: message.into(),
+                },
+                format!("API error {status}: {message}"),
+            ));
+            cases.push((
+                ProviderError::Api {
+                    status,
+                    message: payload.into(),
+                },
+                format!("API error {status}: Managed account request failed"),
+            ));
+        }
+        cases.push((
+            ProviderError::Api {
+                status: 502,
+                message: payload.into(),
+            },
+            "API error 502: Managed account request failed".into(),
+        ));
+        for (source, expected) in cases {
+            let resolver = Arc::new(FailingAccountResolver {
+                error: std::sync::Mutex::new(Some(source)),
+                fail_binding,
+                lifetime: tokio::sync::watch::channel(false).0,
+            });
+            let factory = make_factory(repo.clone(), registry.clone(), sessions.clone(), Some(resolver));
+            let error = factory(make_aionrs_options(
+                &format!("failed-managed-{}", uuid::Uuid::now_v7()),
+                dir.path().to_str().unwrap(),
+                ProviderWithModel {
+                    provider_id: "managed-factory".into(),
+                    model: "gpt-5.4".into(),
+                    use_model: None,
+                },
+                Default::default(),
+            ))
+            .await
+            .err()
+            .expect("a failed binding must fail factory creation");
+            assert!(
+                matches!(&error, AgentError::BadGateway(message) if message == &expected),
+                "{error:?}"
+            );
+            assert!(!format!("{error:?}").contains(payload));
+        }
+    }
+}
 #[async_trait::async_trait]
 impl openh3_ai_agent::managed::ManagedCredentialResolver for AccountResolver {
     async fn supports_tools(

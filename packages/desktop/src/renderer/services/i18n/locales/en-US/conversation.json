@@ -120,6 +120,14 @@
     }
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "Could not finish the reply",
+      "body": "The service is temporarily busy. Automatic retries did not complete the reply.",
+      "resendBody": "The service is temporarily busy. Automatic retries did not complete the reply. You can send it again.",
+      "resend": "Send again",
+      "prefill": "Fill in the composer",
+      "sendFailed": "Could not send the message again."
+    },
     "fallbackTitle": "The agent could not reply",
     "errorCode": "Error code",
     "retryable": "Retryable",

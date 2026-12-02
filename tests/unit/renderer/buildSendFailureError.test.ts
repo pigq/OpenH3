@@ -17,6 +17,36 @@ const httpError = (status: number, code: string, error: string, details?: unknow
   });
 
 describe('buildSendFailureError', () => {
+  it('preserves a backend structured provider failure before generic HTTP classification', () => {
+    const classified = {
+      message: 'The model provider denied access',
+      code: 'USER_LLM_PROVIDER_PERMISSION_DENIED',
+      ownership: 'user_llm_provider',
+      retryable: false,
+      feedback_recommended: false,
+      detail: 'API error 403: Managed provider request failed',
+      resolution: { kind: 'check_provider_credentials', target: 'provider_settings' },
+    };
+    const err = httpError(502, 'BAD_GATEWAY', 'Request failed', { error: classified });
+    expect(buildSendFailureError(err, 'Request failed')).toEqual(classified);
+  });
+
+  it.each([
+    ['USER_LLM_PROVIDER_RATE_LIMITED', true],
+    ['USER_LLM_PROVIDER_TIMEOUT', true],
+    ['USER_LLM_PROVIDER_NETWORK_ERROR', true],
+    ['USER_LLM_PROVIDER_GATEWAY_ERROR', true],
+    ['USER_LLM_PROVIDER_AUTH_FAILED', false],
+    ['USER_LLM_PROVIDER_PERMISSION_DENIED', false],
+    ['USER_LLM_PROVIDER_INVALID_REQUEST', false],
+    ['USER_LLM_PROVIDER_MODEL_NOT_FOUND', false],
+    ['USER_LLM_PROVIDER_CONTEXT_TOO_LARGE', false],
+    ['USER_AGENT_MISSING_ENV', false],
+  ] as const)('preserves explicit backend %s instead of reporting an internal error', (code, retryable) => {
+    const err = httpError(502, code, 'Request failed');
+    expect(buildSendFailureError(err, 'Request failed')).toMatchObject({ code, retryable });
+  });
+
   it('classifies 409 already-processing as AIONUI_CONVERSATION_BUSY (wait, not retry)', () => {
     const err = httpError(409, 'CONFLICT', 'Conflict: Conversation is already processing a message');
 

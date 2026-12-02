@@ -35,6 +35,10 @@ vi.mock('@renderer/pages/conversation/platforms/aionrs/AionrsSendBox', () => ({
   default: () => null,
 }));
 
+vi.mock('@renderer/pages/conversation/platforms/aionrs/useManagedTurnRecovery', () => ({
+  useManagedTurnRecovery: () => ({ setAcceptedSend: () => {} }),
+}));
+
 // This test is about ConversationContext wiring only; the progress bridge pulls
 // in message list + runtime state, covered by the unified work progress tests.
 vi.mock('@renderer/pages/conversation/PlanBar/WorkProgressBridge', () => ({

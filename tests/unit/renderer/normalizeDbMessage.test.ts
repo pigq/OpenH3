@@ -9,6 +9,29 @@ import { normalizeDbMessage } from '@/renderer/pages/conversation/Messages/hooks
 import type { IMessageText, IMessageTips } from '@/common/chat/chatLib';
 
 describe('normalizeDbMessage', () => {
+  it.each([
+    ['USER_LLM_PROVIDER_RATE_LIMITED', true],
+    ['USER_LLM_PROVIDER_TIMEOUT', true],
+    ['USER_LLM_PROVIDER_NETWORK_ERROR', true],
+    ['USER_LLM_PROVIDER_EMPTY_RESPONSE', true],
+    ['USER_LLM_PROVIDER_GATEWAY_ERROR', true],
+    ['USER_LLM_PROVIDER_AUTH_FAILED', false],
+    ['USER_LLM_PROVIDER_INVALID_REQUEST', false],
+    ['USER_LLM_PROVIDER_INVALID_TOOL_SCHEMA', false],
+    ['USER_LLM_PROVIDER_MODEL_NOT_FOUND', false],
+    ['USER_LLM_PROVIDER_CONTEXT_TOO_LARGE', false],
+    ['USER_AGENT_MISSING_ENV', false],
+    ['USER_AGENT_PROTOCOL_MISMATCH', false],
+  ] as const)('restores legacy %s with accurate retry guidance', (code, retryable) => {
+    const normalized = normalizeDbMessage({
+      id: 'tip-legacy',
+      type: 'tips',
+      conversation_id: 'conversation-1',
+      content: JSON.stringify({ content: 'Historical failure', type: 'error', source: 'send_failed', code }),
+    } as unknown as IMessageTips) as IMessageTips;
+    expect(normalized.content.error).toMatchObject({ code, retryable, detail: 'Historical failure' });
+  });
+
   it('keeps persisted info tip localization metadata from db content', () => {
     const normalized = normalizeDbMessage({
       id: 'tip-info',
@@ -75,6 +98,52 @@ describe('normalizeDbMessage', () => {
         target: 'new_conversation',
       },
     });
+  });
+
+  it('keeps top-level historical error metadata instead of replacing it with code defaults', () => {
+    const normalized = normalizeDbMessage({
+      id: 'tip-top-level',
+      type: 'tips',
+      conversation_id: 'conversation-1',
+      content: JSON.stringify({
+        content: 'Historical failure',
+        type: 'error',
+        code: 'USER_LLM_PROVIDER_GATEWAY_ERROR',
+        message: 'Canonical failure',
+        ownership: 'user_llm_provider',
+        retryable: false,
+        detail: 'Partial output already delivered',
+        feedback_recommended: false,
+        resolution: { kind: 'change_model', target: 'provider_settings' },
+        rawError: { status: 503, code: 'upstream_failed' },
+      }),
+    } as unknown as IMessageTips) as IMessageTips;
+    expect(normalized.content.error).toEqual({
+      message: 'Canonical failure',
+      code: 'USER_LLM_PROVIDER_GATEWAY_ERROR',
+      ownership: 'user_llm_provider',
+      retryable: false,
+      detail: 'Partial output already delivered',
+      feedback_recommended: false,
+      resolution: { kind: 'change_model', target: 'provider_settings' },
+      rawError: { status: 503, code: 'upstream_failed' },
+    });
+  });
+
+  it('keeps unknown historical provider codes without inventing retry guidance', () => {
+    const normalized = normalizeDbMessage({
+      id: 'tip-future',
+      type: 'tips',
+      conversation_id: 'conversation-1',
+      content: JSON.stringify({
+        content: 'Historical failure',
+        type: 'error',
+        code: 'USER_LLM_PROVIDER_FUTURE_ERROR',
+        source: 'send_failed',
+      }),
+    } as unknown as IMessageTips) as IMessageTips;
+    expect(normalized.content.error).toMatchObject({ code: 'USER_LLM_PROVIDER_FUTURE_ERROR' });
+    expect(normalized.content.error?.retryable).toBeUndefined();
   });
 
   it('restores persisted send failure tips as structured agent errors', () => {

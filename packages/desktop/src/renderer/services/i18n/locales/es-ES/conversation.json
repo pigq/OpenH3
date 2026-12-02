@@ -120,6 +120,14 @@
     }
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "No se pudo completar la respuesta",
+      "body": "El servicio está ocupado temporalmente. Los reintentos automáticos no completaron la respuesta.",
+      "resendBody": "El servicio está ocupado temporalmente. Los reintentos automáticos no completaron la respuesta. Puedes volver a enviarla.",
+      "resend": "Volver a enviar",
+      "prefill": "Rellenar el campo de entrada",
+      "sendFailed": "No se pudo volver a enviar el mensaje."
+    },
     "fallbackTitle": "El agente no pudo responder",
     "errorCode": "Código de error",
     "retryable": "Reintentable",

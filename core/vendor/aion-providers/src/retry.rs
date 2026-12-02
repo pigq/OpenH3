@@ -1,10 +1,119 @@
+use std::collections::hash_map::RandomState;
+use std::error::Error;
 use std::future::Future;
+use std::hash::BuildHasher;
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::error::ProviderError;
+
+const MAX_MANAGED_INITIAL_RETRIES: u32 = 5;
+const MAX_MANAGED_RETRY_DELAY: Duration = Duration::from_secs(60);
+const MAX_MANAGED_RETRY_WAIT: Duration = Duration::from_secs(120);
+
+/// One budget for all failures before a managed response starts streaming.
+pub(crate) struct ManagedInitialRetry {
+    retries: u32,
+    jitter: RandomState,
+    deadline: Instant,
+}
+
+impl ManagedInitialRetry {
+    pub(crate) fn new() -> Self {
+        Self {
+            retries: 0,
+            jitter: RandomState::new(),
+            deadline: Instant::now() + MAX_MANAGED_RETRY_WAIT,
+        }
+    }
+
+    pub(crate) fn next_delay(&mut self, retry_after: Option<Duration>) -> Option<Duration> {
+        if self.retries >= MAX_MANAGED_INITIAL_RETRIES {
+            return None;
+        }
+        let base_ms = 500u64 << self.retries;
+        let jitter = 750 + self.jitter.hash_one(self.retries) % 251;
+        let delay = Duration::from_millis(base_ms * jitter / 1000).max(retry_after.unwrap_or_default());
+        // A valid server minimum must never be shortened to fit our budget.
+        if delay > MAX_MANAGED_RETRY_DELAY || Instant::now() + delay >= self.deadline {
+            return None;
+        }
+        self.retries += 1;
+        Some(delay)
+    }
+
+    pub(crate) fn attempts(&self) -> u32 {
+        self.retries + 1
+    }
+
+    pub(crate) fn can_start_retry(&self) -> bool {
+        Instant::now() < self.deadline
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+}
+
+pub(crate) fn managed_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(value.parse::<u64>().map(Duration::from_secs).unwrap_or(Duration::MAX));
+    }
+    chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .signed_duration_since(chrono::Utc::now())
+        .to_std()
+        .ok()
+        .or(Some(Duration::ZERO))
+}
+
+pub(crate) fn is_retryable_managed_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
+}
+
+pub(crate) fn is_retryable_managed_transport_error(error: &reqwest::Error) -> bool {
+    !is_managed_transport_configuration_error(error)
+        && !error.is_redirect()
+        // reqwest labels bytes_stream() network failures as Decode errors too.
+        // This helper is used only before any response stream reaches consumers.
+        && (error.is_connect() || error.is_timeout() || error.is_request() || error.is_body() || error.is_decode())
+}
+
+pub(crate) fn is_managed_transport_configuration_error(error: &reqwest::Error) -> bool {
+    error.is_builder() || has_permanent_tls_error(error)
+}
+
+fn has_permanent_tls_error(mut error: &(dyn Error + 'static)) -> bool {
+    loop {
+        if let Some(error) = error.downcast_ref::<rustls::Error>()
+            && matches!(
+                error,
+                rustls::Error::InvalidCertificate(_)
+                    | rustls::Error::NoCertificatesPresented
+                    | rustls::Error::UnsupportedNameType
+                    | rustls::Error::InvalidCertRevocationList(_)
+                    | rustls::Error::PeerIncompatible(_)
+                    | rustls::Error::NoApplicationProtocol
+                    | rustls::Error::BadMaxFragmentSize
+                    | rustls::Error::InconsistentKeys(_)
+            )
+        {
+            return true;
+        }
+        let source = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(|error| error.get_ref().map(|inner| inner as &(dyn Error + 'static)))
+            .or_else(|| error.source());
+        match source {
+            Some(source) => error = source,
+            None => return false,
+        }
+    }
+}
 
 /// Retry a fallible async operation with exponential backoff
 pub async fn with_retry<F, Fut, T>(max_retries: u32, f: F) -> Result<T, ProviderError>

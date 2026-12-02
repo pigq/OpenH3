@@ -4,7 +4,7 @@ use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 use aion_types::llm::LlmRequest;
 use futures::StreamExt;
 use reqwest::ResponseBuilderExt;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
 use crate::bedrock::BedrockTransportState;
@@ -14,21 +14,16 @@ use crate::projector::{
     AnthropicWireProjector, OpenAiProjector, ResolvedToolWireShape, WireParams, WireProvider,
     classify_tools_wire_shape_mismatch, projection_to_provider_error,
 };
-use crate::retry::MAX_STREAM_RETRIES;
+use crate::retry::{
+    MAX_STREAM_RETRIES, ManagedInitialRetry, is_managed_transport_configuration_error, is_retryable_managed_status,
+    is_retryable_managed_transport_error, managed_retry_after,
+};
 use crate::stream_process::StreamDecoder;
 use crate::stream_resume::{RESUME_HEADER, StreamResume};
 use crate::stream_runner::RetryPolicy;
 use crate::vertex::VertexTransportState;
 
 const MAX_JSON_ERROR_INSPECTION_BYTES: usize = 64 * 1024;
-const MANAGED_RETRY_BACKOFFS: [Duration; 4] = [
-    Duration::from_millis(200),
-    Duration::from_millis(400),
-    Duration::from_millis(800),
-    Duration::from_millis(1600),
-];
-const MANAGED_RETRY_WAIT_BUDGET: Duration = Duration::from_secs(4);
-const MANAGED_RETRY_START_WINDOW: Duration = Duration::from_secs(10);
 
 /// Private response marker: never selected by upstream payload or headers.
 #[derive(Clone, Copy)]
@@ -103,7 +98,10 @@ impl OpenAiTransport {
             // Per-read idle timeout, not a total generation deadline.
             .read_timeout(std::time::Duration::from_secs(120))
             .build()
-            .map_err(|error| ProviderError::Http(error).managed())?;
+            .map_err(|_| ProviderError::Api {
+                status: 400,
+                message: "Managed transport configuration invalid".into(),
+            })?;
         Ok(Self {
             client,
             api_key: api_key.to_string(),
@@ -120,8 +118,16 @@ impl OpenAiTransport {
     ) -> Result<ProjectedHttpRequest, ProviderError> {
         let mut headers = HeaderMap::new();
         let bearer = format!("Bearer {}", self.api_key);
-        let mut auth = HeaderValue::from_str(&bearer)
-            .map_err(|error| ProviderError::Connection(format!("Invalid authorization header: {error}")))?;
+        let mut auth = HeaderValue::from_str(&bearer).map_err(|error| {
+            if self.managed {
+                ProviderError::Api {
+                    status: 400,
+                    message: "Managed transport configuration invalid".into(),
+                }
+            } else {
+                ProviderError::Connection(format!("Invalid authorization header: {error}"))
+            }
+        })?;
         if self.managed {
             auth.set_sensitive(true);
         }
@@ -355,11 +361,10 @@ async fn send_projected_json_request_with_policy(
         Some(bytes) => builder.body(bytes),
         None => builder.json(&body),
     };
-    let response = if managed {
-        send_managed_request(builder, tool_wire_shape).await?
-    } else {
-        builder.send().await?
-    };
+    if managed {
+        return send_managed_request(builder, tool_wire_shape).await;
+    }
+    let response = builder.send().await?;
 
     let status = response.status();
     if !status.is_success() {
@@ -376,106 +381,109 @@ async fn send_projected_json_request_with_policy(
 }
 
 async fn send_managed_request(
-    mut builder: reqwest::RequestBuilder,
+    builder: reqwest::RequestBuilder,
     tool_wire_shape: ResolvedToolWireShape,
 ) -> Result<reqwest::Response, ProviderError> {
-    let mut backoffs = MANAGED_RETRY_BACKOFFS.into_iter();
-    let mut wait_budget = MANAGED_RETRY_WAIT_BUDGET;
-    let retry_deadline = tokio::time::Instant::now() + MANAGED_RETRY_START_WINDOW;
+    let retries = ManagedInitialRetry::new();
+    tokio::time::timeout_at(
+        retries.deadline(),
+        send_managed_request_with_retry(builder, tool_wire_shape, retries),
+    )
+    .await
+    .unwrap_or_else(|_| Err(map_common_status(408, String::new(), tool_wire_shape)))
+}
+
+async fn send_managed_request_with_retry(
+    mut builder: reqwest::RequestBuilder,
+    tool_wire_shape: ResolvedToolWireShape,
+    mut retries: ManagedInitialRetry,
+) -> Result<reqwest::Response, ProviderError> {
+    let mut retried_gateway_exhaustion = false;
     loop {
-        let backoff = backoffs.next();
-        let retry = backoff.zip(builder.try_clone());
-        let (failure, delay) = match builder.send().await {
-            Ok(response) if response.status().is_success() => return Ok(response),
+        let next_builder = builder.try_clone();
+        let (mut failure, retry_after, gateway_exhausted) = match builder.send().await {
             Ok(response) => {
                 let status = response.status().as_u16();
-                let delay = match (retry.as_ref(), status) {
-                    (_, 402) => {
-                        // Only the native gateway's exact HTTP/code pair is account evidence.
-                        if read_managed_error_body(response).await.is_some_and(|body| {
+                let retry_after = managed_retry_after(response.headers());
+                if response.status().is_success() {
+                    // Header success can still contain a canonical JSON error. Keep its
+                    // inspection inside this same budget, before any stream is exposed.
+                    if !is_json_response(&response) {
+                        return Ok(response);
+                    }
+                    match inspect_success_json_response(response, status).await {
+                        Ok(response) => return Ok(response),
+                        Err(error) => (error, retry_after, false),
+                    }
+                } else {
+                    let exhausted = matches!(status, 429 | 503)
+                        && response
+                            .headers()
+                            .get("x-openh3-failover")
+                            .is_some_and(|value| value == "exhausted");
+                    if status == 402 {
+                        // Only this exact HTTP/code pair is native account evidence.
+                        let body = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
+                            .await
+                            .ok()
+                            .flatten();
+                        if body.is_some_and(|body| {
                             body.pointer("/error/code").and_then(Value::as_str) == Some("native_insufficient_balance")
                         }) {
                             return Err(ProviderError::ManagedInsufficientBalance);
                         }
-                        None
                     }
-                    (Some((backoff, _)), 429 | 503) => managed_admission_retry_delay(response, *backoff).await,
-                    _ => None,
-                };
-                (
-                    map_common_status(status, String::new(), tool_wire_shape).managed(),
-                    delay,
-                )
+                    // Ordinary failed response bodies are dropped without waiting for EOF.
+                    (
+                        map_common_status(status, String::new(), tool_wire_shape),
+                        retry_after,
+                        exhausted,
+                    )
+                }
             }
-            Err(error) => {
-                // A connect failure happens before sending the model request.
-                let delay = backoff.filter(|_| error.is_connect());
-                (ProviderError::Http(error), delay)
-            }
+            Err(error) => (ProviderError::Http(error), None, false),
         };
-
-        // Limit the start of retries without timing out a request that may already be executing.
-        let delay =
-            delay.filter(|delay| *delay <= wait_budget && tokio::time::Instant::now() + *delay < retry_deadline);
-        let (Some((_, next_builder)), Some(delay)) = (retry, delay) else {
-            return Err(failure);
+        let retryable = match &failure {
+            ProviderError::Api { status, .. } => is_retryable_managed_status(*status),
+            ProviderError::RateLimited { .. } => true,
+            ProviderError::Http(error) => is_retryable_managed_transport_error(error),
+            _ => false,
         };
-        tracing::debug!(
-            remaining_retries = backoffs.len(),
-            "retrying managed model request before admission"
-        );
-        wait_budget -= delay;
-        tokio::time::sleep(delay).await;
-        if tokio::time::Instant::now() >= retry_deadline {
+        if let ProviderError::RateLimited { retry_after_ms, .. } = &mut failure
+            && let Some(delay) = retry_after
+        {
+            *retry_after_ms = delay.as_millis().try_into().unwrap_or(u64::MAX);
+        }
+        if let ProviderError::Http(error) = &failure
+            && is_managed_transport_configuration_error(error)
+        {
+            // Preserve a permanent classification after managed error redaction.
+            return Err(ProviderError::Api {
+                status: 400,
+                message: "Managed transport configuration invalid".into(),
+            });
+        }
+        if !retryable || retried_gateway_exhaustion {
             return Err(failure);
         }
+        let (Some(next_builder), Some(delay)) = (next_builder, retries.next_delay(retry_after)) else {
+            return Err(failure);
+        };
+        tracing::info!(
+            attempt = retries.attempts(),
+            max_attempts = 6,
+            status = provider_error_status(&failure),
+            delay_ms = delay.as_millis() as u64,
+            "retrying managed model request before stream consumption"
+        );
+        // Inline sleep/send futures are dropped immediately on caller cancellation.
+        tokio::time::sleep(delay).await;
+        if !retries.can_start_retry() {
+            return Err(failure);
+        }
+        retried_gateway_exhaustion = gateway_exhausted;
         builder = next_builder;
     }
-}
-
-async fn managed_admission_retry_delay(response: reqwest::Response, backoff: Duration) -> Option<Duration> {
-    let reason = match response.status().as_u16() {
-        429 => "native_inflight_limit (request id: ",
-        503 => "native_inference_unavailable (request id: ",
-        _ => return None,
-    };
-    let delay = match response.headers().get(RETRY_AFTER) {
-        Some(value) => {
-            let value = value.to_str().ok()?;
-            let requested = if let Ok(seconds) = value.parse::<u64>() {
-                Duration::from_secs(seconds)
-            } else {
-                chrono::DateTime::parse_from_rfc2822(value)
-                    .ok()?
-                    .signed_duration_since(chrono::Utc::now())
-                    .to_std()
-                    .unwrap_or_default()
-            };
-            backoff.max(requested)
-        }
-        None => backoff,
-    };
-    if delay > MANAGED_RETRY_WAIT_BUDGET {
-        return None;
-    }
-
-    // Only these native gateway refusals occur before relay or charging.
-    let body = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
-        .await
-        .ok()??;
-    let error = body.get("error")?;
-    let request_id = error
-        .get("message")?
-        .as_str()?
-        .strip_prefix(reason)?
-        .strip_suffix(')')?;
-    (error.get("type")?.as_str()? == "new_api_error"
-        && error.get("code")?.as_str()?.is_empty()
-        && !request_id.is_empty()
-        && request_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-    .then_some(delay)
 }
 
 async fn read_managed_error_body(mut response: reqwest::Response) -> Option<Value> {

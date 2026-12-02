@@ -120,6 +120,14 @@
     }
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "暂时没能完成回复",
+      "body": "服务暂时繁忙，已自动重试仍未成功。",
+      "resendBody": "服务暂时繁忙，已自动重试仍未成功。可以直接重新发送。",
+      "resend": "重新发送",
+      "prefill": "填入输入框",
+      "sendFailed": "未能重新发送消息。"
+    },
     "fallbackTitle": "Agent 未能回复",
     "errorCode": "错误码",
     "retryable": "可重试",

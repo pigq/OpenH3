@@ -3,6 +3,73 @@ use openh3_api_types::{AgentErrorCode, AgentErrorOwnership};
 use super::*;
 
 #[test]
+fn legacy_erased_account_error_is_not_proof_that_the_user_must_sign_in() {
+    let classified = aionrs_engine_error_to_send_error(&AionrsAgentError::Provider(ProviderError::Connection(
+        "Managed account authentication required".into(),
+    )));
+    assert_eq!(classified.code(), Some(AgentErrorCode::UserLlmProviderNetworkError));
+}
+
+#[test]
+fn permanent_provider_statuses_are_not_reported_as_retryable_gateway_errors() {
+    for (status, code) in [
+        (301, AgentErrorCode::UserLlmProviderConfigError),
+        (307, AgentErrorCode::UserLlmProviderConfigError),
+        (405, AgentErrorCode::UserLlmProviderInvalidRequest),
+        (409, AgentErrorCode::UserLlmProviderInvalidRequest),
+        (410, AgentErrorCode::UserLlmProviderInvalidRequest),
+        (413, AgentErrorCode::UserLlmProviderContextTooLarge),
+        (415, AgentErrorCode::UserLlmProviderInvalidRequest),
+        (422, AgentErrorCode::UserLlmProviderInvalidRequest),
+    ] {
+        let classified = aionrs_engine_error_to_send_error(&AionrsAgentError::Provider(ProviderError::Api {
+            status,
+            message: "Managed provider request failed".into(),
+        }));
+        assert_eq!(classified.code(), Some(code), "status {status}");
+        assert_eq!(classified.stream_error().retryable, Some(false), "status {status}");
+    }
+}
+
+#[test]
+fn managed_account_sentinels_preserve_the_required_recovery_action() {
+    for (status, message, code, ownership) in [
+        (
+            401,
+            "Managed account authentication required",
+            AgentErrorCode::UserLlmProviderAuthFailed,
+            AgentErrorOwnership::UserLlmProvider,
+        ),
+        (
+            403,
+            "Managed model selection unavailable",
+            AgentErrorCode::UserLlmProviderModelNotFound,
+            AgentErrorOwnership::UserLlmProvider,
+        ),
+        (
+            409,
+            "Managed account binding changed",
+            AgentErrorCode::UserLlmProviderAuthFailed,
+            AgentErrorOwnership::UserLlmProvider,
+        ),
+        (
+            500,
+            "Managed account storage unavailable",
+            AgentErrorCode::AionuiInternalError,
+            AgentErrorOwnership::Aionui,
+        ),
+    ] {
+        let classified = aionrs_engine_error_to_send_error(&AionrsAgentError::Provider(ProviderError::Api {
+            status,
+            message: message.into(),
+        }));
+        assert_eq!(classified.code(), Some(code));
+        assert_eq!(classified.ownership(), Some(ownership));
+        assert_eq!(classified.stream_error().retryable, Some(false));
+    }
+}
+
+#[test]
 fn aionrs_native_balance_refusal_is_distinct_from_supplier_http_status() {
     let error = AionrsAgentError::Provider(ProviderError::ManagedInsufficientBalance);
     let classified = aionrs_engine_error_to_send_error(&error);

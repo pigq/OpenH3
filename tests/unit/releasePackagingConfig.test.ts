@@ -708,7 +708,7 @@ grep -q 'OpenH3-2.2.2-linux-arm64.deb' "$trace"
         env,
         encoding: 'utf8',
       });
-      expect(createResult.status).toBe(0);
+      expect(createResult.status, createResult.stderr).toBe(0);
 
       rmSync(resolve(artifactsDir, 'macos-build-arm64', 'OpenH3-1.0.0-mac-arm64.zip'), { force: true });
 

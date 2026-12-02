@@ -363,8 +363,10 @@ reads remove local admission without affecting a replacement account or BYOK.
 
 Core, main and the browser cloud HTTP path use finite success-body limits: models 8 MiB, wallet 512 KiB and
 usage 2 MiB, and top-up options/orders 128 KiB; credentials and every error remain capped at 64 KiB. Declared and
-streamed sizes are checked, redirects are disabled, and requests have deadlines
-without retries. These are practical client limits, not support for every
+streamed sizes are checked, redirects are disabled, and requests have deadlines.
+Only the identity-bound catalog and active credential recovery described below
+add automatic retries; sensitive mutations retain their existing single-attempt contract.
+These are practical client limits, not support for every
 administrator configuration: options allow the currently supported 3 methods × 32
 amounts, and orders allow 50 entries. Oversized responses fail with sanitized protocol or
 transport errors without truncation. The client also bounds each evidence field
@@ -429,10 +431,26 @@ compatibility path without guessing from model names. Credentials are held in
 private types without Debug/Serialize and the managed authorization HeaderValue
 is marked sensitive.
 
-Verified in `transport.rs` and `stream_runner.rs`: managed clients disable
-redirects, reqwest retries, generic initial 5xx retries and model-request resends.
-An initial request may retry up to four times only after a connect failure or
-the native gateway's exact pre-admission refusal, with bounded exponential backoff.
+Verified in `transport.rs`, `retry.rs` and `stream_runner.rs`: managed clients
+disable redirects, reqwest's automatic retries and nested generic retry loops.
+One initial-request budget allows the first attempt plus at most five retries
+for HTTP 408, 429, 5xx and recoverable transport failures before stream consumption.
+Canonical JSON errors inside HTTP 200 responses use that same budget. Backoff
+starts at 500 ms, doubles to 8 seconds and adds bounded jitter. Retry-After seconds
+and HTTP dates are honored as minimum delays; a hint exceeding the bounded wait
+policy stops recovery instead of retrying earlier than requested. The initial
+response has a 120-second deadline from the first submission, including retries
+and their backoff. Once a gateway returns `X-OpenH3-Failover: exhausted` with
+429 or 503, the desktop can submit one more time within that same budget. A
+stream that starts continues under its normal lifetime and idle limits.
+Permanent authentication, request, redirect and certificate
+configuration failures do not enter the transient retry loop. Cancellation drops
+both pending I/O and backoff. Failed attempts do not emit terminal conversation
+errors; exhaustion emits the final sanitized classification once.
+
+The consumed SSE stream is never replaced with a new POST, including an empty
+or malformed stream. A lost initial response can repeat upstream computation or
+charging; the client does not claim gateway idempotency or replay completed tools.
 Verified in `stream_resume.rs`: a gateway-provided resume identifier enables up to
 five authenticated GET reattachments to the original SSE byte stream, preserving
 parser state and partial UTF-8/frame bytes. Reattachment never resubmits the POST.
@@ -442,7 +460,8 @@ original request. Completion disarms cancellation. A gateway restart, expired
 buffer, rejected offset or upstream generation failure remains a terminal error.
 They use a 15-second connection timeout and a 120-second per-read idle timeout,
 with no total generation deadline. Non-success response bodies are dropped
-without reading or allocating their contents. The existing bounded 64 KiB
+without waiting for EOF, except for the exact native HTTP 402 balance code,
+which has a one-second, 64 KiB inspection bound. The existing bounded 64 KiB
 success-JSON inspector is retained. Error values retain a status where available
 and fixed categories, removing raw upstream body, URL and parser error text
 before delivery, including fields exposed through Debug. Direct parser Error
@@ -466,6 +485,33 @@ These checks establish client/provider behavior only; they do not establish
 whether a gateway or supplier retries a request.
 
 ## Managed invocation lifetime
+
+Active credential refresh and model-catalog reads recover transient account
+transport/status failures within the original grant identity. Login, activation,
+logout, payment and other mutations do not inherit a blanket POST retry policy.
+Refresh starts are bounded to 20 seconds from the first token attempt, below the
+gateway's 30-second rotation replay window; an ambiguous request that has already
+used that window is not replayed. Catalog recovery has its own finite read budget
+and resolves current credentials for that same grant before another GET. A failed
+credential preflight terminates the catalog attempt rather than starting nested
+refresh budgets. Logout, replacement and absolute session expiry cancel recovery;
+an old caller cannot decode, invalidate or adopt a replacement account.
+During initial manager construction, user Stop retains the existing deferred
+cancellation behavior until the bounded credential setup returns; it does not
+start inference after that cancellation. Once the manager is running, its retry
+waits and HTTP calls are cancelled with the turn.
+
+The adapter and factory retain fixed authentication, model-policy, binding,
+protocol, storage and transient-service classifications. A generic supplier 401
+or the older catch-all authentication string is not proof of native logout.
+Only confirmed native session failures show sign-in guidance. Supplier/channel
+failover and translation of supplier failures belong to the gateway; the desktop
+does not choose channels or expose their credentials. The UI retains spinner and
+Stop behavior during recovery, preserves historical diagnostic metadata, and
+reserves wallet actions for the exact native insufficient-balance classification.
+An existing manager still finishes when its grant lifetime is revoked; the
+account panel observes the durable reauthentication state. This cancellation
+path does not reinterpret user logout or account replacement as a provider error.
 
 `openh3-app/src/services/managed_account.rs` adapts the AI domain's
 `ManagedCredentialResolver` to `CloudAccountService`; AppServices is the sole

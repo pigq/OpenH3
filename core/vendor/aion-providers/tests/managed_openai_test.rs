@@ -70,6 +70,313 @@ async fn assert_one(server: &MockServer) {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
+struct ScriptedResponses(Mutex<Vec<ResponseTemplate>>);
+
+impl Respond for ScriptedResponses {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        let mut responses = self.0.lock().unwrap();
+        if responses.len() > 1 {
+            responses.remove(0)
+        } else {
+            responses[0].clone()
+        }
+    }
+}
+
+fn successful_stream(mode: OpenAiApiMode) -> ResponseTemplate {
+    let body = match mode {
+        OpenAiApiMode::ChatCompletions => sse(&[
+            json!({"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2}}),
+        ]),
+        OpenAiApiMode::Responses => sse(&[
+            json!({"type":"response.output_text.delta","delta":"recovered"}),
+            json!({"type":"response.completed","response":{"output":[],"usage":{"input_tokens":7,"output_tokens":2}}}),
+        ]),
+    };
+    ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+}
+
+async fn scripted_server(responses: Vec<ResponseTemplate>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ScriptedResponses(Mutex::new(responses)))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn managed_recovery_retries_transient_http_statuses_for_both_protocols() {
+    for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
+        for status in [408, 429, 500, 502, 503, 504, 529] {
+            let server = scripted_server(vec![
+                ResponseTemplate::new(status).set_body_string(SENTINEL),
+                successful_stream(mode),
+            ])
+            .await;
+            let events = timeout(Duration::from_secs(4), collect(&provider(&server.uri(), mode)))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(events.as_slice(), [LlmEvent::TextDelta(text), LlmEvent::Done { usage, .. }] if text == "recovered" && usage.input_tokens == 7 && usage.output_tokens == 2)
+            );
+            let calls = server.received_requests().await.unwrap();
+            assert_eq!(calls.len(), 2, "status={status}");
+            assert_eq!(calls[0].body, calls[1].body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_recovery_shares_one_budget_for_mixed_http_and_json_errors() {
+    for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
+        let server = scripted_server(vec![
+            ResponseTemplate::new(500),
+            ResponseTemplate::new(200).set_body_json(json!({"error":{"status":503,"message":SENTINEL}})),
+            ResponseTemplate::new(429),
+            ResponseTemplate::new(502),
+            ResponseTemplate::new(503),
+            successful_stream(mode),
+        ])
+        .await;
+        let events = timeout(Duration::from_secs(22), collect(&provider(&server.uri(), mode)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
+        assert!(!events.iter().any(|event| matches!(event, LlmEvent::Error(_))));
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+}
+
+#[tokio::test]
+async fn managed_recovery_exhaustion_retains_the_last_status_without_payloads() {
+    let server = scripted_server(
+        [500, 502, 503, 429, 529, 504]
+            .into_iter()
+            .map(|status| ResponseTemplate::new(status).set_body_string(SENTINEL))
+            .collect(),
+    )
+    .await;
+    let error = timeout(
+        Duration::from_secs(22),
+        collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions)),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(error, ProviderError::Api { status: 504, .. }));
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    assert_safe(&format!("{error:?} {error}"));
+}
+
+#[tokio::test]
+async fn a_gateway_that_already_failed_over_gets_at_most_one_new_submission() {
+    let server = server(
+        ResponseTemplate::new(503)
+            .insert_header("x-openh3-failover", "exhausted")
+            .insert_header("retry-after", "1"),
+    )
+    .await;
+    let error = timeout(
+        Duration::from_secs(4),
+        collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions)),
+    )
+    .await
+    .expect("the gateway gets only one recovery round")
+    .unwrap_err();
+
+    assert!(matches!(error, ProviderError::Api { status: 503, .. }));
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn managed_recovery_stops_on_authentication_or_balance_after_a_server_failure() {
+    for status in [401, 402, 403] {
+        let final_response = ResponseTemplate::new(status)
+            .set_body_json(json!({"error":{"code":"native_insufficient_balance","message":SENTINEL}}));
+        let server = scripted_server(vec![ResponseTemplate::new(500), final_response]).await;
+        let error = collect(&provider(&server.uri(), OpenAiApiMode::Responses))
+            .await
+            .unwrap_err();
+        if status == 402 {
+            assert!(matches!(error, ProviderError::ManagedInsufficientBalance));
+        } else {
+            assert!(matches!(error, ProviderError::Api { status: actual, .. } if actual == status));
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_safe(&format!("{error:?} {error}"));
+    }
+}
+
+#[tokio::test]
+async fn managed_recovery_honors_retry_after_and_falls_back_for_invalid_headers() {
+    for retry_after in ["1", "invalid", "0"] {
+        let server = scripted_server(vec![
+            ResponseTemplate::new(429).insert_header("retry-after", retry_after),
+            successful_stream(OpenAiApiMode::ChatCompletions),
+        ])
+        .await;
+        let started = tokio::time::Instant::now();
+        let events = collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions))
+            .await
+            .unwrap();
+        if retry_after == "1" {
+            assert!(started.elapsed() >= Duration::from_secs(1));
+        }
+        assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn managed_recovery_cancel_during_retry_after_does_not_send_again() {
+    let server = server(ResponseTemplate::new(503).insert_header("retry-after", "1")).await;
+    let provider = provider(&server.uri(), OpenAiApiMode::ChatCompletions);
+    let request = request();
+    let mut future = Box::pin(provider.stream(&request));
+    tokio::select! {
+        result = &mut future => panic!("must be waiting to retry: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    drop(future);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn managed_recovery_drops_a_silent_error_body_before_retrying() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let observed = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\ncontent-length: 999999\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 1];
+        assert!(matches!(
+            timeout(DEADLINE, socket.read(&mut buf)).await.unwrap(),
+            Ok(0) | Err(_)
+        ));
+        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
+        read_request(&mut socket).await;
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
+    observed.await.unwrap();
+}
+
+#[tokio::test]
+async fn managed_recovery_retries_a_truncated_initial_json_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let observed = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 999999\r\n\r\n{\"error\":",
+            )
+            .await
+            .unwrap();
+        drop(socket);
+        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
+        read_request(&mut socket).await;
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
+    observed.await.unwrap();
+}
+
+#[tokio::test]
+async fn managed_recovery_bounds_native_balance_body_inspection() {
+    let (root, observed_disconnect) = silent_server(402, "application/json").await;
+    let error = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Api { status: 402, .. }));
+    observed_disconnect.await.unwrap();
+}
+
+#[tokio::test]
+async fn managed_recovery_emits_tools_usage_and_finish_reason_only_once() {
+    for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
+        let stream = match mode {
+            OpenAiApiMode::ChatCompletions => sse(&[
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"fixture-tool","function":{"name":"read","arguments":"{\"path\":\"fixture\"}"}}]},"finish_reason":null}]}),
+                json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":7,"completion_tokens":2}}),
+            ]),
+            OpenAiApiMode::Responses => sse(&[
+                json!({"type":"response.output_item.done","item":{"type":"function_call","id":"item-fixture","call_id":"fixture-tool","name":"read","arguments":"{\"path\":\"fixture\"}"}}),
+                json!({"type":"response.completed","response":{"output":[],"usage":{"input_tokens":7,"output_tokens":2}}}),
+            ]),
+        };
+        let server = scripted_server(vec![
+            ResponseTemplate::new(502),
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream"),
+        ])
+        .await;
+        let events = collect(&provider(&server.uri(), mode)).await.unwrap();
+        assert!(
+            matches!(events.as_slice(), [LlmEvent::ToolUse { id, name, input, .. }, LlmEvent::Done { stop_reason: StopReason::ToolUse, usage }] if id == "fixture-tool" && name == "read" && input == &json!({"path":"fixture"}) && usage.input_tokens == 7 && usage.output_tokens == 2)
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn managed_invalid_url_or_authorization_is_a_permanent_configuration_failure() {
+    for provider in [
+        provider("invalid://endpoint", OpenAiApiMode::ChatCompletions),
+        OpenAIProvider::new_managed(
+            "bad\ncredential",
+            "http://127.0.0.1:1",
+            OpenAiApiMode::ChatCompletions,
+            ProviderCompat::openai_defaults(),
+        )
+        .unwrap(),
+    ] {
+        let error = timeout(DEADLINE, collect(&provider)).await.unwrap().unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Api { status: 400, message } if message == "Managed transport configuration invalid")
+        );
+        assert_safe(&format!("{error:?} {error}"));
+    }
+}
+
 fn assert_safe(text: &str) {
     for forbidden in [SENTINEL, "synthetic-credential", "http://", "https://"] {
         assert!(!text.contains(forbidden), "leaked {forbidden}: {text}");
@@ -98,8 +405,8 @@ async fn managed_prefix_preserves_base_path_for_both_protocols() {
 }
 
 #[tokio::test]
-async fn managed_http_errors_are_not_replayed_or_retained() {
-    for status in [500, 502, 503, 429, 401] {
+async fn managed_permanent_http_errors_are_not_replayed_or_retained() {
+    for status in [400, 401, 402, 403, 404, 409, 413, 422] {
         let server = server(ResponseTemplate::new(status).set_body_string(SENTINEL)).await;
         let result = timeout(
             DEADLINE,
@@ -118,7 +425,7 @@ async fn managed_http_errors_are_not_replayed_or_retained() {
 }
 
 #[tokio::test]
-async fn managed_retries_only_the_gateway_admission_refusal_then_streams_success() {
+async fn managed_retries_gateway_admission_refusals_then_streams_success() {
     struct AdmissionThenSuccess {
         refusals_remaining: Mutex<usize>,
         status: u16,
@@ -169,7 +476,7 @@ async fn managed_retries_only_the_gateway_admission_refusal_then_streams_success
             })
             .mount(&server)
             .await;
-        let events = timeout(Duration::from_secs(7), collect(&provider(&server.uri(), mode)))
+        let events = timeout(Duration::from_secs(10), collect(&provider(&server.uri(), mode)))
             .await
             .unwrap()
             .unwrap();
@@ -181,14 +488,12 @@ async fn managed_retries_only_the_gateway_admission_refusal_then_streams_success
 }
 
 #[tokio::test]
-async fn managed_admission_retry_is_bounded_and_honors_long_retry_after() {
+async fn managed_admission_retry_honors_retry_after_outside_its_wait_budget() {
     let admission =
         json!({"error":{"type":"new_api_error","code":"","message":"native_inflight_limit (request id: fixture-id)"}});
-    for (retry_after, attempts) in [(None, 5), (Some("30"), 1), (Some("Tue, 01 Jan 2030 00:00:00 GMT"), 1)] {
+    for retry_after in ["61", "Tue, 01 Jan 2030 00:00:00 GMT"] {
         let mut response = ResponseTemplate::new(429).set_body_json(&admission);
-        if let Some(seconds) = retry_after {
-            response = response.insert_header("retry-after", seconds);
-        }
+        response = response.insert_header("retry-after", retry_after);
         let server = server(response).await;
         let error = timeout(
             Duration::from_secs(7),
@@ -198,27 +503,27 @@ async fn managed_admission_retry_is_bounded_and_honors_long_retry_after() {
         .unwrap()
         .unwrap_err();
         assert!(matches!(error, ProviderError::RateLimited { body: None, .. }));
-        assert_eq!(server.received_requests().await.unwrap().len(), attempts);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 }
 
 #[tokio::test]
-async fn managed_does_not_replay_mismatched_gateway_errors() {
+async fn managed_transient_status_recovery_does_not_require_gateway_error_text() {
     for (status, kind, code) in [
         (503, "new_api_error", ""),
         (429, "upstream_error", ""),
         (429, "new_api_error", "charged"),
     ] {
-        let server = server(ResponseTemplate::new(status).set_body_json(json!({"error": {
-            "type": kind, "code": code, "message": "native_inflight_limit (request id: fixture-id)"
-        }})))
+        let mode = OpenAiApiMode::Responses;
+        let server = scripted_server(vec![
+            ResponseTemplate::new(status).set_body_json(json!({"error": {
+                "type": kind, "code": code, "message": "native_inflight_limit (request id: fixture-id)"
+            }})),
+            successful_stream(mode),
+        ])
         .await;
-        assert!(
-            collect(&provider(&server.uri(), OpenAiApiMode::Responses))
-                .await
-                .is_err()
-        );
-        assert_one(&server).await;
+        assert!(collect(&provider(&server.uri(), mode)).await.is_ok());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 }
 
@@ -318,8 +623,7 @@ async fn managed_empty_malformed_partial_and_in_stream_errors_are_not_replayed()
 #[tokio::test]
 async fn managed_json_errors_are_safe_in_debug_and_display() {
     for body in [
-        json!({"error":{"code":429,"message":SENTINEL}}).to_string(),
-        json!({"error":{"code":503,"message":SENTINEL}}).to_string(),
+        json!({"error":{"code":401,"message":SENTINEL}}).to_string(),
         json!({"error":{"code":"native_insufficient_balance","status":402,"message":SENTINEL}}).to_string(),
         json!({"error":SENTINEL}).to_string(),
     ] {
@@ -461,11 +765,11 @@ async fn managed_consumer_drop_disconnects_silent_upstream() {
 
 #[tokio::test]
 async fn managed_non_success_body_is_discarded_without_reading() {
-    let (root, observed_disconnect) = silent_server(500, "application/json").await;
+    let (root, observed_disconnect) = silent_server(400, "application/json").await;
     let result = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
         .await
         .unwrap();
-    assert!(matches!(result, Err(ProviderError::Api { status: 500, .. })));
+    assert!(matches!(result, Err(ProviderError::Api { status: 400, .. })));
     observed_disconnect.await.unwrap();
 }
 
@@ -514,9 +818,15 @@ async fn managed_partial_socket_failure_is_not_replayed() {
 async fn managed_connection_error_values_omit_url() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let requests = tokio::spawn(async move {
+        for _ in 0..6 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            drop(socket);
+        }
+    });
     let error = timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(22),
         collect(&provider(&root, OpenAiApiMode::ChatCompletions)),
     )
     .await
@@ -524,6 +834,7 @@ async fn managed_connection_error_values_omit_url() {
     .unwrap_err();
     assert!(matches!(error, ProviderError::Connection(_)));
     assert_safe(&format!("{error:?} {error}"));
+    requests.await.unwrap();
 }
 
 #[tokio::test]
@@ -531,7 +842,7 @@ async fn managed_retries_tls_handshake_failures_without_sending_model_http() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("https://{}", listener.local_addr().unwrap());
     let handshakes = tokio::spawn(async move {
-        for _ in 0..5 {
+        for _ in 0..6 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut record_type = [0];
             socket.read_exact(&mut record_type).await.unwrap();
@@ -543,7 +854,7 @@ async fn managed_retries_tls_handshake_failures_without_sending_model_http() {
         }
     });
     let error = timeout(
-        Duration::from_secs(7),
+        Duration::from_secs(22),
         collect(&provider(&root, OpenAiApiMode::Responses)),
     )
     .await
@@ -682,24 +993,34 @@ async fn managed_chat_limits_reconnections_and_never_replays_the_post() {
 }
 
 #[tokio::test]
-async fn managed_failure_before_response_headers_does_not_replay_received_request() {
+async fn managed_recovers_a_lost_initial_response_before_stream_consumption() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let observed_requests = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
         drop(socket);
-        // Observe the listener through the original connect-retry delay as well.
-        assert!(timeout(Duration::from_millis(700), listener.accept()).await.is_err());
-        1
+        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
+        read_request(&mut socket).await;
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        2
     });
-    let error = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
+    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
         .await
         .unwrap()
-        .unwrap_err();
-    assert!(matches!(error, ProviderError::Connection(_)));
-    assert_safe(&format!("{error:?} {error}"));
-    assert_eq!(observed_requests.await.unwrap(), 1);
+        .unwrap();
+    assert!(matches!(events.as_slice(), [LlmEvent::TextDelta(text), LlmEvent::Done { .. }] if text == "recovered"));
+    assert_eq!(observed_requests.await.unwrap(), 2);
 }
 
 #[tokio::test]
@@ -764,7 +1085,11 @@ async fn managed_debug_logs_and_parser_errors_omit_upstream_text() {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    let http = server(ResponseTemplate::new(503).set_body_string(SENTINEL)).await;
+    let http = scripted_server(vec![
+        ResponseTemplate::new(503).set_body_string(SENTINEL),
+        ResponseTemplate::new(401).set_body_string(SENTINEL),
+    ])
+    .await;
     let error = timeout(
         DEADLINE,
         collect(&provider(&http.uri(), OpenAiApiMode::ChatCompletions)),
@@ -773,7 +1098,7 @@ async fn managed_debug_logs_and_parser_errors_omit_upstream_text() {
     .unwrap()
     .unwrap_err();
     assert_safe(&format!("{error:?} {error}"));
-    assert_one(&http).await;
+    assert_eq!(http.received_requests().await.unwrap().len(), 2);
     for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
         let errors = match mode {
             OpenAiApiMode::ChatCompletions => vec![json!({"error":{"code":503,"message":SENTINEL}})],

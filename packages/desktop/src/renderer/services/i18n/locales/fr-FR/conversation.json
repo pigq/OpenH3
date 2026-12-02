@@ -120,6 +120,14 @@
     }
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "La réponse n’a pas pu être terminée",
+      "body": "Le service est temporairement occupé. Les tentatives automatiques n’ont pas abouti.",
+      "resendBody": "Le service est temporairement occupé. Les tentatives automatiques n’ont pas abouti. Vous pouvez renvoyer votre message.",
+      "resend": "Renvoyer",
+      "prefill": "Remplir le champ de saisie",
+      "sendFailed": "Impossible de renvoyer le message."
+    },
     "fallbackTitle": "L'agent n'a pas pu répondre",
     "errorCode": "Code d'erreur",
     "retryable": "Réessayable",

@@ -24,6 +24,26 @@ vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/transport', (
 vi.mock('@/common', () => ({
   ipcBridge: { conversation: { turnCompleted: { on: () => () => {} } } },
 }));
+// Use the DatePicker value contract without its popup and animation timers.
+vi.mock('@arco-design/web-react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@arco-design/web-react')>()),
+  DatePicker: ({
+    inputProps,
+    onChange,
+  }: {
+    inputProps: React.InputHTMLAttributes<HTMLInputElement>;
+    onChange: (dateString: string, date?: { unix: () => number }) => void;
+  }) => (
+    <input
+      {...inputProps}
+      type='date'
+      onChange={({ currentTarget }) => {
+        const { value, valueAsNumber } = currentTarget;
+        onChange(value, value ? { unix: () => valueAsNumber / 1000 } : undefined);
+      }}
+    />
+  ),
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }) }));
 import { CloudAccountProvider } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import CloudAccount from '@/renderer/components/settings/SettingsModal/CloudAccount';
@@ -446,6 +466,13 @@ it('rejects stale usage filter/page results and validates UTF8 and ordered times
   fireEvent.change(screen.getByLabelText('settings.cloudAccount.filterModel'), { target: { value: '界'.repeat(86) } });
   expect(screen.getByRole('button', { name: 'settings.cloudAccount.applyFilters' })).toBeDisabled();
   fireEvent.change(screen.getByLabelText('settings.cloudAccount.filterModel'), { target: { value: 'fresh' } });
+  const startTime = screen.getByLabelText('settings.cloudAccount.startTime');
+  const endTime = screen.getByLabelText('settings.cloudAccount.endTime');
+  fireEvent.change(startTime, { target: { value: '2026-12-02' } });
+  fireEvent.change(endTime, { target: { value: '2026-12-01' } });
+  expect(screen.getByRole('button', { name: 'settings.cloudAccount.applyFilters' })).toBeDisabled();
+  fireEvent.change(startTime, { target: { value: '' } });
+  fireEvent.change(endTime, { target: { value: '' } });
   await click('applyFilters');
   await screen.findByText('req-actual');
   await act(async () =>

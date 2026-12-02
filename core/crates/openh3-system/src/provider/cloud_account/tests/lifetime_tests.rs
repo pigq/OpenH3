@@ -216,6 +216,11 @@ async fn local_logout_is_not_blocked_behind_slow_refresh() {
         .unwrap()
         .unwrap();
     assert!(*life.borrow());
-    assert!(!refresh.is_finished());
-    assert!(refresh.await.unwrap());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), refresh)
+            .await
+            .unwrap()
+            .unwrap(),
+        "logout must cancel credential recovery without waiting for the remote refresh",
+    );
 }

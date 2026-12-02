@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, windows-2022]
+        os: [ubuntu-latest, macos-15, windows-2022]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -132,6 +132,15 @@ jobs:
 
       - name: Setup media test tools
         uses: ./.github/actions/setup-media-tools
+
+      - name: Install Bash for OSS publication tests on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install bash
+          release_test_bash="$(brew --prefix bash)/bin/bash"
+          "$release_test_bash" -c 'declare -A check'
+          printf 'BASH_EXE=%s\n' "$release_test_bash" >> "$GITHUB_ENV"
 
       - name: Run extension system tests
         run: bunx vitest run
@@ -285,7 +294,7 @@ jobs:
       matrix:
         include:
           - platform: 'macos-arm64'
-            os: 'macos-14'
+            os: 'macos-15'
             arch: 'arm64'
             target: '--mac'
             build_args: '--mac --arm64'

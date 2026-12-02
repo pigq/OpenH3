@@ -1,4 +1,7 @@
-import { OfficialFailure } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/Failure';
+import {
+  isManagedAccountAuthRequired,
+  OfficialFailure,
+} from '@/renderer/components/settings/SettingsModal/CloudAccount/History/Failure';
 /**
  * @license
  * Copyright 2025 AionUi (aionui.com)
@@ -6,7 +9,7 @@ import { OfficialFailure } from '@/renderer/components/settings/SettingsModal/Cl
  */
 
 import type { IMessageTips } from '@/common/chat/chatLib';
-import { Collapse, Tag } from '@arco-design/web-react';
+import { Button, Collapse, Tag } from '@arco-design/web-react';
 import { Attention, CheckOne, Info } from '@icon-park/react';
 import classNames from 'classnames';
 import React, { useMemo } from 'react';
@@ -49,6 +52,32 @@ const ownershipColor = {
   unknown_upstream: 'gray',
 };
 
+const transientManagedErrorCodes = new Set([
+  'USER_LLM_PROVIDER_RATE_LIMITED',
+  'USER_LLM_PROVIDER_TIMEOUT',
+  'USER_LLM_PROVIDER_NETWORK_ERROR',
+  'USER_LLM_PROVIDER_GATEWAY_ERROR',
+  'USER_LLM_PROVIDER_EMPTY_RESPONSE',
+  'UNKNOWN_UPSTREAM_ERROR',
+]);
+
+export const isRetryableManagedTip = (message: IMessageTips): boolean => {
+  const error = message.content.error;
+  return (
+    message.content.type === 'error' &&
+    message.model_source?.kind === 'cloud_account' &&
+    error?.retryable === true &&
+    transientManagedErrorCodes.has(error.code ?? '')
+  );
+};
+
+export type ManagedRecoveryAction = {
+  kind: 'resend' | 'prefill';
+  disabled: boolean;
+  loading: boolean;
+  onClick: () => void;
+};
+
 const resolveAgentTipBody = (
   content: string,
   code: IMessageTips['content']['code'],
@@ -62,7 +91,9 @@ const resolveAgentTipBody = (
   });
 };
 
-const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
+type MessageTipsProps = { message: IMessageTips; recoveryAction?: ManagedRecoveryAction };
+
+const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }) => {
   const { t } = useTranslation();
   const { content, type, code, params } = message.content;
   const structuredError = type === 'error' ? message.content.error : undefined;
@@ -76,50 +107,74 @@ const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
   // what the Butler diagnoses best.
   const shouldShowButler = type === 'error';
   const shouldShowFeedback = type === 'error' && structuredError?.feedback_recommended !== false;
-  // Historical binding and supplier classifications carry no request/funding
-  // evidence. Keep official outcomes neutral; raw errors remain diagnostics.
-  const neutralOfficial = type === 'error' && message.model_source?.kind === 'cloud_account';
+  const managedAccount = type === 'error' && message.model_source?.kind === 'cloud_account';
 
-  if (structuredError || neutralOfficial) {
+  if (structuredError || managedAccount) {
+    const managedRetryable = isRetryableManagedTip(message);
+    const action = managedRetryable ? recoveryAction : undefined;
     const errorCode = structuredError?.code;
-    const nativeBalanceRefusal = errorCode === 'CLOUD_ACCOUNT_INSUFFICIENT_BALANCE';
+    const managedAuthRequired = managedAccount && isManagedAccountAuthRequired(structuredError);
+    const displayErrorCode =
+      managedAccount && errorCode === 'USER_LLM_PROVIDER_AUTH_FAILED' && !managedAuthRequired
+        ? 'USER_LLM_PROVIDER_GATEWAY_ERROR'
+        : errorCode;
+    const managedSettingsRequired =
+      managedAccount &&
+      (errorCode === 'USER_LLM_PROVIDER_CONFIG_ERROR' ||
+        errorCode === 'USER_LLM_PROVIDER_ENDPOINT_NOT_FOUND' ||
+        errorCode === 'USER_LLM_PROVIDER_PERMISSION_DENIED');
+    const managedNetworkError = managedAccount && errorCode === 'USER_LLM_PROVIDER_NETWORK_ERROR';
     const ownership = structuredError?.ownership;
-    const title =
-      errorCode && (!neutralOfficial || nativeBalanceRefusal)
-        ? t(`conversation.agentError.codes.${errorCode}.title`, {
+    const title = managedRetryable
+      ? t('conversation.agentError.managedRecovery.title')
+      : displayErrorCode
+        ? t(`conversation.agentError.codes.${displayErrorCode}.title`, {
             defaultValue: t('conversation.agentError.fallbackTitle'),
           })
         : t('conversation.agentError.fallbackTitle');
-    const body =
-      neutralOfficial && !nativeBalanceRefusal
-        ? errorCode === 'USER_LLM_PROVIDER_TOOL_CAPABILITY'
-          ? t('conversation.agentError.codes.USER_LLM_PROVIDER_TOOL_CAPABILITY.body')
-          : undefined
-        : errorCode
-          ? t(
-              structuredError?.workspacePath
-                ? `conversation.agentError.codes.${errorCode}.bodyWithPath`
-                : `conversation.agentError.codes.${errorCode}.body`,
-              {
-                workspacePath: structuredError?.workspacePath,
-                defaultValue: structuredError?.message || content,
-              }
-            )
-          : structuredError?.message || content;
+    const body = managedRetryable
+      ? t(
+          action?.kind === 'resend'
+            ? 'conversation.agentError.managedRecovery.resendBody'
+            : 'conversation.agentError.managedRecovery.body'
+        )
+      : managedAuthRequired
+        ? t('settings.cloudAccount.reauthRequired')
+        : managedSettingsRequired
+          ? t('settings.cloudAccount.managedNotice')
+          : managedNetworkError
+            ? t('conversation.agentError.resolution.retry')
+            : displayErrorCode
+              ? t(
+                  structuredError?.workspacePath
+                    ? `conversation.agentError.codes.${displayErrorCode}.bodyWithPath`
+                    : `conversation.agentError.codes.${displayErrorCode}.body`,
+                  {
+                    workspacePath: structuredError?.workspacePath,
+                    defaultValue: structuredError?.message || content,
+                  }
+                )
+              : structuredError?.message || content;
     const ownershipLabel =
-      ownership && !neutralOfficial
+      ownership && !managedAccount
         ? t(`conversation.agentError.ownership.${ownership}`, {
             defaultValue: t('conversation.agentError.ownership.unknown_upstream'),
           })
         : null;
+    // Permanent failures have distinct recovery steps (sign-in, model, context,
+    // parameters); a generic "needs configuration" chip obscures those steps.
     const retryHint =
-      neutralOfficial || structuredError?.retryable === undefined
-        ? null
-        : structuredError.retryable
-          ? t('conversation.agentError.retryable')
-          : t('conversation.agentError.notRetryable');
+      !managedRetryable && structuredError?.retryable === true ? t('conversation.agentError.retryable') : null;
+    const providerConfigurationResolution =
+      managedAccount &&
+      (structuredError?.resolution?.kind === 'check_provider_credentials' ||
+        structuredError?.resolution?.kind === 'check_provider_base_url');
     const resolutionHint =
-      structuredError?.resolution && !neutralOfficial
+      structuredError?.resolution &&
+      !managedRetryable &&
+      !managedAuthRequired &&
+      !providerConfigurationResolution &&
+      !managedNetworkError
         ? `${t('conversation.agentError.resolutionPrefix')}${t(
             `conversation.agentError.resolution.${structuredError.resolution.kind}`
           )}`
@@ -160,20 +215,39 @@ const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
           <div className='flex items-start gap-6px'>
             {icon.error}
             <div className='flex-1 min-w-0 flex flex-col gap-6px'>
-              <div className='flex flex-wrap items-center gap-6px'>
-                {ownershipLabel && (
-                  <Tag size='small' color={ownership ? ownershipColor[ownership] : 'gray'}>
-                    {ownershipLabel}
-                  </Tag>
-                )}
-                {retryHint && (
-                  <Tag size='small' color={structuredError.retryable ? 'green' : 'gray'}>
-                    {retryHint}
-                  </Tag>
-                )}
-              </div>
+              {(ownershipLabel || retryHint) && (
+                <div className='flex flex-wrap items-center gap-6px'>
+                  {ownershipLabel && (
+                    <Tag size='small' color={ownership ? ownershipColor[ownership] : 'gray'}>
+                      {ownershipLabel}
+                    </Tag>
+                  )}
+                  {retryHint && (
+                    <Tag size='small' color={structuredError.retryable ? 'green' : 'gray'}>
+                      {retryHint}
+                    </Tag>
+                  )}
+                </div>
+              )}
               <div className='font-500 text-t-primary [word-break:break-word]'>{title}</div>
               {body && <div className='text-t-secondary whitespace-break-spaces [word-break:break-word]'>{body}</div>}
+              {action && (
+                <div>
+                  <Button
+                    type='primary'
+                    size='small'
+                    disabled={action.disabled}
+                    loading={action.loading}
+                    onClick={action.onClick}
+                  >
+                    {t(
+                      action.kind === 'resend'
+                        ? 'conversation.agentError.managedRecovery.resend'
+                        : 'conversation.agentError.managedRecovery.prefill'
+                    )}
+                  </Button>
+                </div>
+              )}
               {resolutionHint && (
                 <div className='text-t-secondary whitespace-break-spaces [word-break:break-word]'>{resolutionHint}</div>
               )}
@@ -181,7 +255,7 @@ const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
                 <Collapse
                   bordered={false}
                   className='bg-transparent'
-                  defaultActiveKey={neutralOfficial ? [] : ['technical-details']}
+                  defaultActiveKey={managedAccount ? [] : ['technical-details']}
                 >
                   <Collapse.Item
                     name='technical-details'
@@ -265,9 +339,9 @@ const MessageTipsBody: React.FC<{ message: IMessageTips }> = ({ message }) => {
   );
 };
 
-const MessageTips: React.FC<{ message: IMessageTips }> = ({ message }) => (
+const MessageTips: React.FC<MessageTipsProps> = ({ message, recoveryAction }) => (
   <div className='min-w-0 w-full'>
-    <MessageTipsBody message={message} />
+    <MessageTipsBody message={message} recoveryAction={recoveryAction} />
     <OfficialFailure message={message} />
   </div>
 );

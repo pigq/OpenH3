@@ -1,7 +1,7 @@
 use super::{CloudAccountError as Error, Result, wire::Envelope};
 use reqwest::{Client, Method, Url};
 use serde::{Serialize, de::DeserializeOwned};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Trusted application configuration only. Never deserialize from a request.
 #[derive(Clone, Default)]
@@ -84,8 +84,26 @@ impl Gateway {
             .headers()
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(|v| v.min(86400));
+            .and_then(retry_after_seconds);
+        // A proxy outage may return HTML, plain text or an empty body. Status
+        // alone establishes transience, never native authentication failure.
+        if status == 429 {
+            return Err(Error::RateLimited { retry_after });
+        }
+        if status == 408 || (500..=599).contains(&status) {
+            // Preserve the existing top-up availability contract; only its
+            // named native response identifies that business condition.
+            if status == 503 && path.starts_with("topup/") {
+                let bytes = bounded_bytes(response, 65536).await?;
+                if let Ok(envelope) = serde_json::from_slice::<Envelope<serde_json::Value>>(&bytes)
+                    && !envelope.success
+                    && envelope.code == "temporarily_unavailable"
+                {
+                    return Err(Error::TopupUnavailable);
+                }
+            }
+            return Err(Error::Transport);
+        }
         // Finite practical success limits, not a promise to fit every admin
         // configuration. Credentials and all error bodies remain at 64 KiB.
         let limit = if status == 200 {
@@ -111,12 +129,9 @@ impl Gateway {
                 (401, "verification_failed" | "registration_failed") => Error::Verification,
                 (400, "invalid_request" | "invalid_password_transport") => Error::Input,
                 (403 | 404, _) => Error::Policy,
-                (429, "rate_limited") => Error::RateLimited { retry_after },
                 (409, "quote_or_idempotency_conflict") => Error::TopupConflict,
                 (409, "wallet_capacity_exceeded") => Error::WalletCapacity,
-                (503, "temporarily_unavailable") if path.starts_with("topup/") => Error::TopupUnavailable,
                 (409, "refresh_conflict") => Error::Conflict,
-                (503, "temporarily_unavailable") => Error::Transport,
                 _ => Error::Protocol,
             });
         }
@@ -189,6 +204,19 @@ impl Gateway {
         }
         bounded_bytes(response, limit).await
     }
+}
+
+fn retry_after_seconds(value: &str) -> Option<u64> {
+    value
+        .parse::<u64>()
+        .ok()
+        .or_else(|| {
+            httpdate::parse_http_date(value).ok().map(|date| {
+                let delay = date.duration_since(SystemTime::now()).unwrap_or_default();
+                delay.as_secs().saturating_add(u64::from(delay.subsec_nanos() != 0))
+            })
+        })
+        .map(|seconds| seconds.min(86400))
 }
 
 async fn bounded_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {

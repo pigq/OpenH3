@@ -45,6 +45,49 @@ fn merge_skill_index_into_system_prompt(system_prompt: Option<String>, index: &s
     }
 }
 
+fn managed_binding_error(error: crate::managed::ProviderError) -> AgentError {
+    use crate::managed::ProviderError;
+
+    let error = match error {
+        ProviderError::Api { status, message } => {
+            // Only exact adapter-owned classifications may describe account state.
+            let message = match (status, message.as_str()) {
+                (400, "Managed account request invalid") => "Managed account request invalid",
+                (401, "Managed account authentication required") => "Managed account authentication required",
+                (403, "Managed model selection unavailable") => "Managed model selection unavailable",
+                (409, "Managed account binding changed") => "Managed account binding changed",
+                (500, "Managed account storage unavailable") => "Managed account storage unavailable",
+                (503, "Managed account gateway temporarily unavailable") => {
+                    "Managed account gateway temporarily unavailable"
+                }
+                _ => "Managed account request failed",
+            };
+            ProviderError::Api {
+                status,
+                message: message.into(),
+            }
+        }
+        ProviderError::Connection(message) if message == "Managed account invocation cancelled" => ProviderError::Api {
+            status: 409,
+            message: "Managed account binding changed".into(),
+        },
+        ProviderError::Connection(_) | ProviderError::Http(_) => ProviderError::Api {
+            status: 503,
+            message: "Managed account gateway temporarily unavailable".into(),
+        },
+        ProviderError::RateLimited { retry_after_ms, .. } => ProviderError::RateLimited {
+            retry_after_ms,
+            body: None,
+        },
+        ProviderError::Parse(_) => ProviderError::Parse("Managed account response invalid".into()),
+        ProviderError::PromptTooLong(_) => {
+            ProviderError::PromptTooLong("Managed request exceeds provider limit".into())
+        }
+        ProviderError::ManagedInsufficientBalance => ProviderError::ManagedInsufficientBalance,
+    };
+    AgentError::bad_gateway(error.to_string())
+}
+
 pub(super) async fn build(
     deps: Arc<AgentFactoryDeps>,
     build_context: AionrsSessionBuildContext,
@@ -181,7 +224,7 @@ pub(super) async fn build(
                 mode,
             )
             .await
-            .map_err(|_| AgentError::bad_request("Managed account authentication required"))?,
+            .map_err(managed_binding_error)?,
         )
     } else {
         None

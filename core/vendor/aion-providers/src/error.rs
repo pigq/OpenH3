@@ -29,6 +29,13 @@ impl ProviderError {
     pub(crate) fn managed(self) -> Self {
         match self {
             Self::ManagedInsufficientBalance => Self::ManagedInsufficientBalance,
+            Self::Api {
+                status: 400,
+                ref message,
+            } if message == "Managed transport configuration invalid" => Self::Api {
+                status: 400,
+                message: message.clone(),
+            },
             Self::Api { status, .. } => Self::Api {
                 status,
                 message: "Managed provider request failed".into(),
@@ -39,6 +46,9 @@ impl ProviderError {
             },
             Self::Parse(_) => Self::Parse("Managed provider response error".into()),
             Self::PromptTooLong(_) => Self::PromptTooLong("Managed request exceeds provider limit".into()),
+            Self::Connection(ref message) if message == "Managed transport timeout" => {
+                Self::Connection(message.clone())
+            }
             Self::Http(error) if error.is_timeout() => Self::Connection("Managed transport timeout".into()),
             Self::Http(_) | Self::Connection(_) => Self::Connection("Managed transport failure".into()),
         }

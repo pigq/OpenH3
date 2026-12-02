@@ -547,7 +547,6 @@ async fn managed_bootstrap_never_replays_ambiguous_paid_requests() {
             json!({"choices":[{"delta":{"reasoning_content":"think"},"finish_reason":null}]})
         };
         let mut cases = vec![
-            (503, "text/event-stream", "".into()),
             (
                 200,
                 "application/json",

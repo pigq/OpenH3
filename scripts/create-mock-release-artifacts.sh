@@ -122,7 +122,9 @@ refresh_mock_metadata() {
   local sha512
   size=$(wc -c < "$installer_path" | tr -d '[:space:]')
   sha512=$(openssl dgst -sha512 -binary "$installer_path" | base64 | tr -d '\r\n')
-  sed -i "s|fake-sha512-[^[:space:]]*|$sha512|g; s|size: [0-9]*|size: $size|" "$ARTIFACTS_DIR/$manifest"
+  local manifest_path="$ARTIFACTS_DIR/$manifest"
+  sed "s|fake-sha512-[^[:space:]]*|$sha512|g; s|size: [0-9]*|size: $size|" "$manifest_path" > "$manifest_path.tmp"
+  mv "$manifest_path.tmp" "$manifest_path"
 }
 
 refresh_mock_metadata "windows-build-x64/latest.yml" "windows-build-x64/OpenH3-1.0.0-win-x64.exe"

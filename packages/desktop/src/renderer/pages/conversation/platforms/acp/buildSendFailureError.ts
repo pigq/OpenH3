@@ -9,6 +9,86 @@ import { getWorkspacePathFromErrorDetails, normalizeWorkspacePathErrorCode } fro
 import { classifyConversationBusyError } from '../conversationBusyError';
 import { buildRawErrorSummary } from './errorDiagnostics';
 import type { AgentStreamErrorInfo } from '@/common/chat/chatLib';
+import { normalizeAgentStreamError } from '@/common/chat/chatLib';
+
+// Only known codes have default retry semantics. Prefixes alone cannot tell a
+// temporary provider outage from invalid credentials or an invalid request.
+const AGENT_ERROR_RETRYABLE: Record<string, boolean> = {
+  AIONUI_CONVERSATION_BUSY: false,
+  AIONUI_STREAM_BROKEN: true,
+  AIONUI_STATE_INCONSISTENT: false,
+  AIONUI_PERMISSION_ERROR: false,
+  AIONUI_INTERNAL_ERROR: true,
+  WORKSPACE_PATH_RUNTIME_UNAVAILABLE: false,
+  USER_AGENT_HANDSHAKE_FAILED: true,
+  USER_AGENT_HANDSHAKE_TIMEOUT: true,
+  USER_AGENT_ACP_INIT_FAILED: false,
+  USER_AGENT_PROTOCOL_MISMATCH: false,
+  USER_AGENT_NOT_INSTALLED: false,
+  USER_AGENT_STARTUP_FAILED: false,
+  USER_AGENT_OPENCLAW_GATEWAY_UNREACHABLE: true,
+  USER_AGENT_DISCONNECTED: true,
+  USER_AGENT_AUTH_REQUIRED: false,
+  USER_AGENT_SESSION_NOT_FOUND: true,
+  USER_AGENT_NO_PREVIOUS_SESSION: false,
+  USER_AGENT_PROTOCOL_PARSE_ERROR: false,
+  USER_AGENT_INVALID_REQUEST: false,
+  USER_AGENT_RESOURCE_NOT_FOUND: false,
+  USER_AGENT_PROTOCOL_ERROR: false,
+  USER_AGENT_COMMAND_NOT_FOUND: false,
+  USER_AGENT_MISSING_ENV: false,
+  USER_AGENT_UNSUPPORTED_METHOD: false,
+  USER_AGENT_INVALID_PARAMS: false,
+  USER_LLM_PROVIDER_AUTH_FAILED: false,
+  USER_LLM_PROVIDER_AWS_SSO_EXPIRED: false,
+  USER_LLM_PROVIDER_PERMISSION_DENIED: false,
+  USER_LLM_PROVIDER_BILLING_REQUIRED: false,
+  CLOUD_ACCOUNT_INSUFFICIENT_BALANCE: false,
+  USER_LLM_PROVIDER_CONFIG_ERROR: false,
+  USER_LLM_PROVIDER_MODEL_NOT_FOUND: false,
+  USER_LLM_PROVIDER_UNSUPPORTED_MODEL: false,
+  USER_LLM_PROVIDER_ENDPOINT_NOT_FOUND: false,
+  USER_LLM_PROVIDER_INVALID_REQUEST: false,
+  USER_LLM_PROVIDER_TOOL_CAPABILITY: false,
+  USER_LLM_PROVIDER_INVALID_TOOL_SCHEMA: false,
+  USER_LLM_PROVIDER_CONTEXT_TOO_LARGE: false,
+  USER_LLM_PROVIDER_RATE_LIMITED: true,
+  USER_LLM_PROVIDER_TIMEOUT: true,
+  USER_LLM_PROVIDER_NETWORK_ERROR: true,
+  USER_LLM_PROVIDER_EMPTY_RESPONSE: true,
+  USER_LLM_PROVIDER_GATEWAY_ERROR: true,
+  UNKNOWN_UPSTREAM_ERROR: true,
+};
+
+/** Restore metadata for known legacy codes without replacing explicit data. */
+export const classifyAgentErrorCode = (code: string | undefined, message: string): AgentStreamErrorInfo | undefined => {
+  if (
+    !code ||
+    (!Object.hasOwn(AGENT_ERROR_RETRYABLE, code) &&
+      !code.startsWith('AIONUI_') &&
+      !code.startsWith('USER_AGENT_') &&
+      !code.startsWith('USER_LLM_PROVIDER_'))
+  )
+    return undefined;
+  const ownership = code.startsWith('USER_AGENT_')
+    ? 'user_agent'
+    : code.startsWith('USER_LLM_PROVIDER_') || code === 'CLOUD_ACCOUNT_INSUFFICIENT_BALANCE'
+      ? 'user_llm_provider'
+      : code === 'UNKNOWN_UPSTREAM_ERROR'
+        ? 'unknown_upstream'
+        : 'aionui';
+  return {
+    message,
+    code,
+    ownership,
+    detail: message,
+    ...(Object.hasOwn(AGENT_ERROR_RETRYABLE, code) ? { retryable: AGENT_ERROR_RETRYABLE[code] } : {}),
+    feedback_recommended: ownership === 'aionui' || ownership === 'unknown_upstream',
+  };
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const AIONUI_TRANSPORT_ERROR_CODES = new Set([
   'MCP_HTTP_RESPONSE_READ_FAILED',
@@ -45,6 +125,17 @@ export const buildSendFailureError = (error: unknown, message: string): AgentStr
       retryable: false,
       feedback_recommended: false,
     };
+  }
+
+  if (isBackendHttpError(error)) {
+    const details = isRecord(error.details) ? error.details : undefined;
+    const body = isRecord(error.body) ? error.body : undefined;
+    for (const candidate of [details?.error, details, body?.error, body]) {
+      const structuredError = normalizeAgentStreamError(candidate);
+      if (structuredError) return structuredError;
+    }
+    const classified = classifyAgentErrorCode(error.code, message);
+    if (classified) return classified;
   }
 
   if (isBackendHttpError(error) && AIONUI_TRANSPORT_ERROR_CODES.has(error.code)) {

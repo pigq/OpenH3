@@ -1,12 +1,37 @@
 //! Domain adapter, assembled only by AppServices.
 use openh3_ai_agent::managed::{ManagedCredentialResolver, ManagedCredentials, ProviderError};
-use openh3_system::provider::cloud_account::CloudAccountService;
+use openh3_system::provider::cloud_account::{CloudAccountError, CloudAccountService};
 use std::sync::Arc;
 use tokio::sync::watch;
 
 pub(super) struct AccountCredentials(pub Arc<CloudAccountService>);
-fn account_error() -> ProviderError {
-    ProviderError::Connection("Managed account authentication required".into())
+fn account_error(error: CloudAccountError) -> ProviderError {
+    let api = |status, message: &str| ProviderError::Api {
+        status,
+        message: message.into(),
+    };
+    match error {
+        CloudAccountError::Input => api(400, "Managed account request invalid"),
+        CloudAccountError::Authentication => api(401, "Managed account authentication required"),
+        CloudAccountError::Policy => api(403, "Managed model selection unavailable"),
+        CloudAccountError::Conflict => api(409, "Managed account binding changed"),
+        CloudAccountError::Storage => api(500, "Managed account storage unavailable"),
+        CloudAccountError::Transport => api(503, "Managed account gateway temporarily unavailable"),
+        CloudAccountError::RateLimited { retry_after } => ProviderError::RateLimited {
+            retry_after_ms: retry_after.unwrap_or(5).saturating_mul(1000),
+            body: None,
+        },
+        CloudAccountError::Protocol
+        | CloudAccountError::Verification
+        | CloudAccountError::MediaCatalogMissing
+        | CloudAccountError::MediaModelUnavailable
+        | CloudAccountError::MediaCapabilityUnsupported
+        | CloudAccountError::MediaJobNotFound
+        | CloudAccountError::MediaQuota
+        | CloudAccountError::TopupConflict
+        | CloudAccountError::WalletCapacity
+        | CloudAccountError::TopupUnavailable => ProviderError::Parse("Managed account response invalid".into()),
+    }
 }
 #[async_trait::async_trait]
 impl ManagedCredentialResolver for AccountCredentials {
@@ -28,24 +53,17 @@ impl ManagedCredentialResolver for AccountCredentials {
                 },
             )
             .await
-            .map_err(|_| account_error())
+            .map_err(account_error)
     }
     async fn subscribe(&self, owner: &str, provider: &str) -> Result<watch::Receiver<bool>, ProviderError> {
-        self.0
-            .inference_lifetime(owner, provider)
-            .await
-            .map_err(|_| account_error())
+        self.0.inference_lifetime(owner, provider).await.map_err(account_error)
     }
     async fn binding(
         &self,
         owner: &str,
         provider: &str,
     ) -> Result<openh3_ai_agent::managed::ManagedAccountBinding, ProviderError> {
-        let binding = self
-            .0
-            .inference_binding(owner, provider)
-            .await
-            .map_err(|_| account_error())?;
+        let binding = self.0.inference_binding(owner, provider).await.map_err(account_error)?;
         Ok(openh3_ai_agent::managed::ManagedAccountBinding {
             lifetime: binding.lifetime,
             identity: Some(openh3_ai_agent::managed::ManagedAccountIdentity {
@@ -72,11 +90,11 @@ impl ManagedCredentialResolver for AccountCredentials {
             .0
             .inference_credentials(owner, provider)
             .await
-            .map_err(|_| account_error())?;
+            .map_err(account_error)?;
         self.0
             .authorize_model(owner, provider, model, protocol)
             .await
-            .map_err(|_| account_error())?;
+            .map_err(account_error)?;
         Ok(ManagedCredentials::new(
             credentials.endpoint().into(),
             credentials.key().into(),

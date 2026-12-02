@@ -287,6 +287,7 @@ const conversationSend = httpPost<ISendMessageResult, ISendMessageParams>(
     sessions: p.sessions,
     loading_id: p.loading_id,
     inject_skills: p.inject_skills,
+    hidden: p.hidden,
   })
 );
 const continuationStopEpochs = new Map<string, number>();
@@ -1840,6 +1841,8 @@ interface ISendMessageParams {
   files?: ChatFileRef[];
   loading_id?: string;
   inject_skills?: string[];
+  /** Re-send a visible turn without creating another visible user bubble. */
+  hidden?: boolean;
   /** Conversations the user referenced with `@@`. Ids only — the backend
    *  resolves the (mutable) name from the id. */
   sessions?: SessionRef[];

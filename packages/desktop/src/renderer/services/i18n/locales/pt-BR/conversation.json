@@ -121,6 +121,14 @@
     }
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "Não foi possível concluir a resposta",
+      "body": "O serviço está temporariamente ocupado. As tentativas automáticas não concluíram a resposta.",
+      "resendBody": "O serviço está temporariamente ocupado. As tentativas automáticas não concluíram a resposta. Você pode enviar a mensagem novamente.",
+      "resend": "Enviar novamente",
+      "prefill": "Preencher o campo de mensagem",
+      "sendFailed": "Não foi possível enviar a mensagem novamente."
+    },
     "fallbackTitle": "O agente não pôde responder",
     "errorCode": "Código de erro",
     "retryable": "Pode tentar novamente",

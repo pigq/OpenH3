@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAuthContextSafe } from '@/renderer/hooks/context/AuthContext';
 import { resolveCurrentUserId } from '@/renderer/hooks/system/currentUserId';
 import { createContext } from '@renderer/utils/ui/createContext';
+import { classifyAgentErrorCode } from '../platforms/acp/buildSendFailureError';
 import {
   DEFAULT_MESSAGE_PAGE_LIMIT,
   loadConversationAnchorWindow,
@@ -668,32 +669,8 @@ const classifyPersistedSendFailure = (
     };
   }
 
-  if (persistedCode?.startsWith('AIONUI_')) {
-    return { message, code: persistedCode, ownership: 'aionui', detail: message, retryable: true };
-  }
-  if (persistedCode?.startsWith('USER_AGENT_')) {
-    return { message, code: persistedCode, ownership: 'user_agent', detail: message, retryable: true };
-  }
-  if (persistedCode?.startsWith('USER_LLM_PROVIDER_')) {
-    return {
-      message,
-      code: persistedCode,
-      ownership: 'user_llm_provider',
-      detail: message,
-      retryable: false,
-      feedback_recommended: false,
-    };
-  }
-  if (persistedCode === 'UNKNOWN_UPSTREAM_ERROR') {
-    return {
-      message,
-      code: persistedCode,
-      ownership: 'unknown_upstream',
-      detail: message,
-      retryable: true,
-      feedback_recommended: true,
-    };
-  }
+  const classified = classifyAgentErrorCode(effectiveCode, message);
+  if (classified) return classified;
 
   if (parsed.source === 'send_failed') {
     return {
@@ -734,12 +711,27 @@ const normalizeDbTipsMessage = (msg: TMessage): TMessage => {
     : isRecord(existingContent?.params)
       ? existingContent.params
       : undefined;
+  const fallbackError = tipType === 'error' ? classifyPersistedSendFailure(parsed, parsed.content) : undefined;
+  const topLevelError =
+    tipType === 'error'
+      ? normalizeAgentStreamError({
+          ...parsed,
+          message: typeof parsed.message === 'string' ? parsed.message : parsed.content,
+        })
+      : undefined;
   const structuredError =
     tipType === 'error'
       ? (normalizePersistedWorkspaceRuntimeError(parsed, parsed.content) ??
         normalizeAgentStreamError(parsed.error) ??
-        classifyPersistedSendFailure(parsed, parsed.content) ??
-        normalizeAgentStreamError({ ...parsed, message: parsed.content }))
+        (topLevelError
+          ? {
+              ...fallbackError,
+              ...topLevelError,
+              // Legacy transport/domain codes still normalize to their public
+              // agent code; explicit retry/detail/resolution fields win.
+              ...(fallbackError?.code ? { code: fallbackError.code } : {}),
+            }
+          : fallbackError))
       : undefined;
 
   // The merge key has to survive the round trip: it is what tells the history

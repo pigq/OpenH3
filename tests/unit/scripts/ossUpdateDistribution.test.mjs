@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import yaml from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const bash = process.platform === 'win32' ? process.env.BASH_EXE : 'bash';
+const bash = process.env.BASH_EXE ?? (process.platform === 'win32' ? undefined : 'bash');
 const roots = new Set();
 const shellPath = (value) =>
   value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
@@ -199,7 +199,10 @@ if [[ "$cmd" == set-props ]]; then
   mv "$target.headers.tmp" "$target.headers"
   printf 'Content-Type: %s\\nContent-Disposition: %s\\n' "$content_type" "$disposition" >> "$target.headers"
   if [[ "$destination" == "\${MOCK_CORRUPT_METADATA_OBJECT:-}" ]]; then printf X | dd of="$target" bs=1 count=1 conv=notrunc status=none; fi
-  if [[ "$destination" == "\${MOCK_CHANGE_CACHE_OBJECT:-}" ]]; then sed -i 's/^Cache-Control:.*/Cache-Control: no-store/' "$target.headers"; fi
+  if [[ "$destination" == "\${MOCK_CHANGE_CACHE_OBJECT:-}" ]]; then
+    sed 's/^Cache-Control:.*/Cache-Control: no-store/' "$target.headers" > "$target.headers.tmp"
+    mv "$target.headers.tmp" "$target.headers"
+  fi
   printf '%s\\n' "$destination" >> "$MOCK_ROOT/metadata.log"
   exit 0
 fi
@@ -207,7 +210,10 @@ if [[ -f "$target" && "$force" != true ]]; then exit 8; fi
 mkdir -p "$(dirname "$target")"
 cp "$source" "$target"
 printf 'Content-Type: %s\\nContent-Disposition: %s\\nCache-Control: %s\\n' "$content_type" "$disposition" "$cache" > "$target.headers"
-if [[ "$destination" == "\${MOCK_MISSING_DISPOSITION_OBJECT:-}" ]]; then sed -i '/^Content-Disposition:/d' "$target.headers"; fi
+if [[ "$destination" == "\${MOCK_MISSING_DISPOSITION_OBJECT:-}" ]]; then
+  sed '/^Content-Disposition:/d' "$target.headers" > "$target.headers.tmp"
+  mv "$target.headers.tmp" "$target.headers"
+fi
 [[ -z "$digest" ]] || printf '%s' "$digest" > "$target.digest"
 printf '%s\\n' "$destination" >> "$MOCK_ROOT/uploads.log"
 `
@@ -240,7 +246,12 @@ if [[ -f "$target" ]]; then cp "$target" "$output"; printf 200; else printf 404;
   const run = (extra = {}) =>
     spawnSync(
       bash,
-      ['--noprofile', '--norc', '-c', 'export PATH="$MOCK_ROOT/bin:$PATH"; bash "$MOCK_ROOT/publish.sh"'],
+      [
+        '--noprofile',
+        '--norc',
+        '-c',
+        'export PATH="$MOCK_ROOT/bin:${BASH%/*}:$PATH"; exec "$BASH" "$MOCK_ROOT/publish.sh"',
+      ],
       {
         cwd: root,
         encoding: 'utf8',
