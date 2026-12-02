@@ -55,6 +55,7 @@ import { ensureConversationRuntime } from '@/renderer/pages/conversation/utils/e
 import { usePreviewContext } from '@/renderer/pages/conversation/Preview';
 import { useTeamPermission } from '@/renderer/pages/team/hooks/TeamPermissionContext';
 import type { TeamSendBoxRuntime } from '@/renderer/pages/team/components/teamSendRuntime';
+import type { AcceptedUserSend } from './useManagedTurnRecovery';
 import { allSupportedExts } from '@/renderer/services/FileService';
 import { iconColors } from '@/renderer/styles/colors';
 import type { SessionRef } from '@/common/adapter/ipcBridge';
@@ -159,7 +160,18 @@ const AionrsSendBox: React.FC<{
   agent_name?: string;
   teamSendMessage?: (payload: { input: string; files: ChatFileRef[] }) => Promise<void>;
   teamRuntime?: TeamSendBoxRuntime;
-}> = ({ conversation_id, modelSelection, session_mode, agent_name, teamSendMessage, teamRuntime }) => {
+  onSendAccepted?: (send: AcceptedUserSend) => void;
+  recoveryDraft?: { text: string };
+}> = ({
+  conversation_id,
+  modelSelection,
+  session_mode,
+  agent_name,
+  teamSendMessage,
+  teamRuntime,
+  onSendAccepted,
+  recoveryDraft,
+}) => {
   const [dynamicModes, setDynamicModes] = useState<AgentModeOption[]>([]);
   const [currentMode, setCurrentMode] = useState<string | undefined>(session_mode);
   const [isMobileSheetOpen, setIsMobileSheetOpen] = useState(false);
@@ -290,6 +302,14 @@ const AionrsSendBox: React.FC<{
   const contentRef = useLatestRef(content);
   const atPathRef = useLatestRef(atPath);
 
+  useEffect(() => {
+    if (recoveryDraft) {
+      const previous = contentRef.current;
+      if (previous === recoveryDraft.text || previous.endsWith(`\n${recoveryDraft.text}`)) return;
+      setContentRef.current(previous ? `${previous}\n${recoveryDraft.text}` : recoveryDraft.text);
+    }
+  }, [recoveryDraft, contentRef, setContentRef]);
+
   // Register handler for adding text from preview panel to sendbox
   useEffect(() => {
     const handler = (text: string) => {
@@ -351,6 +371,7 @@ const AionrsSendBox: React.FC<{
         });
         setActiveMsgId(res.msg_id);
         markSendAccepted(res.turn_id, res.runtime, res.msg_id);
+        onSendAccepted?.({ conversationId: conversation_id, userMessageId: res.msg_id, input, files, sessions });
         emitter.emit('chat.history.refresh');
         if (files.length > 0) {
           emitter.emit('aionrs.workspace.refresh');
@@ -383,6 +404,7 @@ const AionrsSendBox: React.FC<{
       markSendAccepted,
       markSendFailed,
       markSendStarted,
+      onSendAccepted,
       setActiveMsgId,
       setWaitingResponse,
       t,

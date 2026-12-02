@@ -26,6 +26,7 @@ import React, { useMemo } from 'react';
 import type { TeamSendBoxRuntime } from '@/renderer/pages/team/components/teamSendRuntime';
 import AionrsSendBox from './AionrsSendBox';
 import type { AionrsModelSelection } from './useAionrsModelSelection';
+import { useManagedTurnRecovery } from './useManagedTurnRecovery';
 
 const AionrsChat: React.FC<{
   creationRequest?: ConversationContextValue['creationRequest'];
@@ -63,6 +64,7 @@ const AionrsChat: React.FC<{
   useMessageLstCache(conversation_id);
   usePendingConfirmationsRecovery(conversation_id);
   usePlanRecovery(conversation_id);
+  const recovery = useManagedTurnRecovery(conversation_id, modelSelection.current_model, !teamSendMessage);
   const conversationValue = useMemo<ConversationContextValue>(() => {
     return {
       creationRequest,
@@ -93,7 +95,12 @@ const AionrsChat: React.FC<{
       <ConversationArtifactProvider conversation_id={conversation_id}>
         <div className={`${CHAT_SURFACE_CONTAINER_CLASS} flex-1 flex flex-col px-20px min-h-0`}>
           <FlexFullContainer>
-            <MessageList className='flex-1' emptySlot={emptySlot} />
+            <MessageList
+              className='flex-1'
+              emptySlot={emptySlot}
+              managedRecovery={recovery.recovery}
+              supersededTipIds={recovery.supersededTipIds}
+            />
           </FlexFullContainer>
           <WorkProgressBridge conversationId={conversation_id} />
           <AionrsSendBox
@@ -103,6 +110,8 @@ const AionrsChat: React.FC<{
             agent_name={agent_name}
             teamSendMessage={teamSendMessage}
             teamRuntime={teamRuntime}
+            onSendAccepted={recovery.setAcceptedSend}
+            recoveryDraft={recovery.draft}
           />
         </div>
       </ConversationArtifactProvider>

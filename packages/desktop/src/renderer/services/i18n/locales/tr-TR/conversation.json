@@ -103,6 +103,14 @@
     "untitled": "Adsız sohbet"
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "Yanıt tamamlanamadı",
+      "body": "Hizmet geçici olarak yoğun. Otomatik yeniden denemelerle yanıt tamamlanamadı.",
+      "resendBody": "Hizmet geçici olarak yoğun. Otomatik yeniden denemelerle yanıt tamamlanamadı. Mesajı yeniden gönderebilirsiniz.",
+      "resend": "Yeniden gönder",
+      "prefill": "Mesaj kutusuna yerleştir",
+      "sendFailed": "Mesaj yeniden gönderilemedi."
+    },
     "fallbackTitle": "Ajan yanıt veremedi",
     "errorCode": "Hata kodu",
     "retryable": "Yeniden denenebilir",

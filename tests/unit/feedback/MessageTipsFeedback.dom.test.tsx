@@ -205,8 +205,10 @@ describe('MessageTips — FeedbackButton wiring', () => {
     render(<MessageTips message={message} />);
 
     const displayCode = code === 'USER_LLM_PROVIDER_AUTH_FAILED' ? 'USER_LLM_PROVIDER_GATEWAY_ERROR' : code;
-    expect(screen.getByText(enConversation.agentError.codes[displayCode].title)).toBeInTheDocument();
-    expect(screen.queryByText('Retryable') !== null).toBe(retryable);
+    expect(
+      screen.getByText(retryable ? 'Could not finish the reply' : enConversation.agentError.codes[displayCode].title)
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Retryable')).not.toBeInTheDocument();
     expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
     expect(screen.queryByText(/Check the model provider API key/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Base URL/)).not.toBeInTheDocument();
@@ -223,6 +225,42 @@ describe('MessageTips — FeedbackButton wiring', () => {
       fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.title' }));
       expect(recovery.navigate).toHaveBeenCalledWith('/settings/cloud-account');
     }
+  });
+
+  it('offers one manual resend for the latest retryable managed failure and disables it during a turn', async () => {
+    const message = buildTips('error', 'Provider failed', {
+      message: 'Provider failed',
+      code: 'USER_LLM_PROVIDER_GATEWAY_ERROR',
+      retryable: true,
+    });
+    message.model_source = {
+      kind: 'cloud_account',
+      issuer: 'fixture',
+      subject: '42',
+      provider_id: 'official',
+      model: 'original',
+      protocol: 'Responses',
+    };
+    const resend = vi.fn();
+    const action = { kind: 'resend' as const, onClick: resend, disabled: true, loading: false };
+    const { rerender } = render(<MessageTips message={message} recoveryAction={action} />);
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    expect(resend).not.toHaveBeenCalled();
+
+    rerender(<MessageTips message={message} recoveryAction={{ ...action, disabled: false }} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    expect(resend).toHaveBeenCalledTimes(1);
+
+    rerender(<MessageTips message={{ ...message, model_source: null }} recoveryAction={action} />);
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument();
+    rerender(
+      <MessageTips
+        message={{ ...message, content: { ...message.content, error: { message: 'Permanent', retryable: false } } }}
+        recoveryAction={action}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument();
   });
 
   it.each([

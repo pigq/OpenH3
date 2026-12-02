@@ -39,7 +39,7 @@ import {
   useMessagePaginationState,
 } from './hooks';
 import MessageAgentStatus from './components/MessageAgentStatus';
-import MessageTips from './components/MessageTips';
+import MessageTips, { type ManagedRecoveryAction } from './components/MessageTips';
 import MessageToolCall from './components/MessageToolCall';
 import H3ToolResults, { h3TurnResults, stripH3PlayerMarkup } from './components/H3ToolResults';
 import CreationInstallResult from '../runtime/Creation/CreationInstallResult';
@@ -240,6 +240,7 @@ const MessageItem: React.FC<{
   turnTexts?: string[];
   generatedImagePaths?: ReadonlyMap<string, string>;
   results?: React.ReactNode;
+  recoveryAction?: ManagedRecoveryAction;
 }> = React.memo(
   HOC((props) => {
     const { message, highlighted, rowWidthClass } = props as {
@@ -276,6 +277,7 @@ const MessageItem: React.FC<{
       turnTexts,
       generatedImagePaths,
       results,
+      recoveryAction,
     }: {
       message: TMessage;
       highlighted?: boolean;
@@ -286,6 +288,7 @@ const MessageItem: React.FC<{
       turnTexts?: string[];
       generatedImagePaths?: ReadonlyMap<string, string>;
       results?: React.ReactNode;
+      recoveryAction?: ManagedRecoveryAction;
     }) => {
       const { t } = useTranslation();
       switch (message.type) {
@@ -302,7 +305,7 @@ const MessageItem: React.FC<{
             ></MessageText>
           );
         case 'tips':
-          return <MessageTips message={message}></MessageTips>;
+          return <MessageTips message={message} recoveryAction={recoveryAction} />;
         case 'tool_call':
           return <MessageToolCall message={message}></MessageToolCall>;
         case 'tool_group':
@@ -338,12 +341,14 @@ const MessageItem: React.FC<{
     prev.message.content === next.message.content &&
     prev.message.position === next.message.position &&
     prev.message.type === next.message.type &&
+    prev.message.model_source === next.message.model_source &&
     prev.highlighted === next.highlighted &&
     prev.rowWidthClass === next.rowWidthClass &&
     prev.showCopyRow === next.showCopyRow &&
     prev.isLastMessage === next.isLastMessage &&
     prev.hasForkAnchor === next.hasForkAnchor &&
     prev.results === next.results &&
+    prev.recoveryAction === next.recoveryAction &&
     // Compare by content: the map is rebuilt per render, so reference equality
     // would defeat the memo for the one row that carries the copy button.
     (prev.turnTexts === next.turnTexts ||
@@ -351,7 +356,12 @@ const MessageItem: React.FC<{
         (prev.turnTexts ?? []).every((segment, i) => segment === next.turnTexts?.[i])))
 );
 
-const MessageList: React.FC<{ className?: string; emptySlot?: React.ReactNode }> = ({ emptySlot }) => {
+const MessageList: React.FC<{
+  className?: string;
+  emptySlot?: React.ReactNode;
+  managedRecovery?: { tipId: string; action: ManagedRecoveryAction };
+  supersededTipIds?: ReadonlySet<string>;
+}> = ({ emptySlot, managedRecovery, supersededTipIds }) => {
   const list = useMessageList();
   const isMessageListLoading = useMessageListLoading();
   const pagination = useMessagePaginationState();
@@ -430,7 +440,7 @@ const MessageList: React.FC<{ className?: string; emptySlot?: React.ReactNode }>
     for (let i = 0, len = list.length; i < len; i++) {
       const message = list[i];
       // Skip hidden and available_commands messages
-      if (message.hidden) continue;
+      if (message.hidden || (message.type === 'tips' && supersededTipIds?.has(message.id))) continue;
       // Keep non-actionable cache diagnostics in stored history, not in the user transcript.
       if (
         message.type === 'tips' &&
@@ -489,7 +499,7 @@ const MessageList: React.FC<{ className?: string; emptySlot?: React.ReactNode }>
     return [...result, ...visibleArtifacts].toSorted(
       (a, b) => getProcessedItemCreatedAt(a) - getProcessedItemCreatedAt(b)
     );
-  }, [artifacts, list]);
+  }, [artifacts, list, supersededTipIds]);
 
   const h3ResultGroups = useMemo(() => h3TurnResults(processedList), [processedList]);
   const creationResultGroups = useMemo(() => creationTurnResults(processedList), [processedList]);
@@ -787,6 +797,7 @@ const MessageList: React.FC<{ className?: string; emptySlot?: React.ReactNode }>
         turnTexts={aiTurnTextsById.get(message.id)}
         generatedImagePaths={generatedImages.get(message.id)}
         results={results}
+        recoveryAction={managedRecovery?.tipId === message.id ? managedRecovery.action : undefined}
       ></MessageItem>
     );
   };

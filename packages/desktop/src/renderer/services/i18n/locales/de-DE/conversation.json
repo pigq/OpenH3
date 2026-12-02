@@ -120,6 +120,14 @@
     }
   },
   "agentError": {
+    "managedRecovery": {
+      "title": "Antwort konnte nicht abgeschlossen werden",
+      "body": "Der Dienst ist vorübergehend ausgelastet. Die automatischen Wiederholungen waren erfolglos.",
+      "resendBody": "Der Dienst ist vorübergehend ausgelastet. Die automatischen Wiederholungen waren erfolglos. Du kannst die Nachricht erneut senden.",
+      "resend": "Erneut senden",
+      "prefill": "In das Eingabefeld übernehmen",
+      "sendFailed": "Die Nachricht konnte nicht erneut gesendet werden."
+    },
     "fallbackTitle": "Der Agent konnte nicht antworten",
     "errorCode": "Fehlercode",
     "retryable": "Wiederholbar",
