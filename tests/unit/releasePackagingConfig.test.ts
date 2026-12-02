@@ -122,7 +122,7 @@ describe('manual build, official content and installed acceptance mode isolation
     const inputs = manualWorkflow().on.workflow_dispatch.inputs;
     expect(inputs.mode).toMatchObject({
       default: 'build',
-      options: ['build', 'official-content', 'windows-upgrade-acceptance'],
+      options: ['build', 'macos-preview', 'official-content', 'windows-upgrade-acceptance'],
     });
     expect(Object.keys(inputs).length).toBeLessThanOrEqual(10);
     expect(inputs.branch).toMatchObject({ default: 'main', required: true });

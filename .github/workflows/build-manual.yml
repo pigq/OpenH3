@@ -13,11 +13,12 @@ on:
         type: choice
         options:
           - build
+          - macos-preview
           - official-content
           - windows-upgrade-acceptance
         default: 'build'
       branch:
-        description: 'Branch to build from (build mode only)'
+        description: 'Branch or tag to build from (build and macos-preview)'
         required: true
         default: 'main'
         type: string
@@ -76,7 +77,7 @@ env:
 
 jobs:
   prepare-matrix:
-    if: inputs.mode == 'build'
+    if: inputs.mode == 'build' || inputs.mode == 'macos-preview'
     name: Prepare Build Matrix
     runs-on: ubuntu-latest
     outputs:
@@ -86,8 +87,23 @@ jobs:
       - name: Generate build matrix
         id: set-matrix
         shell: bash
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          BUILD_PLATFORM: ${{ inputs.platform }}
+          BUILD_REF: ${{ inputs.branch }}
+          OPENH3_CORE_RUN_ID: ${{ inputs.openh3_core_run_id || inputs.aioncore_run_id }}
         run: |
-          PLATFORM="${{ inputs.platform }}"
+          PLATFORM="$BUILD_PLATFORM"
+          if [[ "$BUILD_MODE" == macos-preview ]]; then
+            if [[ "$PLATFORM" != macos-arm64 && "$PLATFORM" != macos-x64 ]]; then
+              echo "::error::A macOS preview needs an explicit macOS architecture."
+              exit 1
+            fi
+            if [[ ! "$BUILD_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || -n "$OPENH3_CORE_RUN_ID" ]]; then
+              echo "::error::A macOS preview needs a stable source tag and the Core from that checkout."
+              exit 1
+            fi
+          fi
 
           MACOS_ARM64='{"platform":"macos-arm64","os":"macos-15","command":"node scripts/build-with-builder.js arm64 --mac --arm64","artifact-name":"macos-build-arm64","arch":"arm64"}'
           MACOS_X64='{"platform":"macos-x64","os":"macos-15-intel","command":"node scripts/build-with-builder.js x64 --mac --x64","artifact-name":"macos-build-x64","arch":"x64"}'
@@ -117,7 +133,7 @@ jobs:
           echo "$MATRIX" | python3 -m json.tool
 
   build-pipeline:
-    if: inputs.mode == 'build'
+    if: inputs.mode == 'build' || inputs.mode == 'macos-preview'
     needs: prepare-matrix
     permissions:
       contents: write
@@ -130,6 +146,7 @@ jobs:
       openh3_core_run_id: ${{ inputs.openh3_core_run_id || inputs.aioncore_run_id }}
       append_commit_hash: true
       upload_installers_only: true
+      macos_preview: ${{ inputs.mode == 'macos-preview' }}
     secrets: inherit
 
   publish-official-content:
