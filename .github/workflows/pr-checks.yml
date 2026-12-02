@@ -133,6 +133,15 @@ jobs:
       - name: Setup media test tools
         uses: ./.github/actions/setup-media-tools
 
+      - name: Install Bash for OSS publication tests on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install bash
+          release_test_bash="$(brew --prefix bash)/bin/bash"
+          "$release_test_bash" -c 'declare -A check'
+          printf 'BASH_EXE=%s\n' "$release_test_bash" >> "$GITHUB_ENV"
+
       - name: Run extension system tests
         run: bunx vitest run
 

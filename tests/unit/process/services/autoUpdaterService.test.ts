@@ -153,7 +153,8 @@ describe('AutoUpdaterService', () => {
     expect(autoUpdaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for a main-process idle lease and never installs while busy or unknown', async () => {
+  it.each(['win32', 'darwin'] as const)('waits for an idle lease on %s before installing', async (platform) => {
+    setPlatform(platform);
     vi.useFakeTimers();
     appMock.isPackaged = true;
     const release = vi.fn();
@@ -162,6 +163,11 @@ describe('AutoUpdaterService', () => {
     autoUpdaterService.initialize();
     autoUpdaterService.setInstallGuard(guard);
     autoUpdaterService.triggerEventForTest('update-downloaded', { version: '2.2.0' });
+    if (platform === 'darwin') {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(guard).not.toHaveBeenCalled();
+      getNativeUpdateDownloadedHandler()();
+    }
     await vi.advanceTimersByTimeAsync(5000);
     expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
     guard.mockRejectedValueOnce(new Error('activity service unavailable'));
@@ -208,6 +214,7 @@ describe('AutoUpdaterService', () => {
   });
 
   it('releases the idle lease on failed cleanup and does not retry a failed version automatically', async () => {
+    setPlatform('darwin');
     vi.useFakeTimers();
     appMock.isPackaged = true;
     const release = vi.fn();
@@ -218,6 +225,7 @@ describe('AutoUpdaterService', () => {
     autoUpdaterService.setInstallGuard(guard);
     autoUpdaterService.setBeforeQuitAndInstall(cleanup);
     autoUpdaterService.triggerEventForTest('update-downloaded', { version: '2.2.0' });
+    getNativeUpdateDownloadedHandler()();
     await vi.advanceTimersByTimeAsync(5000);
     expect(release).toHaveBeenCalledTimes(1);
     expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
@@ -226,11 +234,13 @@ describe('AutoUpdaterService', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(cleanup).toHaveBeenCalledTimes(1);
     vi.resetModules();
+    nativeAutoUpdaterMock.on.mockClear();
     const { autoUpdaterService: restarted } = await import('@/process/services/autoUpdaterService');
     restarted.initialize();
     restarted.setInstallGuard(guard);
     restarted.setBeforeQuitAndInstall(cleanup);
     restarted.triggerEventForTest('update-downloaded', { version: '2.2.0' });
+    getNativeUpdateDownloadedHandler()();
     await vi.advanceTimersByTimeAsync(5000);
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
