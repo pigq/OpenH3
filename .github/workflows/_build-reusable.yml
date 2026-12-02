@@ -153,6 +153,7 @@ jobs:
           test "$RUNNER_OS" = macOS
           version="$(node -p "require('./package.json').version")"
           test "$(git rev-parse "refs/tags/v${version}^{commit}")" = "$(git rev-parse HEAD)"
+          echo "PREVIEW_SOURCE_COMMIT=$(git rev-parse HEAD)"
           {
             echo 'OPENH3_CLOUD_ACCOUNT_ENABLED=1'
             echo 'OPENH3_CLOUD_ACCOUNT_ENDPOINT=https://api.bhhaihuan.com/hhaiapi/'
@@ -830,7 +831,7 @@ jobs:
           core="$app/Resources/bundled-openh3-core/darwin-${BUILD_ARCH}/openh3-core"
           for binary in "$app/MacOS/OpenH3" "$core"; do
             test -x "$binary"
-            lipo -verify_arch "$macho_arch" "$binary"
+            test "$(lipo -archs "$binary")" = "$macho_arch"
             file "$binary"
           done
           "$core" --version
