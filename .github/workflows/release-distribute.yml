@@ -338,7 +338,8 @@ jobs:
           role-to-assume: ${{ vars.OSS_ROLE_ARN }}
           oidc-provider-arn: ${{ vars.OSS_OIDC_PROVIDER_ARN }}
           role-session-name: openh3-release-${{ github.run_id }}
-          role-session-expiration: 1800
+          # Cross-region multipart uploads can exceed 30 minutes.
+          role-session-expiration: 3600
 
       - name: Upload verified immutable assets, then publish latest metadata
         env:
