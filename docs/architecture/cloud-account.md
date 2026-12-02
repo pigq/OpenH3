@@ -438,9 +438,12 @@ for HTTP 408, 429, 5xx and recoverable transport failures before stream consumpt
 Canonical JSON errors inside HTTP 200 responses use that same budget. Backoff
 starts at 500 ms, doubles to 8 seconds and adds bounded jitter. Retry-After seconds
 and HTTP dates are honored as minimum delays; a hint exceeding the bounded wait
-policy stops recovery instead of retrying earlier than requested. A 120-second
-retry-start window begins at the first failure; it does not abort a healthy
-in-flight generation. Permanent authentication, request, redirect and certificate
+policy stops recovery instead of retrying earlier than requested. The initial
+response has a 120-second deadline from the first submission, including retries
+and their backoff. Once a gateway returns `X-OpenH3-Failover: exhausted` with
+429 or 503, the desktop can submit one more time within that same budget. A
+stream that starts continues under its normal lifetime and idle limits.
+Permanent authentication, request, redirect and certificate
 configuration failures do not enter the transient retry loop. Cancellation drops
 both pending I/O and backoff. Failed attempts do not emit terminal conversation
 errors; exhaustion emits the final sanitized classification once.

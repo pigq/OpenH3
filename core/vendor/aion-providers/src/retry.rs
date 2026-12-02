@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::error::ProviderError;
 
@@ -16,18 +17,16 @@ const MAX_MANAGED_RETRY_WAIT: Duration = Duration::from_secs(120);
 /// One budget for all failures before a managed response starts streaming.
 pub(crate) struct ManagedInitialRetry {
     retries: u32,
-    waited: Duration,
     jitter: RandomState,
-    recovery_deadline: Option<tokio::time::Instant>,
+    deadline: Instant,
 }
 
 impl ManagedInitialRetry {
     pub(crate) fn new() -> Self {
         Self {
             retries: 0,
-            waited: Duration::ZERO,
             jitter: RandomState::new(),
-            recovery_deadline: None,
+            deadline: Instant::now() + MAX_MANAGED_RETRY_WAIT,
         }
     }
 
@@ -35,17 +34,14 @@ impl ManagedInitialRetry {
         if self.retries >= MAX_MANAGED_INITIAL_RETRIES {
             return None;
         }
-        let now = tokio::time::Instant::now();
-        let deadline = *self.recovery_deadline.get_or_insert(now + MAX_MANAGED_RETRY_WAIT);
         let base_ms = 500u64 << self.retries;
         let jitter = 750 + self.jitter.hash_one(self.retries) % 251;
         let delay = Duration::from_millis(base_ms * jitter / 1000).max(retry_after.unwrap_or_default());
         // A valid server minimum must never be shortened to fit our budget.
-        if delay > MAX_MANAGED_RETRY_DELAY || self.waited + delay > MAX_MANAGED_RETRY_WAIT || now + delay > deadline {
+        if delay > MAX_MANAGED_RETRY_DELAY || Instant::now() + delay >= self.deadline {
             return None;
         }
         self.retries += 1;
-        self.waited += delay;
         Some(delay)
     }
 
@@ -54,8 +50,11 @@ impl ManagedInitialRetry {
     }
 
     pub(crate) fn can_start_retry(&self) -> bool {
-        self.recovery_deadline
-            .is_some_and(|deadline| tokio::time::Instant::now() < deadline)
+        Instant::now() < self.deadline
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
     }
 }
 

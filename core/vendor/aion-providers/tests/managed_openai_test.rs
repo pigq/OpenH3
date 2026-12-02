@@ -172,6 +172,26 @@ async fn managed_recovery_exhaustion_retains_the_last_status_without_payloads() 
 }
 
 #[tokio::test]
+async fn a_gateway_that_already_failed_over_gets_at_most_one_new_submission() {
+    let server = server(
+        ResponseTemplate::new(503)
+            .insert_header("x-openh3-failover", "exhausted")
+            .insert_header("retry-after", "1"),
+    )
+    .await;
+    let error = timeout(
+        Duration::from_secs(4),
+        collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions)),
+    )
+    .await
+    .expect("the gateway gets only one recovery round")
+    .unwrap_err();
+
+    assert!(matches!(error, ProviderError::Api { status: 503, .. }));
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn managed_recovery_stops_on_authentication_or_balance_after_a_server_failure() {
     for status in [401, 402, 403] {
         let final_response = ResponseTemplate::new(status)

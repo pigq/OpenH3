@@ -20,18 +20,16 @@ mod tests {
         assert_eq!(retry.attempts(), 6);
     }
 
-    #[test]
-    fn managed_retry_after_is_a_minimum_and_cannot_exceed_wait_bounds() {
+    #[tokio::test]
+    async fn managed_retry_after_is_a_minimum_and_cannot_exceed_wait_bounds() {
+        tokio::time::pause();
         let mut retry = ManagedInitialRetry::new();
         assert_eq!(
             retry.next_delay(Some(Duration::from_secs(60))),
             Some(Duration::from_secs(60))
         );
-        assert_eq!(
-            retry.next_delay(Some(Duration::from_secs(60))),
-            Some(Duration::from_secs(60))
-        );
-        assert!(retry.next_delay(Some(Duration::from_secs(1))).is_none());
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(retry.next_delay(Some(Duration::from_secs(60))).is_none());
         assert!(
             ManagedInitialRetry::new()
                 .next_delay(Some(Duration::from_secs(61)))
@@ -40,14 +38,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn managed_retry_starts_expire_after_recovery_begins_without_timing_out_healthy_requests() {
+    async fn managed_retry_budget_counts_time_spent_on_the_first_attempt() {
         tokio::time::pause();
         let mut retry = ManagedInitialRetry::new();
-        // Normal generation may run for arbitrarily long before its first failure.
-        tokio::time::advance(Duration::from_secs(1000)).await;
+        tokio::time::advance(Duration::from_secs(119)).await;
         assert!(retry.next_delay(None).is_some());
         assert!(retry.can_start_retry());
-        tokio::time::advance(Duration::from_secs(120)).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
         assert!(!retry.can_start_retry());
         assert!(retry.next_delay(None).is_none());
     }

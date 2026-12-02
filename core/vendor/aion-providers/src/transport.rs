@@ -381,13 +381,27 @@ async fn send_projected_json_request_with_policy(
 }
 
 async fn send_managed_request(
-    mut builder: reqwest::RequestBuilder,
+    builder: reqwest::RequestBuilder,
     tool_wire_shape: ResolvedToolWireShape,
 ) -> Result<reqwest::Response, ProviderError> {
-    let mut retries = ManagedInitialRetry::new();
+    let retries = ManagedInitialRetry::new();
+    tokio::time::timeout_at(
+        retries.deadline(),
+        send_managed_request_with_retry(builder, tool_wire_shape, retries),
+    )
+    .await
+    .unwrap_or_else(|_| Err(map_common_status(408, String::new(), tool_wire_shape)))
+}
+
+async fn send_managed_request_with_retry(
+    mut builder: reqwest::RequestBuilder,
+    tool_wire_shape: ResolvedToolWireShape,
+    mut retries: ManagedInitialRetry,
+) -> Result<reqwest::Response, ProviderError> {
+    let mut retried_gateway_exhaustion = false;
     loop {
         let next_builder = builder.try_clone();
-        let (mut failure, retry_after) = match builder.send().await {
+        let (mut failure, retry_after, gateway_exhausted) = match builder.send().await {
             Ok(response) => {
                 let status = response.status().as_u16();
                 let retry_after = managed_retry_after(response.headers());
@@ -399,9 +413,14 @@ async fn send_managed_request(
                     }
                     match inspect_success_json_response(response, status).await {
                         Ok(response) => return Ok(response),
-                        Err(error) => (error, retry_after),
+                        Err(error) => (error, retry_after, false),
                     }
                 } else {
+                    let exhausted = matches!(status, 429 | 503)
+                        && response
+                            .headers()
+                            .get("x-openh3-failover")
+                            .is_some_and(|value| value == "exhausted");
                     if status == 402 {
                         // Only this exact HTTP/code pair is native account evidence.
                         let body = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
@@ -415,10 +434,14 @@ async fn send_managed_request(
                         }
                     }
                     // Ordinary failed response bodies are dropped without waiting for EOF.
-                    (map_common_status(status, String::new(), tool_wire_shape), retry_after)
+                    (
+                        map_common_status(status, String::new(), tool_wire_shape),
+                        retry_after,
+                        exhausted,
+                    )
                 }
             }
-            Err(error) => (ProviderError::Http(error), None),
+            Err(error) => (ProviderError::Http(error), None, false),
         };
         let retryable = match &failure {
             ProviderError::Api { status, .. } => is_retryable_managed_status(*status),
@@ -440,7 +463,7 @@ async fn send_managed_request(
                 message: "Managed transport configuration invalid".into(),
             });
         }
-        if !retryable {
+        if !retryable || retried_gateway_exhaustion {
             return Err(failure);
         }
         let (Some(next_builder), Some(delay)) = (next_builder, retries.next_delay(retry_after)) else {
@@ -458,6 +481,7 @@ async fn send_managed_request(
         if !retries.can_start_retry() {
             return Err(failure);
         }
+        retried_gateway_exhaustion = gateway_exhausted;
         builder = next_builder;
     }
 }
