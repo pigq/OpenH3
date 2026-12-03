@@ -111,7 +111,7 @@ function samePath(first: string, second: string): boolean {
 function stat(file: string, mode: 'cache' | 'fingerprint' = 'cache'): unknown {
   try {
     const value = fs.statSync(file);
-    // Directory timestamps discover source additions, but runtime media and caches also change them.
+    // Source and package metadata inventories discover additions; directory timestamps also reflect volatile caches.
     if (mode === 'fingerprint' && value.isDirectory()) return { path: path.resolve(file), directory: true };
     return { path: path.resolve(file), size: value.size, mtime: value.mtimeMs, ctime: value.ctimeMs, ino: value.ino };
   } catch {
@@ -167,6 +167,28 @@ function runtimeSourceFiles(root: string): string[] {
     }
   }
   return files;
+}
+function packageMetadataFiles(directories: readonly string[]): string[] {
+  return directories.flatMap((directory) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+      throw error;
+    }
+    // Python distributions publish their identity beside package code. Inspect
+    // only these shallow metadata paths, never recursively walk site-packages.
+    return entries.flatMap((entry) => {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory() && entry.name.endsWith('.dist-info')) return [path.join(target, 'METADATA')];
+      if (entry.name.endsWith('.egg-info')) {
+        if (entry.isDirectory()) return [path.join(target, 'PKG-INFO')];
+        if (entry.isFile()) return [target];
+      }
+      return [];
+    });
+  });
 }
 async function fileHash(file: string, signal?: AbortSignal): Promise<string> {
   const digest = crypto.createHash('sha256');
@@ -811,6 +833,7 @@ export class ComfyWorkflowEngine {
       ...revisionFiles(root),
       ...(runtime.packageMetadataFiles ?? []),
       ...(runtime.packageDirectories ?? []),
+      ...packageMetadataFiles(runtime.packageDirectories ?? []),
     ];
     for (const node of profile.nodes) {
       if (!/^[\w.-]+$/.test(node.id) || node.id === '.' || node.id === '..') throw new Error('COMFY_NODE_ID_INVALID');
@@ -832,7 +855,11 @@ export class ComfyWorkflowEngine {
     const key = runtimeKey(profile);
     const cached = this.runtimes.get(key);
     // Re-enumerate to notice new source files inside an existing, previously empty package.
-    if (cached && hash(stable(this.trackedFiles(profile, cached.value).map((file) => stat(file)))) === cached.signature)
+    if (
+      cached &&
+      hash(stable(this.trackedFiles(profile, cached.value).map((file) => stat(file, 'fingerprint')))) ===
+        cached.signature
+    )
       return cached.value;
     const value = await (this.options.runtimeProbe ?? ((python, root) => readPythonRuntime(python, { root })))(
       profile.environment.python,
@@ -847,7 +874,11 @@ export class ComfyWorkflowEngine {
     )
       throw new Error('COMFY_PYTHON_RUNTIME_UNAVAILABLE');
     const files = this.trackedFiles(profile, value);
-    this.runtimes.set(key, { value, files, signature: hash(stable(files.map((file) => stat(file)))) });
+    this.runtimes.set(key, {
+      value,
+      files,
+      signature: hash(stable(files.map((file) => stat(file, 'fingerprint')))),
+    });
     return value;
   }
 

@@ -1496,7 +1496,9 @@ describe('generic ComfyUI workflow engine', () => {
       fs.writeFileSync(path.join(directory, '__pycache__', 'sampler.pyc'), 'compiled cache');
     }
     expect(await runtime.snapshotFingerprint(profile)).toBe(validated.fingerprint);
-    expect(runtimeProbe).toHaveBeenCalledTimes(2);
+    // Cache-directory creation need not invalidate the semantic runtime inventory.
+    // Directory timestamp behavior differs between NTFS versions.
+    expect(runtimeProbe).toHaveBeenCalledTimes(1);
     await expect(runtime.generate(profile, { prompt: 'test' }, new AbortController().signal)).resolves.toMatchObject({
       promptId: 'prompt-1',
     });
@@ -1541,29 +1543,52 @@ describe('generic ComfyUI workflow engine', () => {
     }
   );
 
-  it('refreshes package metadata inventories after installing a package', async () => {
-    const packageDirectory = path.join(root, 'site-packages');
-    fs.mkdirSync(packageDirectory);
-    const metadata = path.join(packageDirectory, 'new-package.dist-info', 'METADATA');
-    const runtimeProbe = vi.fn(async () => ({
-      executable: profile.environment.python,
-      version: '3.12.9',
-      packages: { torch: '2.9.0', ...(fs.existsSync(metadata) ? { 'new-package': '1.0' } : {}) },
-      packageDirectories: [packageDirectory],
-      packageMetadataFiles: fs.existsSync(metadata) ? [metadata] : [],
-      accelerator: 'cuda' as const,
-      status: 'available' as const,
-    }));
-    const runtime = engine(fetchFixture(), { runtimeProbe });
-    const fingerprint = await runtime.snapshotFingerprint(profile);
-    fs.mkdirSync(path.dirname(metadata));
-    fs.writeFileSync(metadata, 'Version: 1.0');
-    const installed = await runtime.snapshotFingerprint(profile);
-    expect(installed).not.toBe(fingerprint);
-    fs.appendFileSync(metadata, 'changed');
-    expect(await runtime.snapshotFingerprint(profile)).not.toBe(installed);
-    expect(runtimeProbe).toHaveBeenCalledTimes(3);
-  });
+  it.each([
+    { entry: 'new-package.dist-info', metadataFile: 'METADATA' },
+    { entry: 'new-package.egg-info', metadataFile: 'PKG-INFO' },
+    { entry: 'new-package.egg-info', metadataFile: undefined },
+  ])(
+    'refreshes package inventories after installing $entry ($metadataFile) without directory timestamp changes',
+    async ({ entry, metadataFile }) => {
+      const packageDirectory = path.join(root, 'site-packages');
+      fs.mkdirSync(packageDirectory);
+      const directoryStat = fs.statSync(packageDirectory);
+      const originalStat = fs.statSync;
+      const stat = vi.spyOn(fs, 'statSync').mockImplementation(
+        new Proxy(originalStat, {
+          apply(target, thisArg, args) {
+            if (String(args[0]) === packageDirectory) return directoryStat;
+            return Reflect.apply(target, thisArg, args);
+          },
+        })
+      );
+      const metadata = path.join(packageDirectory, entry, ...(metadataFile ? [metadataFile] : []));
+      const runtimeProbe = vi.fn(async () => ({
+        executable: profile.environment.python,
+        version: '3.12.9',
+        packages: { torch: '2.9.0', ...(fs.existsSync(metadata) ? { 'new-package': '1.0' } : {}) },
+        packageDirectories: [packageDirectory],
+        packageMetadataFiles: fs.existsSync(metadata) ? [metadata] : [],
+        accelerator: 'cuda' as const,
+        status: 'available' as const,
+      }));
+      try {
+        const runtime = engine(fetchFixture(), { runtimeProbe });
+        const fingerprint = await runtime.snapshotFingerprint(profile);
+        if (metadataFile) fs.mkdirSync(path.dirname(metadata));
+        fs.writeFileSync(metadata, 'Version: 1.0');
+        const installed = await runtime.snapshotFingerprint(profile);
+        expect(installed).not.toBe(fingerprint);
+        fs.appendFileSync(metadata, 'changed');
+        expect(await runtime.snapshotFingerprint(profile)).not.toBe(installed);
+        fs.rmSync(path.join(packageDirectory, entry), { recursive: true });
+        expect(await runtime.snapshotFingerprint(profile)).toBe(fingerprint);
+        expect(runtimeProbe).toHaveBeenCalledTimes(4);
+      } finally {
+        stat.mockRestore();
+      }
+    }
+  );
 
   it('keeps workflow and execution profile identity in otherwise identical fingerprints', async () => {
     const runtime = engine();
