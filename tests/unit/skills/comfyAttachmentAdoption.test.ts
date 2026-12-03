@@ -12,7 +12,9 @@ describe('ComfyUI attachment-derived guidance', () => {
     expect(skill).toMatch(
       /Before declaring a local model tool or route unavailable.*openh3_session_capabilities.*resolve_workflow.*specific missing tool.*ToolSearch/i
     );
-    expect(skill).toMatch(/ToolSearch loads deferred tools only.*empty search does not prove eager media tools are absent/i);
+    expect(skill).toMatch(
+      /ToolSearch loads deferred tools only.*empty search does not prove eager media tools are absent/i
+    );
     expect(skill).toMatch(/Browser attachment is independent of local media/i);
     expect(skill).toMatch(/after one unrelated browser failure.*return to media\/command tools/i);
     expect(skill).toMatch(/instead of retrying.*connect a browser for local generation/i);
@@ -28,6 +30,21 @@ describe('ComfyUI attachment-derived guidance', () => {
     expect(skill).toMatch(/native.*video\/audio.*Omni/i);
     expect(skill).toMatch(/do not remove.*rejection|do not bypass.*rejection/i);
     expect(skill).toMatch(/general-tool.*openh3_comfy_observe_prompt/i);
+  });
+
+  it('preserves unwanted-content instructions without inventing a required negative-conditioning mechanism', () => {
+    const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
+    const routing = fs.readFileSync(path.join(skillRoot, 'references', 'workflow-routing.md'), 'utf8');
+    const h3 = fs.readFileSync(path.join(skillRoot, 'references', 'h3.md'), 'utf8');
+    expect(skill).toMatch(/unwanted content.*output constraints.*explicitly require.*negative.conditioning/i);
+    expect(skill).toMatch(/preserve every exclusion.*supported prompt.*retain the original list/i);
+    expect(skill).toMatch(/explain.*no native negative.conditioning.*verify the output/i);
+    expect(skill).toMatch(/do not pass an unbound.*negativePrompt.*change explicitly requested.*CFG/i);
+    expect(routing).toMatch(/negative content.*explicitly required conditioning mechanism/i);
+    expect(routing).toMatch(/all exclusions.*original list.*disclosure/i);
+    expect(h3).toMatch(/positive conditioning only/);
+    expect(h3).toMatch(/user requested content exclusions.*supported prompt.*original list/i);
+    expect(h3).toMatch(/never claim native negative conditioning/i);
   });
 
   it('provides sourced Z-Image capability routes without promising structural control preserves identity', () => {

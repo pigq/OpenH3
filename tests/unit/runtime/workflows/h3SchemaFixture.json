@@ -1,0 +1,1017 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-12-02T16:33:29.792825+08:00",
+  "coreRevision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+  "projection": "Only required/optional input types, structural limits, output types and output-node markers are retained. Dynamic model dropdowns are narrowed to the pinned graph values; bound LoadImage filename dropdown is normalized to STRING exactly as validationRegistry does before uploads. This schema snapshot is not proof of runtime/kernel execution.",
+  "schemaSha256": "3050ae3b73e9cf9b81caf33d2f7db6894fbc4bdcae139243586ec2d9b682f7bb",
+  "objectInfo": {
+    "BasicGuider": {
+      "input": {
+        "required": {
+          "model": ["MODEL"],
+          "conditioning": ["CONDITIONING"]
+        }
+      },
+      "output": ["GUIDER"]
+    },
+    "BasicScheduler": {
+      "input": {
+        "required": {
+          "model": ["MODEL"],
+          "scheduler": [
+            "COMBO",
+            {
+              "options": [
+                "simple",
+                "sgm_uniform",
+                "karras",
+                "exponential",
+                "ddim_uniform",
+                "beta",
+                "normal",
+                "linear_quadratic",
+                "kl_optimal"
+              ]
+            }
+          ],
+          "steps": [
+            "INT",
+            {
+              "min": 1,
+              "max": 10000
+            }
+          ],
+          "denoise": [
+            "FLOAT",
+            {
+              "min": 0,
+              "max": 1,
+              "step": 0.01
+            }
+          ]
+        }
+      },
+      "output": ["SIGMAS"]
+    },
+    "CLIPLoader": {
+      "input": {
+        "required": {
+          "clip_name": [["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]],
+          "type": [["minimax"]]
+        },
+        "optional": {
+          "device": [["default"]]
+        }
+      },
+      "output": ["CLIP"]
+    },
+    "ComfyMathExpression": {
+      "input": {
+        "required": {
+          "expression": ["STRING"],
+          "values": [
+            "COMFY_AUTOGROW_V3",
+            {
+              "template": {
+                "min": 1,
+                "names": [
+                  "a",
+                  "b",
+                  "c",
+                  "d",
+                  "e",
+                  "f",
+                  "g",
+                  "h",
+                  "i",
+                  "j",
+                  "k",
+                  "l",
+                  "m",
+                  "n",
+                  "o",
+                  "p",
+                  "q",
+                  "r",
+                  "s",
+                  "t",
+                  "u",
+                  "v",
+                  "w",
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "input": {
+                  "required": {
+                    "value": ["FLOAT,INT,BOOLEAN"]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "output": ["FLOAT", "INT", "BOOLEAN"]
+    },
+    "CreateVideo": {
+      "input": {
+        "required": {
+          "images": ["IMAGE"],
+          "fps": [
+            "FLOAT",
+            {
+              "min": 1,
+              "max": 120,
+              "step": 1
+            }
+          ]
+        },
+        "optional": {
+          "audio": ["AUDIO"],
+          "bit_depth": [
+            "COMBO",
+            {
+              "options": ["auto", 8, 10]
+            }
+          ],
+          "color_space": [
+            "COMBO",
+            {
+              "options": ["sRGB", "HDR", "HDR PQ"]
+            }
+          ]
+        }
+      },
+      "output": ["VIDEO"]
+    },
+    "H3SLAAttention": {
+      "input": {
+        "required": {
+          "model": ["MODEL"],
+          "sparsity_ratio": [
+            "FLOAT",
+            {
+              "min": 0,
+              "max": 0.95,
+              "step": 0.05
+            }
+          ],
+          "block_size": [
+            "COMBO",
+            {
+              "options": ["64", "128"]
+            }
+          ]
+        },
+        "optional": {
+          "min_seq_len": [
+            "INT",
+            {
+              "min": 0,
+              "max": 1000000,
+              "step": 1024
+            }
+          ],
+          "dense_last_steps": [
+            "INT",
+            {
+              "min": 0,
+              "max": 8
+            }
+          ],
+          "protect_audio": ["BOOLEAN"],
+          "enabled": ["BOOLEAN"]
+        }
+      },
+      "output": ["MODEL"]
+    },
+    "KSamplerSelect": {
+      "input": {
+        "required": {
+          "sampler_name": [
+            "COMBO",
+            {
+              "options": [
+                "euler",
+                "euler_cfg_pp",
+                "euler_ancestral",
+                "euler_ancestral_cfg_pp",
+                "heun",
+                "heunpp2",
+                "exp_heun_2_x0",
+                "exp_heun_2_x0_sde",
+                "dpm_2",
+                "dpm_2_ancestral",
+                "lms",
+                "dpm_fast",
+                "dpm_adaptive",
+                "dpmpp_2s_ancestral",
+                "dpmpp_2s_ancestral_cfg_pp",
+                "dpmpp_sde",
+                "dpmpp_sde_gpu",
+                "dpmpp_2m",
+                "dpmpp_2m_cfg_pp",
+                "dpmpp_2m_sde",
+                "dpmpp_2m_sde_gpu",
+                "dpmpp_2m_sde_heun",
+                "dpmpp_2m_sde_heun_gpu",
+                "dpmpp_3m_sde",
+                "dpmpp_3m_sde_gpu",
+                "ddpm",
+                "lcm",
+                "ipndm",
+                "ipndm_v",
+                "deis",
+                "cfgpp_ud10_ab",
+                "res_multistep",
+                "res_multistep_cfg_pp",
+                "res_multistep_ancestral",
+                "res_multistep_ancestral_cfg_pp",
+                "gradient_estimation",
+                "gradient_estimation_cfg_pp",
+                "er_sde",
+                "seeds_2",
+                "seeds_3",
+                "sa_solver",
+                "sa_solver_pece",
+                "ddim",
+                "uni_pc",
+                "uni_pc_bh2"
+              ]
+            }
+          ]
+        }
+      },
+      "output": ["SAMPLER"]
+    },
+    "LoadImage": {
+      "input": {
+        "required": {
+          "image": ["STRING"]
+        }
+      },
+      "output": ["IMAGE", "MASK"]
+    },
+    "MiniMaxChunkFeedForward": {
+      "input": {
+        "required": {
+          "model": ["MODEL"],
+          "chunks": [
+            "INT",
+            {
+              "min": 1,
+              "max": 64,
+              "step": 1
+            }
+          ],
+          "seq_threshold": [
+            "INT",
+            {
+              "min": 256,
+              "max": 262144,
+              "step": 256
+            }
+          ]
+        }
+      },
+      "output": ["MODEL"]
+    },
+    "MiniMaxH3ReferenceToVideo": {
+      "input": {
+        "required": {
+          "clip": ["CLIP"],
+          "prompt": ["STRING"],
+          "width": [
+            "INT",
+            {
+              "min": 32,
+              "max": 16384,
+              "step": 32
+            }
+          ],
+          "height": [
+            "INT",
+            {
+              "min": 32,
+              "max": 16384,
+              "step": 32
+            }
+          ],
+          "length": [
+            "INT",
+            {
+              "min": 5,
+              "max": 3600,
+              "step": 17
+            }
+          ],
+          "ref_image_size": [
+            "COMBO",
+            {
+              "options": ["match", "max"]
+            }
+          ]
+        },
+        "optional": {
+          "vae": ["VAE"],
+          "audio_vae": ["VAE"],
+          "ref_images": [
+            "COMFY_AUTOGROW_V3",
+            {
+              "template": {
+                "prefix": "ref_image_",
+                "min": 0,
+                "max": 9,
+                "input": {
+                  "required": {
+                    "ref_image": ["IMAGE"]
+                  }
+                }
+              }
+            }
+          ],
+          "ref_videos": [
+            "COMFY_AUTOGROW_V3",
+            {
+              "template": {
+                "prefix": "ref_video_",
+                "min": 0,
+                "max": 3,
+                "input": {
+                  "required": {
+                    "ref_video": ["IMAGE"]
+                  }
+                }
+              }
+            }
+          ],
+          "ref_video_audios": [
+            "COMFY_AUTOGROW_V3",
+            {
+              "template": {
+                "prefix": "ref_video_audio_",
+                "min": 0,
+                "max": 3,
+                "input": {
+                  "required": {
+                    "ref_video_audio": ["AUDIO"]
+                  }
+                }
+              }
+            }
+          ],
+          "ref_audios": [
+            "COMFY_AUTOGROW_V3",
+            {
+              "template": {
+                "prefix": "ref_audio_",
+                "min": 0,
+                "max": 3,
+                "input": {
+                  "required": {
+                    "ref_audio": ["AUDIO"]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "output": ["CONDITIONING", "LATENT"]
+    },
+    "MiniMaxH3SigmaShift": {
+      "input": {
+        "required": {
+          "model": ["MODEL"],
+          "shift_video": [
+            "FLOAT",
+            {
+              "min": 0.01,
+              "max": 100,
+              "step": 0.01
+            }
+          ],
+          "shift_audio": [
+            "FLOAT",
+            {
+              "min": 0.01,
+              "max": 100,
+              "step": 0.01
+            }
+          ]
+        }
+      },
+      "output": ["MODEL"]
+    },
+    "PrimitiveFloat": {
+      "input": {
+        "required": {
+          "value": [
+            "FLOAT",
+            {
+              "min": -9223372036854776000,
+              "max": 9223372036854776000,
+              "step": 0.1
+            }
+          ]
+        }
+      },
+      "output": ["FLOAT"]
+    },
+    "PrimitiveStringMultiline": {
+      "input": {
+        "required": {
+          "value": ["STRING"]
+        }
+      },
+      "output": ["STRING"]
+    },
+    "RandomNoise": {
+      "input": {
+        "required": {
+          "noise_seed": [
+            "INT",
+            {
+              "min": 0,
+              "max": 18446744073709552000
+            }
+          ]
+        }
+      },
+      "output": ["NOISE"]
+    },
+    "SamplerCustomAdvanced": {
+      "input": {
+        "required": {
+          "noise": ["NOISE"],
+          "guider": ["GUIDER"],
+          "sampler": ["SAMPLER"],
+          "sigmas": ["SIGMAS"],
+          "latent_image": ["LATENT"]
+        }
+      },
+      "output": ["LATENT", "LATENT"]
+    },
+    "SaveVideo": {
+      "input": {
+        "required": {
+          "video": ["VIDEO"],
+          "filename_prefix": ["STRING"],
+          "format": [
+            "COMFY_DYNAMICCOMBO_V3",
+            {
+              "options": [
+                {
+                  "key": "auto",
+                  "inputs": {
+                    "required": {
+                      "codec": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+                          "options": [
+                            {
+                              "key": "auto",
+                              "inputs": {
+                                "required": {}
+                              }
+                            },
+                            {
+                              "key": "h264",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 23,
+                                                  "min": 0,
+                                                  "max": 51,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            {
+                              "key": "av1",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 30,
+                                                  "min": 0,
+                                                  "max": 63,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "mp4",
+                  "inputs": {
+                    "required": {
+                      "codec": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+                          "options": [
+                            {
+                              "key": "auto",
+                              "inputs": {
+                                "required": {}
+                              }
+                            },
+                            {
+                              "key": "h264",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 23,
+                                                  "min": 0,
+                                                  "max": 51,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            {
+                              "key": "av1",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 30,
+                                                  "min": 0,
+                                                  "max": 63,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "mkv",
+                  "inputs": {
+                    "required": {
+                      "codec": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+                          "options": [
+                            {
+                              "key": "auto",
+                              "inputs": {
+                                "required": {}
+                              }
+                            },
+                            {
+                              "key": "h264",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 23,
+                                                  "min": 0,
+                                                  "max": 51,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            {
+                              "key": "av1",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 30,
+                                                  "min": 0,
+                                                  "max": 63,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "webm",
+                  "inputs": {
+                    "required": {
+                      "codec": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+                          "options": [
+                            {
+                              "key": "auto",
+                              "inputs": {
+                                "required": {}
+                              }
+                            },
+                            {
+                              "key": "av1",
+                              "inputs": {
+                                "required": {},
+                                "optional": {
+                                  "encoding": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "display_name": "encoding mode",
+                                      "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                                      "options": [
+                                        {
+                                          "key": "auto",
+                                          "inputs": {
+                                            "required": {}
+                                          }
+                                        },
+                                        {
+                                          "key": "re-encode",
+                                          "inputs": {
+                                            "required": {
+                                              "crf": [
+                                                "FLOAT",
+                                                {
+                                                  "tooltip": "Lower values produce higher quality and larger files.",
+                                                  "default": 30,
+                                                  "min": 0,
+                                                  "max": 63,
+                                                  "step": 1
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "optional": {
+          "codec": [
+            "COMFY_DYNAMICCOMBO_V3",
+            {
+              "options": [
+                {
+                  "key": "auto",
+                  "inputs": {
+                    "required": {}
+                  }
+                },
+                {
+                  "key": "h264",
+                  "inputs": {
+                    "required": {},
+                    "optional": {
+                      "encoding": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "display_name": "encoding mode",
+                          "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                          "options": [
+                            {
+                              "key": "auto",
+                              "inputs": {
+                                "required": {}
+                              }
+                            },
+                            {
+                              "key": "re-encode",
+                              "inputs": {
+                                "required": {
+                                  "crf": [
+                                    "FLOAT",
+                                    {
+                                      "tooltip": "Lower values produce higher quality and larger files.",
+                                      "default": 23,
+                                      "min": 0,
+                                      "max": 51,
+                                      "step": 1
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "av1",
+                  "inputs": {
+                    "required": {},
+                    "optional": {
+                      "encoding": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "display_name": "encoding mode",
+                          "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                          "options": [
+                            {
+                              "key": "auto",
+                              "inputs": {
+                                "required": {}
+                              }
+                            },
+                            {
+                              "key": "re-encode",
+                              "inputs": {
+                                "required": {
+                                  "crf": [
+                                    "FLOAT",
+                                    {
+                                      "tooltip": "Lower values produce higher quality and larger files.",
+                                      "default": 30,
+                                      "min": 0,
+                                      "max": 63,
+                                      "step": 1
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "output": ["VIDEO"],
+      "output_node": true
+    },
+    "UNETLoader": {
+      "input": {
+        "required": {
+          "unet_name": [["minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors"]],
+          "weight_dtype": [["default"]]
+        }
+      },
+      "output": ["MODEL"]
+    },
+    "VAEDecode": {
+      "input": {
+        "required": {
+          "samples": ["LATENT"],
+          "vae": ["VAE"]
+        }
+      },
+      "output": ["IMAGE"]
+    },
+    "VAEDecodeAudio": {
+      "input": {
+        "required": {
+          "samples": ["LATENT"],
+          "vae": ["VAE"]
+        }
+      },
+      "output": ["AUDIO"]
+    },
+    "VAELoader": {
+      "input": {
+        "required": {
+          "vae_name": [["minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"]]
+        }
+      },
+      "output": ["VAE"]
+    }
+  },
+  "exactCanvasObjectInfo": {
+    "MiniMaxH3ImageToVideo": {
+      "input": {
+        "required": {
+          "clip": ["CLIP"],
+          "vae": ["VAE"],
+          "prompt": ["STRING"],
+          "width": [
+            "INT",
+            {
+              "min": 32,
+              "max": 16384,
+              "step": 32
+            }
+          ],
+          "height": [
+            "INT",
+            {
+              "min": 32,
+              "max": 16384,
+              "step": 32
+            }
+          ],
+          "length": [
+            "INT",
+            {
+              "min": 5,
+              "max": 3600,
+              "step": 17
+            }
+          ]
+        },
+        "optional": {
+          "first_frame": ["IMAGE"],
+          "last_frame": ["IMAGE"]
+        }
+      },
+      "output": ["CONDITIONING", "LATENT"]
+    }
+  },
+  "exactCanvasSchemaSha256": "6d5426792e0e376e066bb4b36c82e5fa39553af1825858cdf1655ca18538390c",
+  "exactCanvasSource": {
+    "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_minimax_h3.py",
+    "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+    "fileSha256": "33cb3cd5cec07ccdbacb244e0d1f141abc9959553b746e55756058afd3713a09",
+    "className": "MiniMaxH3ImageToVideo",
+    "classSha256": "d1bdf3f8c66ef20ff11c35203d2c266a88dcf8cc00c65dbb0aea2b1dd16befd6",
+    "note": "Input/output projection is checked against pinned official define_schema and the existing read-only runtime schema. The observed runtime execute method has local image-canvas changes; no claim is made that its class or complete file matches upstream. Live validation and actual output dimensions remain required."
+  }
+}
