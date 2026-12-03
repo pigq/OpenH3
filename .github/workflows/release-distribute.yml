@@ -338,7 +338,8 @@ jobs:
           role-to-assume: ${{ vars.OSS_ROLE_ARN }}
           oidc-provider-arn: ${{ vars.OSS_OIDC_PROVIDER_ARN }}
           role-session-name: openh3-release-${{ github.run_id }}
-          role-session-expiration: 1800
+          # Cross-region multipart uploads can exceed 30 minutes.
+          role-session-expiration: 3600
 
       - name: Upload verified immutable assets, then publish latest metadata
         env:
@@ -459,6 +460,7 @@ jobs:
               echo "Verified existing immutable object $VERSION_PREFIX/$name"
             else
               ossutil cp "$file" "$OSS_VERSION_URI$name" \
+                --parallel 12 \
                 --metadata "sha256=${expected_sha256[$name]}" \
                 --cache-control "public, max-age=31536000, immutable" \
                 --content-type "$mime_type" \
