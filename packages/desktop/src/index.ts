@@ -631,7 +631,29 @@ const createWindow = ({ showOnReady = true }: { showOnReady?: boolean } = {}): v
           const mediaEndpoint = mediaServiceProcess?.updateEndpoint;
           if (backendManager.status !== 'running' || !mediaEndpoint) return null;
           const coreEndpoint = `http://127.0.0.1:${backendManager.port}`;
-          const lease = await acquireUpdateInstallLease([coreEndpoint, mediaEndpoint], updateControlToken);
+          let mediaChildExited = false;
+          let retireMediaEndpoint: ((endpoint: string) => void) | undefined;
+          const resumeMediaRecovery = mediaServiceProcess?.pauseRecovery(() => {
+            mediaChildExited = true;
+            retireMediaEndpoint?.(mediaEndpoint);
+          });
+          let mediaLeaseReleased = false;
+          const restoreMediaRecovery = () => {
+            if (mediaLeaseReleased && !updateCleanupStarted) resumeMediaRecovery?.();
+          };
+          const lease = await acquireUpdateInstallLease(
+            [coreEndpoint, mediaEndpoint],
+            updateControlToken,
+            fetch,
+            () => {
+              mediaLeaseReleased = true;
+              restoreMediaRecovery();
+            },
+            (retireEndpoint) => {
+              retireMediaEndpoint = retireEndpoint;
+              if (mediaChildExited) retireEndpoint(mediaEndpoint);
+            }
+          );
           if (!lease) return null;
           const contentLease = contentRuntime?.service.tryAcquireUpdateLease();
           if (!contentLease) {
@@ -670,6 +692,7 @@ const createWindow = ({ showOnReady = true }: { showOnReady?: boolean } = {}): v
                   markBackendReady(port, 'backendManager.updateInstallRecovery');
                   await mediaServiceProcess?.setBackendPort(port);
                   updateCleanupStarted = false;
+                  restoreMediaRecovery();
                 }
               } catch (error) {
                 markBackendStartupFailed(error);
@@ -1340,6 +1363,7 @@ installQuitCleanup({
   setIsQuitting,
   markExplicitQuit: () => {
     isExplicitQuit = true;
+    mediaServiceProcess?.beginShutdown();
   },
   destroyTray,
   disposeCronResumeListener: () => {
