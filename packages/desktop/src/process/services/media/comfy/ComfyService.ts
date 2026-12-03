@@ -1793,7 +1793,24 @@ export class ComfyService {
                       'FastH3-Omni requires a real image or video reference. For an original text-only creative request, generate a suitable intermediate reference image with an available image tool/model under current authorization, inspect and save it, then resolve again with that image and reference-to-video requirements. Keep the selected Omni model/precision and requested output parameters. State that the reference is generated. Do not use the smoke-test image, fabricate a user attachment, or substitute a different final video model. If the user requires a specific person, original asset or supplied reference, reuse the actual attachment or request only that missing source. If no suitable image tool/model is available, diagnose or prepare one within the user constraints; report a concrete blocker only after checking available routes.',
                   },
                 }
-              : {}),
+              : {
+                  nextAction:
+                    mode === 'fixed'
+                      ? {
+                          type: 'diagnose-fixed-workflow',
+                          profileId: anchor.id,
+                          workflowId: fixedWorkflowId ?? anchor.workflowMetadata?.id ?? anchor.id,
+                          instruction:
+                            'Inspect the candidate reasons and this fixed workflow against the original inputs. Repair compatible missing dependencies within the same route when supported; do not switch or prepare another workflow. Preserve model weights, precision, reference roles and requested settings. Ask only for missing required input or a necessary change to an explicit constraint after establishing the concrete limitation; do not ask the user to construct a workflow.',
+                        }
+                      : {
+                          type: 'prepare-workflow-and-continue',
+                          tool: 'openh3_comfy_resolve_workflow',
+                          arguments: { action: 'prepare', profileId: anchor.id },
+                          instruction:
+                            'Continue this goal: prepare compatible bundled variants, then resolve the original unchanged input again. If still unmatched, inspect the selected family model guide and actual runtime/node schemas with available tools, research a supported graph, and register its real bindings and metadata under the same model weights and precision. Preserve every reference role, dimensions, duration, negative prompt and other requested settings. Resolve again and submit the real user generation to validate and retain the variant; no separate smoke generation or adopt-repair is required for ordinary routing. An empty catalog or missing saved route is not proof of unsupported model capability. Do not ask the user to construct a workflow or stop at this preparation result; ask only for genuinely missing input or a necessary explicit constraint change after checking supported routes. Recover active or uncertain work before any submission.',
+                        },
+                }),
           }),
     };
   }

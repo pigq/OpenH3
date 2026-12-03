@@ -5,6 +5,19 @@ import { describe, expect, it } from 'vitest';
 const skillRoot = path.resolve('resources/skills/comfyui-local');
 
 describe('ComfyUI attachment-derived guidance', () => {
+  it('discovers actual local media tools before declaring any model route unavailable', () => {
+    const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
+    expect(skill).toMatch(/exact name and schema.*session/i);
+    expect(skill).toMatch(/collision prefix only when actually listed/i);
+    expect(skill).toMatch(
+      /Before declaring a local model tool or route unavailable.*openh3_session_capabilities.*resolve_workflow.*specific missing tool.*ToolSearch/i
+    );
+    expect(skill).toMatch(/ToolSearch loads deferred tools only.*empty search does not prove eager media tools are absent/i);
+    expect(skill).toMatch(/Browser attachment is independent of local media/i);
+    expect(skill).toMatch(/after one unrelated browser failure.*return to media\/command tools/i);
+    expect(skill).toMatch(/instead of retrying.*connect a browser for local generation/i);
+  });
+
   it('routes missing reference capabilities through diagnosis and a validated variant in the same conversation', () => {
     const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
     expect(skill).toMatch(/baseline.*not.*capability ceiling/i);

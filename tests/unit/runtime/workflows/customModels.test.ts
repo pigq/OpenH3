@@ -175,6 +175,63 @@ function fixture(kind: 'image' | 'video') {
 
 describe('registered models outside the bundled catalog', () => {
   it.each(['image', 'video'] as const)(
+    'returns concrete preparation and continuation instructions for an unresolved custom %s model',
+    (kind) => {
+      const { service, requestId, text, input, engine } = fixture(kind);
+      const prepare = vi.spyOn(service, 'prepareWorkflows');
+      const result = service.resolveWorkflow(requestId, input);
+      expect(result).toMatchObject({
+        action: 'prepare-workflow',
+        originalInput: input,
+        selectedModel: { id: text.id, family: text.family },
+        nextAction: {
+          type: 'prepare-workflow-and-continue',
+          tool: 'openh3_comfy_resolve_workflow',
+          arguments: { action: 'prepare', profileId: text.id },
+        },
+      });
+      expect(result.nextAction?.instruction).toMatch(/resolve.*original unchanged input/i);
+      expect(result.nextAction?.instruction).toMatch(/model guide.*actual.*schema.*register/i);
+      expect(result.nextAction?.instruction).toMatch(/same.*weights.*precision/i);
+      expect(result.nextAction?.instruction).toMatch(/real user generation.*no separate smoke.*adopt-repair/i);
+      expect(result.nextAction?.instruction).toMatch(/do not ask the user to construct/i);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(engine.generate).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['image', 'video'] as const)(
+    'diagnoses an unresolved fixed custom %s route without offering automatic variant preparation',
+    (kind) => {
+      const { service, requestId, text, reference, input, engine } = fixture(kind);
+      service.register(reference);
+      service.bind({
+        ...service.selection(requestId),
+        modelConstraint: {
+          modelSetId: getComfyModelSetId(text),
+          selectionRevision: 2,
+          workflowMode: 'fixed',
+          fixedWorkflowId: text.workflowMetadata!.id,
+        },
+      });
+      const result = service.resolveWorkflow(requestId, input);
+      expect(result).toMatchObject({
+        action: 'prepare-workflow',
+        originalInput: input,
+        nextAction: {
+          type: 'diagnose-fixed-workflow',
+          profileId: text.id,
+          workflowId: text.workflowMetadata!.id,
+        },
+      });
+      expect(result.nextAction).not.toHaveProperty('arguments');
+      expect(result.nextAction?.instruction).toMatch(/do not switch.*workflow/i);
+      expect(result.nextAction?.instruction).toMatch(/missing required input.*necessary change.*explicit constraint/i);
+      expect(engine.generate).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['image', 'video'] as const)(
     'routes and persists an evidenced custom %s variant without a family whitelist',
     async (kind) => {
       const { service, requestId, text, reference, input, engine, options } = fixture(kind);

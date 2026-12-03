@@ -5,6 +5,8 @@ description: Use when installing, repairing, validating or generating with local
 
 # Local ComfyUI
 
+Tool names here are product names: use the exact name and schema exposed by this session, including a legacy alias or collision prefix only when actually listed. Before declaring a local model tool or route unavailable, inspect `openh3_session_capabilities` with the narrow query `resolve_workflow` or the specific missing tool name when available; ToolSearch loads deferred tools only, so an empty search does not prove eager media tools are absent. Otherwise inspect the actual available tools without inventing names. Browser attachment is independent of local media: do not open the browser to discover model tools; after one unrelated browser failure, return to media/command tools instead of retrying it or asking the user to connect a browser for local generation.
+
 ## Own the installation goal
 
 A model card is a shortcut to the user's goal and curated model knowledge. It does not select an installer, require a fresh environment, or limit your command/file/web tools. Use the same reasoning and execution strategy as a direct chat request to install that model. Preserve the user's actual goal and explicit constraints. A generation intent does not prohibit the repairs needed to finish generation. Future model cards follow the same process.
