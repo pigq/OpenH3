@@ -5,10 +5,12 @@ import { getPlatformServices } from '@/common/platform';
 
 export const COMFY_LOCAL_SKILL_NAME = 'comfyui-local';
 export const COMFY_LOCAL_SKILL_PREFERENCE = 'skills.comfyuiLocal.bundle';
+export const COMFY_LOCAL_SKILL_PENDING_PREFERENCE = 'skills.comfyuiLocal.pendingBundle';
 
 type BackendRequest = <T>(method: 'GET' | 'POST' | 'PUT', endpoint: string, body?: unknown) => Promise<T>;
 type SkillRecord = { name: string; location: string; source: string; is_custom: boolean };
 type BundleStamp = { version: string; contentHash: string; location: string };
+type PendingBundle = BundleStamp & { userId: string };
 type ResourceContext = { isPackaged: boolean; appPath: string | null; resourcesPath?: string };
 type ProvisionResult = 'imported' | 'updated' | 'current' | 'preserved';
 
@@ -79,6 +81,21 @@ function sameLocation(left: string, right: string): boolean {
   return relative === '';
 }
 
+async function importTarget(request: BackendRequest): Promise<{ userId: string; location: string }> {
+  const [user, paths] = await Promise.all([
+    request<{ id: string }>('GET', '/api/system/current-user'),
+    request<{ user_skills_dir: string }>('GET', '/api/skills/paths'),
+  ]);
+  const userId = user?.id?.trim();
+  const directory = userId?.replace(/^user_/, '');
+  if (!userId || !directory || !/^[a-zA-Z0-9_-]+$/.test(directory) || !path.isAbsolute(paths?.user_skills_dir ?? ''))
+    throw new Error('ComfyUI skill import identity is unavailable');
+  return {
+    userId,
+    location: path.join(paths.user_skills_dir, 'users', directory, COMFY_LOCAL_SKILL_NAME, 'SKILL.md'),
+  };
+}
+
 /** Import skill instructions only; never install ComfyUI, models, or nodes at startup. */
 export async function provisionComfySkill(
   request: BackendRequest,
@@ -100,7 +117,37 @@ export async function provisionComfySkill(
   ]);
   if (!Array.isArray(skills)) throw new Error('Backend skill inventory is unavailable');
   const existing = skills.filter((skill) => skill.name === COMFY_LOCAL_SKILL_NAME);
-  const stamp = readStamp(preferences?.[COMFY_LOCAL_SKILL_PREFERENCE]);
+  let stamp = readStamp(preferences?.[COMFY_LOCAL_SKILL_PREFERENCE]);
+  const pendingValue = preferences?.[COMFY_LOCAL_SKILL_PENDING_PREFERENCE] as Partial<PendingBundle> | undefined;
+  const pending = readStamp(pendingValue);
+  let target: Awaited<ReturnType<typeof importTarget>> | undefined;
+  if (pending && typeof pendingValue?.userId === 'string') {
+    target = await importTarget(request);
+    const installed = existing[0];
+    if (
+      pendingValue.userId === target.userId &&
+      sameLocation(pending.location, target.location) &&
+      existing.length === 1 &&
+      installed.source === 'custom' &&
+      installed.is_custom === true &&
+      path.isAbsolute(installed.location) &&
+      sameLocation(installed.location, pending.location)
+    ) {
+      let installedHash: string | undefined;
+      try {
+        installedHash = await hashSkillTree(skillRoot(installed.location));
+      } catch {
+        // A changed or missing target cannot establish ownership after an interrupted import.
+      }
+      if (installedHash === pending.contentHash) {
+        await request('PUT', '/api/settings/client', {
+          [COMFY_LOCAL_SKILL_PREFERENCE]: pending,
+          [COMFY_LOCAL_SKILL_PENDING_PREFERENCE]: null,
+        });
+        stamp = pending;
+      }
+    }
+  }
 
   if (existing.length > 0) {
     // The import API overwrites by name. Ownership and an unchanged tree are required.
@@ -115,13 +162,50 @@ export async function provisionComfySkill(
     ) {
       return 'preserved';
     }
+    let interruptedReplacement = false;
     try {
       if ((await hashSkillTree(skillRoot(owned.location))) !== stamp.contentHash) return 'preserved';
     } catch {
-      return 'preserved';
+      if (
+        !pending ||
+        !target ||
+        pendingValue?.userId !== target.userId ||
+        !sameLocation(pending.location, target.location) ||
+        !sameLocation(owned.location, target.location)
+      )
+        return 'preserved';
+      interruptedReplacement = await fs.lstat(skillRoot(owned.location)).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
+      );
+      if (!interruptedReplacement) return 'preserved';
     }
-    if (stamp.version === manifest.version && stamp.contentHash === contentHash) return 'current';
+    if (!interruptedReplacement && stamp.version === manifest.version && stamp.contentHash === contentHash)
+      return 'current';
   }
+
+  target ??= await importTarget(request);
+  if (existing.length > 0 && !sameLocation(existing[0].location, target.location)) return 'preserved';
+  if (!existing.length) {
+    const existingTarget = await fs
+      .lstat(skillRoot(target.location))
+      .catch((error: NodeJS.ErrnoException): undefined => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+    if (existingTarget) {
+      if (!pending || pendingValue?.userId !== target.userId || !sameLocation(pending.location, target.location))
+        return 'preserved';
+      try {
+        if ((await hashSkillTree(skillRoot(target.location))) !== pending.contentHash) return 'preserved';
+      } catch {
+        return 'preserved';
+      }
+    }
+  }
+  await request('PUT', '/api/settings/client', {
+    [COMFY_LOCAL_SKILL_PENDING_PREFERENCE]: { version: manifest.version, contentHash, ...target },
+  });
 
   const imported = await request<{
     skill_name: string;
@@ -143,12 +227,14 @@ export async function provisionComfySkill(
     !installedSkill ||
     installedSkill.source !== 'custom' ||
     installedSkill.is_custom !== true ||
+    !sameLocation(installedSkill.location, target.location) ||
     (await hashSkillTree(skillRoot(installedSkill.location))) !== contentHash
   ) {
     throw new Error('ComfyUI skill imported content could not be verified');
   }
   await request('PUT', '/api/settings/client', {
     [COMFY_LOCAL_SKILL_PREFERENCE]: { version: manifest.version, contentHash, location: installedSkill.location },
+    [COMFY_LOCAL_SKILL_PENDING_PREFERENCE]: null,
   });
   return existing.length > 0 ? 'updated' : 'imported';
 }

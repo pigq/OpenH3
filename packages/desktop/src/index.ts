@@ -25,7 +25,7 @@ import { acquireUpdateInstallLease } from './process/startup/updateInstallGuard'
 import { initMainAdapterWithWindow } from './common/adapter/main';
 import { ipcBridge } from './common';
 import { initializeProcess } from './process';
-import { startBackendOrExit } from './process/startup/backendStartup';
+import { createBackendMigrationReadiness, startBackendOrExit } from './process/startup/backendStartup';
 import { assertStartupArchitectureCompatible } from './process/startup/architectureCompatibility';
 import { classifyBackendStartupFailure } from './process/startup/backendStartupFailure';
 import { installQuitCleanup } from './process/startup/quitCleanup';
@@ -277,7 +277,6 @@ let backendStartedOk = false;
 let backendStartupFailed = false;
 let backendStartupFailureInfo: BackendStartupFailureInfo | null = null;
 let rendererInitialLanguage: string | null = null;
-let backendMigrationsPromise: Promise<boolean> | null = null;
 let ensureAdminUserPromise: Promise<void> | null = null;
 let mediaServiceProcess: MediaServiceProcess | null = null;
 ipcMain.handle('media-service:get-ui-token', (event) =>
@@ -409,22 +408,18 @@ function registerCronResumeBridge(backendPort: number): void {
  * main process. The renderer can also await the same promise before reading
  * bootstrap-dependent catalogs.
  */
-const scheduleBackendMigrations = (): Promise<boolean> | null => {
-  if (!backendStartedOk) return null;
-  if (backendMigrationsPromise) return backendMigrationsPromise;
-  backendMigrationsPromise = (async () => {
-    try {
-      const { runBackendMigrations } = await import('./process/utils/runBackendMigrations');
-      await runBackendMigrations(ProcessConfig);
-      console.info('[OpenH3] runBackendMigrations completed');
-      return true;
-    } catch (error) {
-      console.error('[OpenH3] Backend migration hook threw:', error);
-      return false;
-    }
-  })();
-  return backendMigrationsPromise;
-};
+const waitForBackendMigrations = createBackendMigrationReadiness(async () => {
+  try {
+    const { runBackendMigrations } = await import('./process/utils/runBackendMigrations');
+    const ready = await runBackendMigrations(ProcessConfig);
+    console.info('[OpenH3] runBackendMigrations finished, required media bootstrap ready: %s', ready);
+    return ready;
+  } catch (error) {
+    console.error('[OpenH3] Backend migration hook threw:', error);
+    return false;
+  }
+});
+const scheduleBackendMigrations = (): Promise<boolean> | null => (backendStartedOk ? waitForBackendMigrations() : null);
 
 ipcMain.handle('backend:wait-for-migrations', async () => {
   const migrations = scheduleBackendMigrations();

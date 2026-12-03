@@ -379,7 +379,7 @@ async function runBuiltinMcpStep(name: string, run: () => Promise<void>): Promis
   }
 }
 
-async function ensureBootstrapMcpServersInDb(configFile: ConfigFile): Promise<void> {
+async function ensureBootstrapMcpServersInDb(configFile: ConfigFile): Promise<boolean> {
   const [backendPrefs, fileImageConfig, providers] = await Promise.all([
     fetchBackendClientPreferences(),
     configFile.get('tools.imageGenerationModel').catch((): undefined => undefined),
@@ -418,6 +418,9 @@ async function ensureBootstrapMcpServersInDb(configFile: ConfigFile): Promise<vo
     )
   );
   const importedCount = imports.filter(Boolean).length;
+  let requiredMediaReady = missing.every(
+    (server, index) => ![BUILTIN_IMAGE_GEN_NAME, BUILTIN_VIDEO_MEDIA_NAME].includes(server.name) || imports[index]
+  );
 
   await runBuiltinMcpStep(BUILTIN_CHROME_DEVTOOLS_NAME, async () => {
     const existingChromeDevtools = existingByName.get(BUILTIN_CHROME_DEVTOOLS_NAME);
@@ -442,14 +445,11 @@ async function ensureBootstrapMcpServersInDb(configFile: ConfigFile): Promise<vo
     await ensureBuiltinChromeDevtoolsAvailability(chromeDevtoolsServer);
   });
 
-  await runBuiltinMcpStep(BUILTIN_IMAGE_GEN_NAME, async () => {
-    if (
-      existingImageServer &&
-      existingImageServer.transport.type === 'stdio' &&
-      imageServer.transport.type === 'stdio'
-    ) {
+  const imageReady = await runBuiltinMcpStep(BUILTIN_IMAGE_GEN_NAME, async () => {
+    if (existingImageServer && imageServer.transport.type === 'stdio') {
       // The same entrypoint serves local workflows when no cloud provider is configured.
-      const existingEnv = existingImageServer.transport.env ?? {};
+      const existingEnv =
+        existingImageServer.transport.type === 'stdio' ? (existingImageServer.transport.env ?? {}) : {};
       const mergedEnv = imageEnvResolution.ok
         ? { ...removeImageGenerationEnvKeys(existingEnv), ...imageEnvResolution.env }
         : existingEnv;
@@ -497,7 +497,7 @@ async function ensureBootstrapMcpServersInDb(configFile: ConfigFile): Promise<vo
     }
   });
 
-  await runBuiltinMcpStep(BUILTIN_VIDEO_MEDIA_NAME, async () => {
+  const videoReady = await runBuiltinMcpStep(BUILTIN_VIDEO_MEDIA_NAME, async () => {
     // Upgrade the entrypoint as well as its name. A surviving old checkout can
     // launch successfully while exposing none of the newer ComfyUI tools.
     const existingVideoServer = findManagedBuiltinServer(existing, BUILTIN_VIDEO_MEDIA_NAME, isBuiltinVideoMediaName);
@@ -602,10 +602,13 @@ async function ensureBootstrapMcpServersInDb(configFile: ConfigFile): Promise<vo
     imageConfigSource,
     imageConfig?.switch === true ? 'yes' : 'no'
   );
+  requiredMediaReady = requiredMediaReady && imageReady && videoReady;
+  return requiredMediaReady;
 }
 
 const MIGRATION_STEPS: Array<{
   name: string;
+  requiredForMedia?: boolean;
   run: (configFile: ConfigFile) => Promise<MigrationStepResult>;
 }> = [
   {
@@ -616,11 +619,16 @@ const MIGRATION_STEPS: Array<{
   { name: 'migrateProviders', run: async (configFile) => (await migrateProviders(configFile), true) },
   {
     name: 'ensureBootstrapMcpServersInDb',
-    run: async (configFile) => (await ensureBootstrapMcpServersInDb(configFile), true),
+    requiredForMedia: true,
+    run: async (configFile) => ensureBootstrapMcpServersInDb(configFile),
   },
   { name: 'migrateAssistantsToBackend', run: async (configFile) => migrateAssistantsToBackend(configFile) },
   { name: 'enforceOpenH3AssistantDefault', run: async () => enforceOpenH3AssistantDefault() },
-  { name: 'provisionComfySkill', run: async () => (await provisionComfySkill(httpRequest), true) },
+  {
+    name: 'provisionComfySkill',
+    requiredForMedia: true,
+    run: async () => (await provisionComfySkill(httpRequest), true),
+  },
 ];
 
 async function syncBuiltinMcpConfig(configFile: ConfigFile): Promise<void> {
@@ -649,7 +657,8 @@ async function syncBuiltinMcpConfig(configFile: ConfigFile): Promise<void> {
   );
 }
 
-export async function runBackendMigrations(configFile: ConfigFile): Promise<void> {
+export async function runBackendMigrations(configFile: ConfigFile): Promise<boolean> {
+  let requiredMediaReady = true;
   await CLEANUP_STEPS.reduce<Promise<void>>(async (previous, step) => {
     await previous;
     const start = Date.now();
@@ -668,11 +677,13 @@ export async function runBackendMigrations(configFile: ConfigFile): Promise<void
       const completed = await step.run(configFile);
       const elapsed = Date.now() - start;
       if (!completed) {
+        if (step.requiredForMedia) requiredMediaReady = false;
         console.warn(`[OpenH3] Backend migration step incomplete: ${step.name} (${elapsed}ms)`);
         return;
       }
       console.info(`[OpenH3] Backend migration step completed: ${step.name} (${elapsed}ms)`);
     } catch (error) {
+      if (step.requiredForMedia) requiredMediaReady = false;
       const elapsed = Date.now() - start;
       console.error(`[OpenH3] Backend migration step failed: ${step.name} (${elapsed}ms)`, error);
     }
@@ -691,4 +702,5 @@ export async function runBackendMigrations(configFile: ConfigFile): Promise<void
   } catch (error) {
     console.error(`[OpenH3] Backend migration step failed: syncBuiltinMcpConfig (${Date.now() - syncStart}ms)`, error);
   }
+  return requiredMediaReady;
 }
