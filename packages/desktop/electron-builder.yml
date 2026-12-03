@@ -156,6 +156,9 @@ nsis:
   uninstallDisplayName: ${productName}
   artifactName: ${productName}-${version}-${os}-${arch}.${ext}
   differentialPackage: false
+  # The NSIS 7z decoder predates the ARM64 filter emitted for bundled Python launchers.
+  # ZIP keeps every architecture's packaged files compatible with the installer decoder.
+  useZip: true
 
 mac:
   target:
