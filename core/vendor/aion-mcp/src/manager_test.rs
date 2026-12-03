@@ -238,7 +238,11 @@ mod tests {
         assert_eq!(statuses[1].name, "slow");
         assert_eq!(statuses[1].state, McpConnectionState::TimedOut);
         assert_eq!(statuses[1].reason.as_deref(), Some("transport_error"));
-        assert!(statuses.iter().all(|status| !status.reason.as_deref().unwrap_or_default().contains("secret")));
+        assert!(
+            statuses
+                .iter()
+                .all(|status| !status.reason.as_deref().unwrap_or_default().contains("secret"))
+        );
     }
 
     #[test]
@@ -435,22 +439,14 @@ mod tests {
     #[tokio::test]
     async fn call_tool_uses_unique_monotonic_request_ids() {
         let ids = Arc::new(Mutex::new(Vec::new()));
-        let manager = make_manager_with_servers(vec![
-            (
-                "test-server",
-                false,
-                Box::new(RecordingTransport { ids: Arc::clone(&ids) }),
-            ),
-        ]);
+        let manager = make_manager_with_servers(vec![(
+            "test-server",
+            false,
+            Box::new(RecordingTransport { ids: Arc::clone(&ids) }),
+        )]);
 
-        manager
-            .call_tool("test-server", "first", json!({}))
-            .await
-            .unwrap();
-        manager
-            .call_tool("test-server", "second", json!({}))
-            .await
-            .unwrap();
+        manager.call_tool("test-server", "first", json!({})).await.unwrap();
+        manager.call_tool("test-server", "second", json!({})).await.unwrap();
 
         assert_eq!(*ids.lock().unwrap(), vec![10, 11]);
     }
@@ -458,16 +454,14 @@ mod tests {
     #[tokio::test]
     async fn concurrent_tool_calls_keep_unique_ids_and_match_out_of_order_responses() {
         let ids = Arc::new(Mutex::new(Vec::new()));
-        let manager = make_manager_with_servers(vec![
-            (
-                "test-server",
-                false,
-                Box::new(ConcurrentRecordingTransport {
-                    ids: Arc::clone(&ids),
-                    barrier: Arc::new(Barrier::new(2)),
-                }),
-            ),
-        ]);
+        let manager = make_manager_with_servers(vec![(
+            "test-server",
+            false,
+            Box::new(ConcurrentRecordingTransport {
+                ids: Arc::clone(&ids),
+                barrier: Arc::new(Barrier::new(2)),
+            }),
+        )]);
 
         let (first, second) = tokio::join!(
             manager.call_tool("test-server", "first", json!({})),
