@@ -13,9 +13,115 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: vi.fn(),
 }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
 
 describe('H3 runtime manager', () => {
+  it('rechecks a complete acceleration overlay on an authorized cold startup so runtime upgrades cannot reuse an incompatible wheel', async () => {
+    const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'h3-complete-cold-start-'));
+    const portableRoot = path.join(bundleRoot, 'runtime');
+    for (const relative of ['python_embeded/python.exe', 'ComfyUI/main.py']) {
+      fs.mkdirSync(path.dirname(path.join(portableRoot, relative)), { recursive: true });
+      fs.writeFileSync(path.join(portableRoot, relative), 'fixture');
+    }
+    const overlay = path.join(bundleRoot, 'acceleration');
+    for (const relative of ['triton/__init__.py', 'include/Python.h', 'libs/python313.lib']) {
+      fs.mkdirSync(path.dirname(path.join(overlay, relative)), { recursive: true });
+      fs.writeFileSync(path.join(overlay, relative), 'fixture');
+    }
+    const prepare = vi.spyOn(acceleration, 'prepareH3Acceleration').mockResolvedValue();
+    let online = false;
+    vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
+      online = true;
+      return { kill: vi.fn() } as never;
+    });
+    const manager = new H3RuntimeManager(
+      {
+        systemStats: async () => {
+          if (!online) throw new Error('offline');
+          return {};
+        },
+      },
+      { bundleRoot, portableRoot }
+    );
+    try {
+      expect(manager.accelerationStatus().backend).toBe('sla');
+      await manager.ensureStarted({ allowInstall: false, allowAccelerationInstall: true });
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(bundleRoot, portableRoot);
+    } finally {
+      manager.stop();
+      fs.rmSync(bundleRoot, { recursive: true, force: true });
+    }
+  });
+  it('does not spawn a runtime after the authorized generation is cancelled during optional dependency preparation', async () => {
+    const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'h3-cancel-acceleration-'));
+    const portableRoot = path.join(bundleRoot, 'runtime');
+    fs.mkdirSync(path.join(portableRoot, 'python_embeded'), { recursive: true });
+    fs.mkdirSync(path.join(portableRoot, 'ComfyUI'));
+    fs.writeFileSync(path.join(portableRoot, 'python_embeded', 'python.exe'), 'fixture');
+    fs.writeFileSync(path.join(portableRoot, 'ComfyUI', 'main.py'), 'fixture');
+    const controller = new AbortController();
+    const prepare = vi
+      .spyOn(acceleration, 'prepareH3Acceleration')
+      .mockImplementation(async (_bundle, _runtime, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        controller.abort(new Error('generation stopped'));
+      });
+    const spawn = vi.spyOn(childProcess, 'spawn');
+    const manager = new H3RuntimeManager(
+      {
+        systemStats: async () => {
+          throw new Error('offline');
+        },
+      },
+      { bundleRoot, portableRoot }
+    );
+    try {
+      await expect(
+        manager.ensureStarted({ allowInstall: false, allowAccelerationInstall: true, signal: controller.signal })
+      ).rejects.toThrow('generation stopped');
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(bundleRoot, 'acceleration', '.h3-acceleration-fallback.json'))).toBe(false);
+    } finally {
+      manager.stop();
+      fs.rmSync(bundleRoot, { recursive: true, force: true });
+    }
+  });
+  it('prepares optional acceleration for an authorized existing-runtime generation without extracting runtime or model files', async () => {
+    const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'h3-approved-acceleration-'));
+    const portableRoot = path.join(bundleRoot, 'runtime');
+    fs.mkdirSync(path.join(portableRoot, 'python_embeded'), { recursive: true });
+    fs.mkdirSync(path.join(portableRoot, 'ComfyUI'));
+    fs.writeFileSync(path.join(portableRoot, 'python_embeded', 'python.exe'), 'fixture');
+    fs.writeFileSync(path.join(portableRoot, 'ComfyUI', 'main.py'), 'fixture');
+    const install = vi.spyOn(H3PortableInstaller.prototype, 'ensureInstalled');
+    const prepare = vi.spyOn(acceleration, 'prepareH3Acceleration').mockResolvedValue();
+    let started = false;
+    vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
+      started = true;
+      return { kill: vi.fn() } as never;
+    });
+    const manager = new H3RuntimeManager(
+      {
+        systemStats: async () => {
+          if (!started) throw new Error('offline');
+          return { ok: true };
+        },
+      },
+      { bundleRoot, portableRoot, acceleration: { mode: 'auto' } }
+    );
+    try {
+      await manager.ensureStarted({ allowInstall: false, allowAccelerationInstall: true });
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(bundleRoot, portableRoot);
+      expect(install).not.toHaveBeenCalled();
+    } finally {
+      manager.stop();
+      fs.rmSync(bundleRoot, { recursive: true, force: true });
+    }
+  });
   it('starts an existing portable runtime without installing or preparing models and acceleration', async () => {
     const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'h3-no-install-'));
     const portableRoot = path.join(bundleRoot, 'runtime', 'ComfyUI_windows_portable');

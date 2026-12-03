@@ -25,7 +25,11 @@ export type H3RuntimeManagerOptions = {
   ) => ChildProcess;
 };
 
-export type H3RuntimeStartOptions = { allowInstall?: boolean };
+export type H3RuntimeStartOptions = {
+  allowInstall?: boolean;
+  allowAccelerationInstall?: boolean;
+  signal?: AbortSignal;
+};
 
 export class H3RuntimeManager {
   private process?: ChildProcess;
@@ -41,6 +45,7 @@ export class H3RuntimeManager {
   }
 
   async ensureStarted(options: H3RuntimeStartOptions = {}): Promise<unknown> {
+    options.signal?.throwIfAborted();
     try {
       return await this.client.systemStats();
     } catch (error) {
@@ -50,7 +55,11 @@ export class H3RuntimeManager {
       throw new Error('H3_RUNTIME_INSTALLATION_IN_PROGRESS');
     if (!this.startup) {
       this.startupAllowsInstall = options.allowInstall !== false;
-      this.startup = this.startPortable(this.startupAllowsInstall).finally(() => {
+      this.startup = this.startPortable(
+        this.startupAllowsInstall,
+        options.allowAccelerationInstall === true,
+        options.signal
+      ).finally(() => {
         this.startup = undefined;
         this.startupAllowsInstall = false;
       });
@@ -58,7 +67,11 @@ export class H3RuntimeManager {
     return this.startup;
   }
 
-  private async startPortable(allowInstall: boolean): Promise<unknown> {
+  private async startPortable(
+    allowInstall: boolean,
+    allowAccelerationInstall = false,
+    signal?: AbortSignal
+  ): Promise<unknown> {
     const installer = this.options.portableRoot
       ? undefined
       : new H3PortableInstaller({ bundleRoot: this.options.bundleRoot });
@@ -73,12 +86,16 @@ export class H3RuntimeManager {
     if (!fs.existsSync(python) || !fs.existsSync(main)) throw new Error('H3_PORTABLE_RUNTIME_NOT_INSTALLED');
     const selectedAcceleration = this.accelerationStatus();
     if (
-      allowInstall &&
+      (allowInstall || allowAccelerationInstall) &&
       !this.options.spawnProcess &&
-      selectedAcceleration.backend !== 'sla' &&
       selectedAcceleration.mode !== 'dense'
     )
-      await prepareH3Acceleration(this.options.bundleRoot ?? this.installStatus().bundleRoot, root);
+      await prepareH3Acceleration(
+        this.options.bundleRoot ?? this.installStatus().bundleRoot,
+        root,
+        ...(signal ? [{ signal }] : [])
+      );
+    signal?.throwIfAborted();
     const acceleration = this.accelerationStatus();
     // Auto preserves the installed node's supported fallback; only an explicit SLA choice requires acceleration.
     if (acceleration.mode === 'sla' && acceleration.backend !== 'sla')

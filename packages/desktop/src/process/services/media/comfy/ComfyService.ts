@@ -2191,7 +2191,10 @@ export class ComfyService {
           if (!value.promptId) {
             assertSubmissionSnapshot();
             if (!value.verify) {
-              await this.options.engine.ensureStarted(value.profile);
+              await this.options.engine.ensureStarted(value.profile, {
+                allowAccelerationInstall: true,
+                signal: controller.signal,
+              });
               assertSubmissionSnapshot();
               const fingerprint = await this.options.engine.snapshotFingerprint(value.profile);
               assertSubmissionSnapshot();
@@ -2204,7 +2207,9 @@ export class ComfyService {
               }
             }
             if (value.verify) {
-              const checked = await this.options.engine.validate(value.profile, controller.signal);
+              const checked = await this.options.engine.validate(value.profile, controller.signal, {
+                allowAccelerationInstall: true,
+              });
               assertSubmissionSnapshot();
               value.profile = {
                 ...value.profile,

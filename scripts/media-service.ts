@@ -354,7 +354,7 @@ creationTimer.unref();
 const comfyManifest = path.join(dataDir, 'comfy-profiles.json');
 const comfyEngine = new ComfyWorkflowEngine({
   outputRoot: path.join(dataDir, 'comfy-output'),
-  startRuntime: (profile) => startLegacyH3Runtime(profile, h3Runtime, h3Client.getBaseUrl()),
+  startRuntime: (profile, options) => startLegacyH3Runtime(profile, h3Runtime, h3Client.getBaseUrl(), options),
 });
 let approvalBackendPort = Number(process.env.OPENH3_MEDIA_BACKEND_PORT);
 const comfyService = new ComfyService({

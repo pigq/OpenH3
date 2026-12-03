@@ -1058,7 +1058,7 @@ describe('generic ComfyUI workflow engine', () => {
       { startRuntime, spawnImpl, runtimeInspector }
     );
     await expect(runtime.ensureStarted(profile)).resolves.toBeUndefined();
-    expect(startRuntime).toHaveBeenCalledExactlyOnceWith(profile);
+    expect(startRuntime).toHaveBeenCalledExactlyOnceWith(profile, {});
     expect(runtimeInspector).toHaveBeenCalledOnce();
     expect(spawnImpl).not.toHaveBeenCalled();
     await runtime.stopOwned();
@@ -1101,6 +1101,31 @@ describe('generic ComfyUI workflow engine', () => {
     await engine(fetchFixture(), { startRuntime }).ensureStarted(profile);
     expect(startRuntime).not.toHaveBeenCalled();
   });
+  it.each(['generation', 'diagnostic'] as const)(
+    'scopes optional acceleration preparation to an authorized %s startup',
+    async (purpose) => {
+      let online = false;
+      const fetchImpl = fetchFixture();
+      const startRuntime = vi.fn(async () => {
+        online = true;
+        return true;
+      });
+      const runtime = engine(
+        vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+          if (new URL(String(url)).pathname === '/system_stats' && !online) throw new Error('offline');
+          return fetchImpl(url, init);
+        }) as typeof fetch,
+        { startRuntime }
+      );
+      if (purpose === 'generation')
+        await runtime.generate(profile, { prompt: 'Actual approved output' }, new AbortController().signal);
+      else await runtime.validate(profile);
+      expect(startRuntime).toHaveBeenCalledExactlyOnceWith(
+        profile,
+        purpose === 'generation' ? { allowAccelerationInstall: true, signal: expect.any(AbortSignal) } : {}
+      );
+    }
+  );
 
   it('uses the generic launch path when the delegated launcher declines the profile', async () => {
     let online = false;
