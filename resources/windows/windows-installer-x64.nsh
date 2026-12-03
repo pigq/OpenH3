@@ -4,7 +4,7 @@
 
 !define AIONUI_TARGET_ARCH "x64"
 !define AIONUI_RUNTIME_KEY "win32-x64"
-!define AIONUI_EXTRACT_METHOD "7z"
+!define AIONUI_EXTRACT_METHOD "zip"
 
 !addincludedir "${PROJECT_DIR}\resources\windows"
 !include "installer-common.nsh"
@@ -18,7 +18,7 @@
 !macroend
 
 !macro customFiles_x64
-  !insertmacro AIONUI_LOG_EXTRACT_RESULT "7z"
+  !insertmacro AIONUI_LOG_EXTRACT_RESULT "zip"
 !macroend
 
 ; Architecture guard. Inserted from AIONUI_INSTALLER_PREINIT (preInit) so it runs before any
