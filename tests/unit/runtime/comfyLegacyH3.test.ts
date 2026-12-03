@@ -140,6 +140,14 @@ describe('legacy H3 discovery', () => {
     ).toBe(true);
     expect(ensureStarted).toHaveBeenCalledExactlyOnceWith({ allowInstall: false });
   });
+  it('permits only optional acceleration preparation for an authorized generation of the exact existing runtime', async () => {
+    const ensureStarted = vi.fn(async () => ({}));
+    const profile = importLegacyH3(install, 'http://127.0.0.1:8188')[0];
+    await startLegacyH3Runtime(profile, { installStatus: () => install, ensureStarted }, profile.environment.baseUrl, {
+      allowAccelerationInstall: true,
+    });
+    expect(ensureStarted).toHaveBeenCalledExactlyOnceWith({ allowInstall: false, allowAccelerationInstall: true });
+  });
   it.each(['root', 'python', 'baseUrl', 'launchArgs', 'family'] as const)(
     'does not redirect a different %s selection to the legacy runtime',
     async (field) => {

@@ -23,7 +23,8 @@ export async function startLegacyH3Runtime(
     installStatus: () => H3PortableInstallStatus;
     ensureStarted: (options?: H3RuntimeStartOptions) => Promise<unknown>;
   },
-  baseUrl: string
+  baseUrl: string,
+  options: Pick<H3RuntimeStartOptions, 'allowAccelerationInstall' | 'signal'> = {}
 ): Promise<boolean> {
   if (profile.family !== 'h3' || profile.environment.baseUrl !== baseUrl) return false;
   const install = runtime.installStatus();
@@ -42,7 +43,11 @@ export async function startLegacyH3Runtime(
       ])
   )
     return false;
-  await runtime.ensureStarted({ allowInstall: false });
+  await runtime.ensureStarted({
+    allowInstall: false,
+    ...(options.allowAccelerationInstall ? { allowAccelerationInstall: true } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
   return true;
 }
 

@@ -44,12 +44,13 @@ import {
 
 export type ComfyServiceIdentity = { executable: string; root: string; pid?: number };
 export type ComfyGenerationResult = { promptId: string; artifacts: Array<{ path: string; mimeType: string }> };
+export type ComfyRuntimeStartOptions = { allowAccelerationInstall?: boolean; signal?: AbortSignal };
 export type ComfyWorkflowEngineOptions = {
   outputRoot: string;
   fetchImpl?: typeof fetch;
   spawnImpl?: typeof spawn;
   /** Start a recognized managed runtime with its required launcher; false uses the generic Python launch. */
-  startRuntime?: (profile: ComfyProfile) => Promise<boolean>;
+  startRuntime?: (profile: ComfyProfile, options?: ComfyRuntimeStartOptions) => Promise<boolean>;
   sleep?: (milliseconds: number) => Promise<void>;
   now?: () => number;
   runtimeInspector?: (
@@ -680,7 +681,8 @@ export class ComfyWorkflowEngine {
   }
 
   /** Reuse only a matching healthy process, or start this selected interpreter with loopback binding. */
-  async ensureStarted(profile: ComfyProfile): Promise<void> {
+  async ensureStarted(profile: ComfyProfile, options: ComfyRuntimeStartOptions = {}): Promise<void> {
+    options.signal?.throwIfAborted();
     assertEnvironment(profile);
     const frozen = structuredClone(profile);
     const origin = loopbackUrl(frozen).origin;
@@ -692,7 +694,7 @@ export class ComfyWorkflowEngine {
       await this.assertIdentity(frozen, result);
       return;
     }
-    const start = this.start(frozen);
+    const start = this.start(frozen, options);
     this.starting.set(origin, start);
     try {
       await start;
@@ -700,7 +702,7 @@ export class ComfyWorkflowEngine {
       this.starting.delete(origin);
     }
   }
-  private async start(profile: ComfyProfile): Promise<void> {
+  private async start(profile: ComfyProfile, options: ComfyRuntimeStartOptions): Promise<void> {
     const existing = await this.stats(profile);
     if (existing) {
       await this.assertIdentity(profile, existing);
@@ -720,7 +722,7 @@ export class ComfyWorkflowEngine {
     const nulIndex = args.findIndex((arg) => arg.includes('\0'));
     if (nulIndex >= 0)
       throw new Error(`COMFY_LAUNCH_ARGS_INVALID:environment.launchArgs[${nulIndex}] contains a NUL character`);
-    if (await this.options.startRuntime?.(structuredClone(profile))) {
+    if (await this.options.startRuntime?.(structuredClone(profile), options)) {
       const ready = await this.stats(profile);
       if (!ready) throw new Error('COMFY_STARTUP_FAILED');
       await this.assertIdentity(profile, ready);
@@ -951,7 +953,8 @@ export class ComfyWorkflowEngine {
   /** Check pinned files, current node registry and model dropdown compatibility, without sampling. */
   async validate(
     profile: ComfyProfile,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options: ComfyRuntimeStartOptions = {}
   ): Promise<{
     fingerprint: string;
     loadable: true;
@@ -972,7 +975,7 @@ export class ComfyWorkflowEngine {
       if (component.sha256 && (await fileHash(component.path, signal)) !== component.sha256.toLowerCase())
         throw new Error('COMFY_MODEL_HASH_MISMATCH');
     }
-    await this.ensureStarted(frozen);
+    await this.ensureStarted(frozen, { ...options, ...(signal ? { signal } : {}) });
     if (signal) this.throwAborted(signal);
     const runtime = await this.runtime(frozen);
     const stats = await this.stats(frozen);
@@ -1392,7 +1395,7 @@ export class ComfyWorkflowEngine {
   ): Promise<ComfyGenerationResult> {
     const { frozen, requestInput, references, media } = prepared;
     const values = generationValues(frozen, requestInput);
-    await this.ensureStarted(frozen);
+    await this.ensureStarted(frozen, { allowAccelerationInstall: true, signal });
     const current = await this.snapshotFingerprint(frozen);
     if (frozen.validation && frozen.validation.fingerprint !== current) throw new Error('COMFY_PROFILE_CHANGED');
     const graph = graphFromProfile(

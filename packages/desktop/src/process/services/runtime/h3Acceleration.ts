@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { DOMParser } from '@xmldom/xmldom';
 import { downloadH3FromSources, fetchH3Download } from './h3Downloader';
 import { buildH3DownloadPlan, type H3SourceConfig } from './h3DownloadPlan';
 import type { H3DownloadProgress } from '@/common/chat/document/creation/h3Setup';
@@ -97,9 +99,11 @@ export function buildH3AccelerationInstallPlan(input: H3AccelerationInstallInput
   };
 }
 
-function defaultExecute(python: string, args: string[]): Promise<void> {
+function defaultExecute(python: string, args: string[], signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(python, args, { windowsHide: true, timeout: 300000 }, (error) => (error ? reject(error) : resolve()));
+    execFile(python, args, { windowsHide: true, timeout: 300000, signal }, (error) =>
+      error ? reject(error) : resolve()
+    );
   });
 }
 
@@ -152,9 +156,10 @@ async function fetchAccelerationMetadata(input: RequestInfo | URL, init?: Reques
 
 async function resolvePyPiWheel(
   version: string,
-  fetchImpl: typeof fetch = fetchAccelerationMetadata
+  fetchImpl: typeof fetch = fetchAccelerationMetadata,
+  signal?: AbortSignal
 ): Promise<{ url: string; filename: string; sha256: string; sizeBytes: number }> {
-  const response = await fetchImpl('https://pypi.org/pypi/triton-windows/json', { signal: AbortSignal.timeout(15000) });
+  const response = await fetchImpl('https://pypi.org/pypi/triton-windows/json', { signal: metadataSignal(signal) });
   if (!response.ok) throw new Error(`H3_ACCELERATION_PYPI_HTTP_${response.status}`);
   const payload = (await response.json()) as { releases?: Record<string, PyPiFile[]> };
   const files = payload.releases?.[version] ?? [];
@@ -171,52 +176,135 @@ async function resolvePyPiWheel(
   return { url: file.url, filename: file.filename, sha256: file.digests.sha256, sizeBytes };
 }
 
-async function resolvePythonDevBundle(
+function metadataSignal(signal?: AbortSignal): AbortSignal {
+  return AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]);
+}
+
+function pythonDevBundle(
   version: string,
-  fetchImpl: typeof fetch = fetchAccelerationMetadata
-): Promise<H3PythonDevBundle> {
-  const response = await fetchImpl(
-    `https://api.nuget.org/v3/registration5-gz-semver2/python/${encodeURIComponent(version)}.json`,
-    {
-      signal: AbortSignal.timeout(15000),
-    }
-  );
-  if (!response.ok) throw new Error(`H3_ACCELERATION_PYTHON_HTTP_${response.status}`);
-  const registration = (await response.json()) as { packageContent?: string; catalogEntry?: string };
-  if (!registration.catalogEntry?.startsWith('https://api.nuget.org/v3/catalog0/'))
-    throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
-  const catalog = await fetchImpl(registration.catalogEntry, { signal: AbortSignal.timeout(15000) });
-  if (!catalog.ok) throw new Error('H3_ACCELERATION_PYTHON_CATALOG_FAILED');
-  const payload = { ...(await catalog.json()), packageContent: registration.packageContent } as {
+  value: {
+    id?: string;
+    version?: string;
     packageContent?: string;
     packageSize?: number;
     packageHash?: string;
     packageHashAlgorithm?: string;
-  };
+  }
+): H3PythonDevBundle {
+  const urls = [
+    `https://api.nuget.org/v3-flatcontainer/python/${version}/python.${version}.nupkg`,
+    `https://www.nuget.org/api/v2/package/python/${version}`,
+  ];
   if (
-    !payload.packageContent ||
-    !Number.isSafeInteger(payload.packageSize) ||
-    payload.packageSize <= 0 ||
-    payload.packageHashAlgorithm !== 'SHA512' ||
-    !/^[A-Za-z0-9+/]{86}==$/.test(payload.packageHash ?? '')
+    value.id !== 'python' ||
+    value.version !== version ||
+    !value.packageContent ||
+    !urls.includes(value.packageContent) ||
+    !Number.isSafeInteger(value.packageSize) ||
+    value.packageSize! <= 0 ||
+    value.packageSize! > 256 * 1024 * 1024 ||
+    value.packageHashAlgorithm !== 'SHA512' ||
+    !/^[A-Za-z0-9+/]{86}==$/.test(value.packageHash ?? '')
   )
     throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
-  return {
-    url: payload.packageContent,
-    sizeBytes: payload.packageSize,
-    sha512: payload.packageHash,
-    archiveType: 'zip',
+  return { url: value.packageContent, sizeBytes: value.packageSize!, sha512: value.packageHash!, archiveType: 'zip' };
+}
+
+function pythonDevBundleForInstall(version: string, bundle: H3PythonDevBundle): H3PythonDevBundle {
+  return pythonDevBundle(version, {
+    id: 'python',
+    version,
+    packageContent: bundle.url,
+    packageSize: bundle.sizeBytes,
+    packageHashAlgorithm: 'SHA512',
+    packageHash: bundle.sha512,
+  });
+}
+
+async function resolvePythonDevV2(
+  version: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+): Promise<H3PythonDevBundle> {
+  const response = await fetchImpl(`https://www.nuget.org/api/v2/Packages(Id='python',Version='${version}')`, {
+    signal: metadataSignal(signal),
+    headers: { Accept: 'application/atom+xml' },
+  });
+  if (!response.ok) throw new Error(`H3_ACCELERATION_PYTHON_HTTP_${response.status}`);
+  const xml = await response.text();
+  if (xml.length > 256 * 1024 || /<!DOCTYPE|<!ENTITY/i.test(xml))
+    throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
+  const errors: string[] = [];
+  const capture = (message: string): void => {
+    errors.push(message);
   };
+  const document = new DOMParser({
+    errorHandler: { warning: capture, error: capture, fatalError: capture },
+  }).parseFromString(xml, 'text/xml');
+  if (!document?.documentElement) throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
+  const properties = document.getElementsByTagNameNS(
+    'http://schemas.microsoft.com/ado/2007/08/dataservices/metadata',
+    'properties'
+  );
+  const contents = document.getElementsByTagNameNS('http://www.w3.org/2005/Atom', 'content');
+  if (
+    errors.length ||
+    document.documentElement.namespaceURI !== 'http://www.w3.org/2005/Atom' ||
+    document.documentElement.localName !== 'entry' ||
+    properties.length !== 1 ||
+    contents.length !== 1
+  )
+    throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
+  const field = (name: string): string | undefined => {
+    const nodes = properties[0].getElementsByTagNameNS('http://schemas.microsoft.com/ado/2007/08/dataservices', name);
+    return nodes.length === 1 ? nodes[0].textContent?.trim() : undefined;
+  };
+  return pythonDevBundle(version, {
+    id: field('Id'),
+    version: field('Version'),
+    packageContent: contents[0].getAttribute('src') ?? undefined,
+    packageSize: Number(field('PackageSize')),
+    packageHash: field('PackageHash'),
+    packageHashAlgorithm: field('PackageHashAlgorithm'),
+  });
+}
+
+async function resolvePythonDevBundle(
+  version: string,
+  fetchImpl: typeof fetch = fetchAccelerationMetadata,
+  signal?: AbortSignal
+): Promise<H3PythonDevBundle> {
+  if (!/^3\.\d+\.\d+$/.test(version)) throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
+  try {
+    const response = await fetchImpl(`https://api.nuget.org/v3/registration5-gz-semver2/python/${version}.json`, {
+      signal: metadataSignal(signal),
+    });
+    if (!response.ok) throw new Error(`H3_ACCELERATION_PYTHON_HTTP_${response.status}`);
+    const registration = (await response.json()) as { packageContent?: string; catalogEntry?: string };
+    if (!registration.catalogEntry?.startsWith('https://api.nuget.org/v3/catalog0/'))
+      throw new Error('H3_ACCELERATION_PYTHON_METADATA_INVALID');
+    const catalog = await fetchImpl(registration.catalogEntry, { signal: metadataSignal(signal) });
+    if (!catalog.ok) throw new Error('H3_ACCELERATION_PYTHON_CATALOG_FAILED');
+    return pythonDevBundle(version, { ...(await catalog.json()), packageContent: registration.packageContent });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.message === 'H3_ACCELERATION_PYTHON_METADATA_INVALID') throw error;
+    // NuGet can retain a registration whose catalog entry has been removed.
+    // Its exact-version V2 endpoint publishes the same package identity and SHA-512.
+    return resolvePythonDevV2(version, fetchImpl, signal);
+  }
 }
 
 /** Install the optional path during H3 setup; every remote artifact is pinned before install. */
 export async function installH3AccelerationDependencies(
   input: H3AccelerationInstallInput & H3AccelerationDependencyOptions
 ): Promise<H3AccelerationDependencyResult> {
+  const signal = AbortSignal.any([AbortSignal.timeout(180000), ...(input.signal ? [input.signal] : [])]);
+  const execute = input.execute ?? ((python: string, args: string[]) => defaultExecute(python, args, signal));
   const plan = buildH3AccelerationInstallPlan(input);
   if (!plan.supported)
     return { installed: false, backend: 'dense', reason: plan.reasons.join(',') || 'UNSUPPORTED', plan };
-  input.signal?.throwIfAborted();
+  signal.throwIfAborted();
   const bundleRoot = path.dirname(input.downloadRoot);
   const configFile = path.join(bundleRoot, 'download-sources.json');
   const config: H3SourceConfig = fs.existsSync(configFile)
@@ -231,13 +319,29 @@ export async function installH3AccelerationDependencies(
       })
     : undefined;
   if (!cached && config.publicSources === false) throw new Error('H3_ACCELERATION_OFFLINE_MANIFEST_REQUIRED');
-  const pythonDevBundle =
+  const developmentBundle =
     input.pythonDevBundle ??
     cached?.pythonDevBundle ??
-    (await resolvePythonDevBundle(input.pythonVersion, input.fetchImpl));
-  const wheel = cached?.wheel ?? (await resolvePyPiWheel(plan.tritonVersion!, input.fetchImpl));
-  if (path.basename(wheel.filename) !== wheel.filename || !/^triton_windows-[\w.-]+\.whl$/.test(wheel.filename))
+    (await resolvePythonDevBundle(input.pythonVersion, input.fetchImpl, signal));
+  const wheel = cached?.wheel ?? (await resolvePyPiWheel(plan.tritonVersion!, input.fetchImpl, signal));
+  const expectedWheel = `triton_windows-${plan.tritonVersion}-cp313-cp313-win_amd64.whl`;
+  const trustedWheelUrl = (value: string): boolean => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.hostname === 'files.pythonhosted.org' && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  };
+  if (
+    wheel.filename !== expectedWheel ||
+    !trustedWheelUrl(wheel.url) ||
+    !Number.isSafeInteger(wheel.sizeBytes) ||
+    wheel.sizeBytes <= 0 ||
+    !/^[a-f0-9]{64}$/i.test(wheel.sha256)
+  )
     throw new Error('H3_ACCELERATION_WHEEL_NAME_INVALID');
+  const pythonDevBundle = pythonDevBundleForInstall(input.pythonVersion, developmentBundle);
   fs.mkdirSync(input.downloadRoot, { recursive: true });
   fs.writeFileSync(metadataFile, JSON.stringify({ wheel, pythonDevBundle }, null, 2));
   const sources = (url: string, filename: string): string[] => [
@@ -258,7 +362,7 @@ export async function installH3AccelerationDependencies(
     {
       fetchImpl: input.fetchImpl,
       maxAttempts: 3,
-      signal: input.signal,
+      signal,
       onProgress: (bytes, totalBytes) =>
         input.onProgress?.({ filename: wheel.filename, bytes, totalBytes: totalBytes ?? 0 }),
     }
@@ -275,7 +379,7 @@ export async function installH3AccelerationDependencies(
     {
       fetchImpl: input.fetchImpl,
       maxAttempts: 3,
-      signal: input.signal,
+      signal,
       onProgress: (bytes, totalBytes) =>
         input.onProgress?.({
           filename: 'Python ' + input.pythonVersion + ' development files',
@@ -284,15 +388,16 @@ export async function installH3AccelerationDependencies(
         }),
     }
   );
-  input.signal?.throwIfAborted();
+  signal.throwIfAborted();
   fs.mkdirSync(input.targetRoot, { recursive: true });
-  await (input.execute ?? defaultExecute)(input.pythonExecutable, [
+  await execute(input.pythonExecutable, [
     '-c',
     "import os, shutil, sys, zipfile; root=sys.argv[2]; zipfile.ZipFile(sys.argv[1]).extractall(root); tools=os.path.join(root, 'tools'); shutil.copytree(os.path.join(tools, 'include'), os.path.join(root, 'include'), dirs_exist_ok=True); shutil.copytree(os.path.join(tools, 'libs'), os.path.join(root, 'libs'), dirs_exist_ok=True); shutil.rmtree(tools, ignore_errors=True)",
     devPath,
     input.targetRoot,
   ]);
-  await (input.execute ?? defaultExecute)(input.pythonExecutable, [
+  signal.throwIfAborted();
+  await execute(input.pythonExecutable, [
     '-m',
     'pip',
     'install',
@@ -300,16 +405,18 @@ export async function installH3AccelerationDependencies(
     '--no-input',
     '--no-deps',
     '--no-index',
+    '--upgrade',
     '--target',
     input.targetRoot,
     wheelPath,
   ]);
-  input.signal?.throwIfAborted();
-  await (input.execute ?? defaultExecute)(input.pythonExecutable, [
+  signal.throwIfAborted();
+  await execute(input.pythonExecutable, [
     '-c',
     "import sys,pathlib; root=pathlib.Path(sys.argv[1]); sys.path.insert(0,str(root)); import triton; assert (root/'include'/'Python.h').is_file(); assert (root/'libs'/'python313.lib').is_file()",
     input.targetRoot,
   ]);
+  signal.throwIfAborted();
   fs.writeFileSync(
     path.join(input.targetRoot, '.h3-acceleration.json'),
     JSON.stringify({ plan, wheel, pythonDevBundle, installedAt: new Date().toISOString() }, null, 2)
@@ -318,36 +425,108 @@ export async function installH3AccelerationDependencies(
   return { installed: true, backend: 'sla', reason: 'SLA_ACCELERATION_INSTALLED', plan };
 }
 
-/** Prepare optional dependencies once per installed environment; failures keep Dense usable. */
-export async function prepareH3Acceleration(
+const accelerationPreparations = new Map<string, Promise<void>>();
+const ACCELERATION_RETRY_INTERVAL_MS = 15 * 60 * 1000;
+
+function accelerationEnvironmentFingerprint(runtimeRoot: string): string {
+  const identity = ['python.exe', path.join('Lib', 'site-packages', 'torch', 'version.py')].map((relative) => {
+    const file = path.resolve(runtimeRoot, 'python_embeded', relative);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return [file, stat?.size, stat?.mtimeMs];
+  });
+  return createHash('sha256')
+    .update(JSON.stringify([process.platform, identity]))
+    .digest('hex');
+}
+
+function retryAccelerationPreparation(file: string, fingerprint: string): boolean {
+  if (!fs.existsSync(file)) return true;
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      reason?: string;
+      updatedAt?: string;
+      environmentFingerprint?: string;
+    };
+    if (saved.environmentFingerprint && saved.environmentFingerprint !== fingerprint) return true;
+    const transient =
+      /H3_ACCELERATION_(?:PYTHON_(?:HTTP_\d+|CATALOG_FAILED)|PYPI_HTTP_\d+)|network|fetch|timeout|ECONN|ENOTFOUND|ETIMEDOUT|H3_DOWNLOAD_ALL_SOURCES_FAILED/i.test(
+        saved.reason ?? ''
+      );
+    const updatedAt = Date.parse(saved.updatedAt ?? '');
+    return transient && Number.isFinite(updatedAt) && Date.now() - updatedAt >= ACCELERATION_RETRY_INTERVAL_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** Prepare optional dependencies once per environment, with bounded recovery from transient failures. */
+export function prepareH3Acceleration(
   bundleRoot: string,
   runtimeRoot: string,
   options: { signal?: AbortSignal; retry?: boolean; onProgress?: (detail: H3DownloadProgress) => void } = {}
 ): Promise<void> {
-  if (process.env.AIONUI_H3_ACCEL_MODE === 'dense') return;
+  if (process.env.AIONUI_H3_ACCEL_MODE === 'dense') return Promise.resolve();
+  const key = path.resolve(bundleRoot, 'acceleration');
+  const existing = accelerationPreparations.get(key);
+  if (existing) return waitForPreparation(existing, options.signal);
+  const running = prepareAcceleration(bundleRoot, runtimeRoot, options).finally(() =>
+    accelerationPreparations.delete(key)
+  );
+  accelerationPreparations.set(key, running);
+  return running;
+}
+
+function waitForPreparation(preparation: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return preparation;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    preparation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+async function prepareAcceleration(
+  bundleRoot: string,
+  runtimeRoot: string,
+  options: { signal?: AbortSignal; retry?: boolean; onProgress?: (detail: H3DownloadProgress) => void }
+): Promise<void> {
+  const signal = AbortSignal.any([AbortSignal.timeout(180000), ...(options.signal ? [options.signal] : [])]);
+  options.signal?.throwIfAborted();
   const targetRoot = path.join(bundleRoot, 'acceleration');
   const marker = path.join(targetRoot, '.h3-acceleration.json');
   const fallback = path.join(targetRoot, '.h3-acceleration-fallback.json');
+  const fingerprint = accelerationEnvironmentFingerprint(runtimeRoot);
+  let saved: { environmentFingerprint?: string; plan?: H3AccelerationInstallPlan } | undefined;
+  try {
+    saved = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  } catch {
+    /* An unconfirmed overlay must be inspected. */
+  }
+  const complete =
+    !fs.existsSync(fallback) &&
+    fs.existsSync(marker) &&
+    fs.existsSync(path.join(targetRoot, 'triton', '__init__.py')) &&
+    fs.existsSync(path.join(targetRoot, 'include', 'Python.h')) &&
+    fs.existsSync(path.join(targetRoot, 'libs', 'python313.lib'));
   if (
     !options.retry &&
-    (fs.existsSync(fallback) ||
-      (fs.existsSync(marker) &&
-        fs.existsSync(path.join(targetRoot, 'triton', '__init__.py')) &&
-        fs.existsSync(path.join(targetRoot, 'include', 'Python.h')) &&
-        fs.existsSync(path.join(targetRoot, 'libs', 'python313.lib'))))
+    (!retryAccelerationPreparation(fallback, fingerprint) ||
+      (complete && saved?.environmentFingerprint === fingerprint))
   )
     return;
   const python = path.join(runtimeRoot, 'python_embeded', 'python.exe');
   try {
-    options.signal?.throwIfAborted();
+    signal.throwIfAborted();
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(
         python,
         [
           '-c',
-          "import json,sys; import torch; print(json.dumps({'python':sys.version.split()[0], 'torch':torch.__version__, 'cuda':torch.version.cuda, 'gpu':torch.cuda.get_device_name(0) if torch.cuda.is_available() else '', 'capability':torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None}))",
+          "import json,sys,importlib.metadata as metadata; import torch; triton=next((d.version for d in metadata.distributions(path=[sys.argv[1]]) if d.metadata.get('Name','').lower().replace('_','-')=='triton-windows'),None); print(json.dumps({'python':sys.version.split()[0], 'torch':torch.__version__, 'cuda':torch.version.cuda, 'gpu':torch.cuda.get_device_name(0) if torch.cuda.is_available() else '', 'capability':torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None,'triton':triton}))",
+          targetRoot,
         ],
-        { windowsHide: true, timeout: 60000, signal: options.signal },
+        { windowsHide: true, timeout: 60000, signal },
         (error, stdout) => (error ? reject(error) : resolve(stdout))
       );
     });
@@ -357,7 +536,24 @@ export async function prepareH3Acceleration(
       cuda?: string;
       gpu?: string;
       capability?: [number, number];
+      triton?: string;
     };
+    const candidate = buildH3AccelerationInstallPlan({
+      platform: process.platform,
+      pythonVersion: probe.python,
+      torchVersion: probe.torch,
+      cudaVersion: probe.cuda,
+      gpuName: probe.gpu,
+      gpuCapability: probe.capability,
+      targetRoot,
+    });
+    if (complete && candidate.supported && probe.triton === candidate.tritonVersion) {
+      fs.writeFileSync(
+        marker,
+        JSON.stringify({ ...saved, plan: candidate, environmentFingerprint: fingerprint }, null, 2)
+      );
+      return;
+    }
     const result = await installH3AccelerationDependencies({
       platform: process.platform,
       pythonVersion: probe.python,
@@ -368,10 +564,12 @@ export async function prepareH3Acceleration(
       targetRoot,
       downloadRoot: path.join(bundleRoot, 'acceleration-download'),
       pythonExecutable: python,
-      signal: options.signal,
+      signal,
       onProgress: options.onProgress,
     });
     if (!result.installed) throw new Error(result.reason);
+    const installed = JSON.parse(fs.readFileSync(marker, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(marker, JSON.stringify({ ...installed, environmentFingerprint: fingerprint }, null, 2));
   } catch (error) {
     options.signal?.throwIfAborted();
     fs.mkdirSync(targetRoot, { recursive: true });
@@ -379,8 +577,13 @@ export async function prepareH3Acceleration(
       fallback,
       JSON.stringify({
         backend: 'dense',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: signal.aborted
+          ? 'H3_ACCELERATION_PREPARATION_TIMEOUT'
+          : error instanceof Error
+            ? error.message
+            : String(error),
         updatedAt: new Date().toISOString(),
+        environmentFingerprint: fingerprint,
       })
     );
   }
