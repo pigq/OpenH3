@@ -3,6 +3,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use aion_types::tool::ToolResult;
 use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::json;
 
@@ -269,13 +270,26 @@ impl McpManager {
             .count()
     }
 
-    /// Execute a tool on a specific server
+    /// Execute a tool on a specific server and return its text.
+    /// Use `call_tool_result` when the execution-error status is needed.
     pub async fn call_tool(
         &self,
         server_name: &str,
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<String, McpError> {
+        self.call_tool_result(server_name, tool_name, arguments)
+            .await
+            .map(|result| result.content)
+    }
+
+    /// Execute a tool while preserving its MCP execution-error status and text.
+    pub async fn call_tool_result(
+        &self,
+        server_name: &str,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<ToolResult, McpError> {
         let server = self
             .servers
             .get(server_name)
@@ -314,7 +328,10 @@ impl McpManager {
             }
         }
 
-        Ok(text_parts.join("\n"))
+        Ok(ToolResult {
+            content: text_parts.join("\n"),
+            is_error: tool_result.is_error,
+        })
     }
 
     /// Get names of all connected servers.
@@ -432,15 +449,17 @@ fn status_for_error(name: String, error: &McpError) -> McpServerStatus {
             McpConnectionState::Failed
         },
         tool_count: 0,
-        reason: Some(match error {
-            McpError::Transport(_) => "transport_error",
-            McpError::JsonRpc { .. } => "json_rpc_error",
-            McpError::ServerNotFound(_) => "server_not_found",
-            McpError::ToolNotFound { .. } => "tool_not_found",
-            McpError::InitFailed(_) => "initialization_failed",
-            McpError::Io(_) => "io_error",
-        }
-        .to_owned()),
+        reason: Some(
+            match error {
+                McpError::Transport(_) => "transport_error",
+                McpError::JsonRpc { .. } => "json_rpc_error",
+                McpError::ServerNotFound(_) => "server_not_found",
+                McpError::ToolNotFound { .. } => "tool_not_found",
+                McpError::InitFailed(_) => "initialization_failed",
+                McpError::Io(_) => "io_error",
+            }
+            .to_owned(),
+        ),
     }
 }
 
