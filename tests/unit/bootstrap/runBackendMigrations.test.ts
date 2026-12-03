@@ -216,6 +216,13 @@ describe('resolveImageGenerationMigrationConfig', () => {
 });
 
 describe('built-in ComfyUI tool upgrades', () => {
+  it('repairs an owned image server with a stale non-stdio transport', async () => {
+    const owned = imageServer();
+    const inventory = useServerInventory([{ ...owned, transport: { type: 'http', url: 'http://localhost:9876/old' } }]);
+    await runBackendMigrations(configFile as never);
+    expect(inventory[0]).toMatchObject({ id: owned.id, transport: owned.transport });
+  });
+
   it('repairs a legacy image entrypoint for local generation without a cloud selection', async () => {
     httpRequestMock.mockResolvedValue(undefined);
     const legacy = {
@@ -416,7 +423,7 @@ describe('built-in browser upgrades', () => {
 });
 
 describe('runBackendMigrations', () => {
-  it('continues startup migrations when the bundled ComfyUI skill cannot be provisioned', async () => {
+  it('keeps startup recoverable but not ready when the bundled ComfyUI skill cannot be provisioned', async () => {
     listServersMock.mockResolvedValue([imageServer()]);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -427,7 +434,7 @@ describe('runBackendMigrations', () => {
       return existingRequest?.(...args);
     });
 
-    await expect(runBackendMigrations(configFile as never)).resolves.toBeUndefined();
+    await expect(runBackendMigrations(configFile as never)).resolves.toBe(false);
 
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Backend migration step failed: provisionComfySkill'),
@@ -437,6 +444,57 @@ describe('runBackendMigrations', () => {
       expect.stringContaining('Backend migration step completed: syncBuiltinMcpConfig')
     );
     expect(httpRequestMock).not.toHaveBeenCalledWith('POST', '/api/skills/import', expect.anything());
+    httpRequestMock.mockImplementation(async (...args: unknown[]) => {
+      if (args[0] === 'GET' && args[1] === '/api/skills')
+        return [{ name: 'comfyui-local', location: '/custom/owned/SKILL.md', source: 'custom', is_custom: true }];
+      return existingRequest?.(...args);
+    });
+    await expect(runBackendMigrations(configFile as never)).resolves.toBe(true);
+    expect(httpRequestMock).not.toHaveBeenCalledWith('POST', '/api/skills/import', expect.anything());
+  });
+
+  it('reports required media entrypoint repair as incomplete and retries after recovery', async () => {
+    const media = { ...imageServer(), id: 'media-id', name: 'aionui-video-media', original_json: '{}' };
+    const inventory = useServerInventory([imageServer(), media]);
+    const update = updateServerMock.getMockImplementation()!;
+    let failed = true;
+    updateServerMock.mockImplementation(async (request) => {
+      if (request.id === media.id && failed) throw new Error('temporary media update failure');
+      return update(request);
+    });
+    const request = httpRequestMock.getMockImplementation()!;
+    httpRequestMock.mockImplementation(async (...args: unknown[]) => {
+      if (args[0] === 'GET' && args[1] === '/api/skills')
+        return [{ name: 'comfyui-local', location: '/custom/owned/SKILL.md', source: 'custom', is_custom: true }];
+      return request(...args);
+    });
+    await expect(runBackendMigrations(configFile as never)).resolves.toBe(false);
+    failed = false;
+    await expect(runBackendMigrations(configFile as never)).resolves.toBe(true);
+    expect(inventory.find(({ id }) => id === media.id)?.name).toBe(BUILTIN_VIDEO_MEDIA_NAME);
+  });
+
+  it('keeps a failed required media import retryable while optional browser imports do not block readiness', async () => {
+    const inventory = useServerInventory([imageServer()]);
+    const importServers = batchImportServersMock.getMockImplementation()!;
+    let mediaFailed = true;
+    batchImportServersMock.mockImplementation(async (request) => {
+      if (request.servers.some(({ name }: IMcpServer) => name === BUILTIN_VIDEO_MEDIA_NAME) && mediaFailed)
+        throw new Error('temporary media import failure');
+      if (request.servers.some(({ name }: IMcpServer) => name === BUILTIN_BROWSER_MCP_NAME))
+        throw new Error('optional browser import failure');
+      return importServers(request);
+    });
+    const request = httpRequestMock.getMockImplementation()!;
+    httpRequestMock.mockImplementation(async (...args: unknown[]) => {
+      if (args[0] === 'GET' && args[1] === '/api/skills')
+        return [{ name: 'comfyui-local', location: '/custom/owned/SKILL.md', source: 'custom', is_custom: true }];
+      return request(...args);
+    });
+    await expect(runBackendMigrations(configFile as never)).resolves.toBe(false);
+    mediaFailed = false;
+    await expect(runBackendMigrations(configFile as never)).resolves.toBe(true);
+    expect(inventory.find(({ name }) => name === BUILTIN_VIDEO_MEDIA_NAME)).toBeDefined();
   });
 
   it('enables only the native OpenH3 assistant on first run', async () => {

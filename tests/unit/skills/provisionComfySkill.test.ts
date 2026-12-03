@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMFY_LOCAL_SKILL_NAME,
   COMFY_LOCAL_SKILL_PREFERENCE,
+  COMFY_LOCAL_SKILL_PENDING_PREFERENCE,
   provisionComfySkill,
   resolveComfySkillResourcePath,
 } from '@/process/services/skills/provisionComfySkill';
@@ -22,7 +23,7 @@ describe('ComfyUI skill provisioning', () => {
   beforeEach(async () => {
     sandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'openh3-comfy-skill-'));
     bundleRoot = path.join(sandbox, 'app-resources', COMFY_LOCAL_SKILL_NAME);
-    userRoot = path.join(sandbox, 'user-skills', COMFY_LOCAL_SKILL_NAME);
+    userRoot = path.join(sandbox, 'user-skills', 'users', 'system_default_user', COMFY_LOCAL_SKILL_NAME);
     preferences = {};
     skills = [];
     await fs.mkdir(path.join(bundleRoot, 'references'), { recursive: true });
@@ -42,6 +43,9 @@ describe('ComfyUI skill provisioning', () => {
     request = vi.fn(async (method: string, endpoint: string, body?: unknown) => {
       if (method === 'GET' && endpoint === '/api/settings/client') return preferences;
       if (method === 'GET' && endpoint === '/api/skills') return skills;
+      if (method === 'GET' && endpoint === '/api/system/current-user') return { id: 'system_default_user' };
+      if (method === 'GET' && endpoint === '/api/skills/paths')
+        return { user_skills_dir: path.join(sandbox, 'user-skills') };
       if (method === 'PUT' && endpoint === '/api/settings/client') {
         Object.assign(preferences, body);
         return;
@@ -247,6 +251,206 @@ describe('ComfyUI skill provisioning', () => {
     expect(request).not.toHaveBeenCalledWith('PUT', expect.anything(), expect.anything());
   });
 
+  it.each(['first import', 'upgrade'])(
+    'recovers ownership after %s succeeds but the final settings write fails',
+    async (stage) => {
+      if (stage === 'upgrade') {
+        await provisionComfySkill(request, bundleRoot);
+        await fs.writeFile(path.join(bundleRoot, 'SKILL.md'), 'Updated managed guidance.');
+      }
+      const original = request.getMockImplementation()!;
+      let failCommit = true;
+      request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+        if (method === 'PUT' && (body as Record<string, unknown>)?.[COMFY_LOCAL_SKILL_PREFERENCE] && failCommit) {
+          failCommit = false;
+          throw new Error('settings write unavailable');
+        }
+        return original(method, endpoint, body);
+      });
+      await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('settings write unavailable');
+      expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toMatchObject({
+        userId: 'system_default_user',
+        location: path.join(userRoot, 'SKILL.md'),
+      });
+      const importCount = request.mock.calls.filter(([method]) => method === 'POST').length;
+      await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('current');
+      expect(request.mock.calls.filter(([method]) => method === 'POST')).toHaveLength(importCount);
+      expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toBeNull();
+      await fs.writeFile(path.join(bundleRoot, 'SKILL.md'), 'Subsequent managed update.');
+      await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('updated');
+      expect(await fs.readFile(path.join(userRoot, 'SKILL.md'), 'utf8')).toBe('Subsequent managed update.');
+    }
+  );
+
+  it('preserves user edits after an interrupted ownership commit', async () => {
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+      if (method === 'PUT' && (body as Record<string, unknown>)?.[COMFY_LOCAL_SKILL_PREFERENCE])
+        throw new Error('settings write unavailable');
+      return original(method, endpoint, body);
+    });
+    await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('settings write unavailable');
+    await fs.writeFile(path.join(userRoot, 'SKILL.md'), 'User changed this after import.');
+    request.mockImplementation(original);
+    request.mockClear();
+    await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('preserved');
+    expect(await fs.readFile(path.join(userRoot, 'SKILL.md'), 'utf8')).toBe('User changed this after import.');
+    expect(preferences[COMFY_LOCAL_SKILL_PREFERENCE]).toBeUndefined();
+    expect(request).not.toHaveBeenCalledWith('POST', expect.anything(), expect.anything());
+  });
+
+  it('recovers an import whose response was lost after the managed files and catalog were committed', async () => {
+    const original = request.getMockImplementation()!;
+    let loseResponse = true;
+    request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+      const result = await original(method, endpoint, body);
+      if (method === 'POST' && loseResponse) {
+        loseResponse = false;
+        throw new Error('import response lost');
+      }
+      return result;
+    });
+    await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('import response lost');
+    expect(preferences[COMFY_LOCAL_SKILL_PREFERENCE]).toBeUndefined();
+    await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('current');
+    expect(request.mock.calls.filter(([method]) => method === 'POST')).toHaveLength(1);
+    expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toBeNull();
+  });
+
+  it.each([false, true])(
+    'recovers an unlisted journalled copy while preserving intervening edits=%s',
+    async (edited) => {
+      const original = request.getMockImplementation()!;
+      let failCatalog = true;
+      request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+        const result = await original(method, endpoint, body);
+        if (method === 'POST' && failCatalog) {
+          failCatalog = false;
+          skills = [];
+          throw new Error('skill catalog write unavailable');
+        }
+        return result;
+      });
+      await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('skill catalog write unavailable');
+      expect(skills).toEqual([]);
+      if (edited) await fs.writeFile(path.join(userRoot, 'SKILL.md'), 'Intervening user edit');
+      await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe(edited ? 'preserved' : 'imported');
+      expect(skills).toHaveLength(edited ? 0 : 1);
+      if (edited) expect(await fs.readFile(path.join(userRoot, 'SKILL.md'), 'utf8')).toBe('Intervening user edit');
+      else expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toBeNull();
+    }
+  );
+
+  it('recovers an owned row when an interrupted replacement removed its directory', async () => {
+    await provisionComfySkill(request, bundleRoot);
+    await fs.writeFile(path.join(bundleRoot, 'SKILL.md'), 'Updated managed guidance.');
+    const original = request.getMockImplementation()!;
+    let interruptReplacement = true;
+    request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+      if (method === 'POST' && interruptReplacement) {
+        interruptReplacement = false;
+        await fs.rm(userRoot, { recursive: true, force: true });
+        throw new Error('skill replacement interrupted');
+      }
+      return original(method, endpoint, body);
+    });
+    await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('skill replacement interrupted');
+    expect(skills).toHaveLength(1);
+    expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toMatchObject({
+      userId: 'system_default_user',
+      location: path.join(userRoot, 'SKILL.md'),
+    });
+    await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('updated');
+    expect(await fs.readFile(path.join(userRoot, 'SKILL.md'), 'utf8')).toBe('Updated managed guidance.');
+    expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toBeNull();
+  });
+
+  it.each(['valid intent', 'no intent', 'different user', 'different target', 'no ownership'])(
+    'handles a missing owned directory with %s without declaring absent content current',
+    async (intent) => {
+      await provisionComfySkill(request, bundleRoot);
+      const stamp = preferences[COMFY_LOCAL_SKILL_PREFERENCE] as {
+        version: string;
+        contentHash: string;
+        location: string;
+      };
+      if (intent !== 'no intent') {
+        preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE] = {
+          ...stamp,
+          userId: intent === 'different user' ? 'user_other' : 'system_default_user',
+          ...(intent === 'different target' ? { location: path.join(sandbox, 'other', 'SKILL.md') } : {}),
+        };
+      }
+      if (intent === 'no ownership') delete preferences[COMFY_LOCAL_SKILL_PREFERENCE];
+      await fs.rm(userRoot, { recursive: true, force: true });
+      request.mockClear();
+      const authorized = intent === 'valid intent';
+      await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe(authorized ? 'updated' : 'preserved');
+      if (authorized) {
+        expect(request).toHaveBeenCalledWith('POST', '/api/skills/import', { skill_path: bundleRoot });
+        expect(await fs.readFile(path.join(userRoot, 'SKILL.md'), 'utf8')).toContain('Run locally.');
+        expect(preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE]).toBeNull();
+      } else {
+        expect(request).not.toHaveBeenCalledWith('POST', expect.anything(), expect.anything());
+        await expect(fs.lstat(userRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    }
+  );
+
+  it('preserves an existing partial tree despite a matching pending import', async () => {
+    await provisionComfySkill(request, bundleRoot);
+    preferences[COMFY_LOCAL_SKILL_PENDING_PREFERENCE] = {
+      ...(preferences[COMFY_LOCAL_SKILL_PREFERENCE] as object),
+      userId: 'system_default_user',
+    };
+    await fs.unlink(path.join(userRoot, 'SKILL.md'));
+    request.mockClear();
+    await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('preserved');
+    expect(request).not.toHaveBeenCalledWith('POST', expect.anything(), expect.anything());
+    expect(await fs.readFile(path.join(userRoot, 'references', 'h3.md'), 'utf8')).toBe('Atomic component sets.');
+  });
+
+  it.each(['replacement location', 'different user'])(
+    'does not adopt an interrupted import after a %s change',
+    async (change) => {
+      const original = request.getMockImplementation()!;
+      request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+        if (method === 'PUT' && (body as Record<string, unknown>)?.[COMFY_LOCAL_SKILL_PREFERENCE])
+          throw new Error('settings write unavailable');
+        return original(method, endpoint, body);
+      });
+      await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('settings write unavailable');
+      if (change === 'replacement location') {
+        const replacement = path.join(sandbox, 'replacement');
+        await fs.cp(userRoot, replacement, { recursive: true });
+        skills[0].location = path.join(replacement, 'SKILL.md');
+      }
+      request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+        if (change === 'different user' && endpoint === '/api/system/current-user') return { id: 'user_other' };
+        return original(method, endpoint, body);
+      });
+      request.mockClear();
+      await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('preserved');
+      expect(preferences[COMFY_LOCAL_SKILL_PREFERENCE]).toBeUndefined();
+      expect(request).not.toHaveBeenCalledWith('POST', expect.anything(), expect.anything());
+    }
+  );
+
+  it('does not import before the durable intent is saved or overwrite an unindexed managed target', async () => {
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method: string, endpoint: string, body?: unknown) => {
+      if (method === 'PUT') throw new Error('intent write unavailable');
+      return original(method, endpoint, body);
+    });
+    await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('intent write unavailable');
+    expect(request).not.toHaveBeenCalledWith('POST', expect.anything(), expect.anything());
+    request.mockImplementation(original);
+    await fs.mkdir(userRoot, { recursive: true });
+    await fs.writeFile(path.join(userRoot, 'SKILL.md'), 'Unindexed user instructions');
+    await expect(provisionComfySkill(request, bundleRoot)).resolves.toBe('preserved');
+    expect(await fs.readFile(path.join(userRoot, 'SKILL.md'), 'utf8')).toBe('Unindexed user instructions');
+  });
+
   it.each(['SKILL.md', 'references/h3.md'])(
     'updates unchanged app-owned content when bundle %s changes',
     async (file) => {
@@ -347,10 +551,15 @@ describe('ComfyUI skill provisioning', () => {
     request.mockImplementation(async (method: string, endpoint: string) => {
       if (method === 'GET' && endpoint === '/api/settings/client') return {};
       if (method === 'GET' && endpoint === '/api/skills') return [];
+      if (method === 'GET' && endpoint === '/api/system/current-user') return { id: 'system_default_user' };
+      if (method === 'GET' && endpoint === '/api/skills/paths')
+        return { user_skills_dir: path.join(sandbox, 'user-skills') };
       if (method === 'POST') return { skill_name: COMFY_LOCAL_SKILL_NAME };
     });
     await expect(provisionComfySkill(request, bundleRoot)).rejects.toThrow('could not be verified');
-    expect(request).not.toHaveBeenCalledWith('PUT', expect.anything(), expect.anything());
+    expect(
+      request.mock.calls.filter(([method, , body]) => method === 'PUT' && body?.[COMFY_LOCAL_SKILL_PREFERENCE])
+    ).toEqual([]);
   });
 
   it('recovers a removed app skill by importing the bundled instructions again', async () => {
