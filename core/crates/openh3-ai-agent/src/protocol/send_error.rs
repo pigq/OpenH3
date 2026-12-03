@@ -751,7 +751,37 @@ fn classify_agent_lifecycle(lower: &str) -> Option<ClassifiedError> {
     None
 }
 
+/// Recognize the exact transport failure observed from an upstream Responses stream.
+/// Prefixes are local error wrappers; arbitrary provider text is not a match.
+pub(crate) fn is_upstream_http2_stream_failure(detail: &str) -> bool {
+    let normalized = detail.trim().to_ascii_lowercase();
+    let mut detail = normalized.as_str();
+    loop {
+        match [
+            "aionrs agent error: ",
+            "api error: ",
+            "sse parse error: ",
+            "provider error: ",
+        ]
+        .into_iter()
+        .find_map(|prefix| detail.strip_prefix(prefix))
+        {
+            Some(stripped) => detail = stripped,
+            None => return detail == "upstream http/2 stream failed",
+        }
+    }
+}
+
 fn classify_provider_text(lower: &str) -> Option<ClassifiedError> {
+    if is_upstream_http2_stream_failure(lower) {
+        return Some(provider_error(
+            "The model provider returned a server error",
+            AgentErrorCode::UserLlmProviderGatewayError,
+            true,
+            AgentErrorResolutionKind::Retry,
+            None,
+        ));
+    }
     if contains_sso_expired_auth_signature(lower) {
         return Some(provider_error(
             "The model provider rejected the request",
@@ -1215,6 +1245,30 @@ mod tests {
     use super::*;
     use openh3_api_types::{AgentErrorResolutionKind, AgentErrorResolutionTarget};
     use serde_json::json;
+
+    #[test]
+    fn exact_upstream_http2_stream_failure_has_gateway_classification() {
+        for detail in [
+            "Upstream HTTP/2 stream failed",
+            "upstream http/2 stream FAILED",
+            "Aionrs agent error: API error: Upstream HTTP/2 stream failed",
+            "SSE parse error: Upstream HTTP/2 stream failed",
+        ] {
+            let classified = classify_upstream_detail(detail);
+            assert_eq!(classified.code(), Some(AgentErrorCode::UserLlmProviderGatewayError));
+            assert_eq!(classified.stream_error().retryable, Some(true));
+        }
+        for detail in [
+            "401: Upstream HTTP/2 stream failed",
+            "Authentication failed: Upstream HTTP/2 stream failed",
+            "Upstream HTTP/2 stream failed: invalid request",
+        ] {
+            assert_ne!(
+                classify_upstream_detail(detail).code(),
+                Some(AgentErrorCode::UserLlmProviderGatewayError)
+            );
+        }
+    }
 
     #[test]
     fn managed_control_failures_preserve_classification_across_factory_and_legacy_text_paths() {
