@@ -105,7 +105,7 @@ it('keeps the verified file identity when the portable worker already wrote the 
   });
   expect(fs.statSync(plan.workflowPath).mtimeMs).toBe(verifiedMtime);
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 function fixture() {
   const events: string[] = [];
   const runCommand = vi.fn<ComfyInstallCommandRunner>(async (_file, args, options) => {
