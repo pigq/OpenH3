@@ -16,7 +16,6 @@ use aion_tools::edit::EditTool;
 use aion_tools::exec_command::ExecCommandTool;
 use aion_tools::file_cache::FileStateCache;
 use aion_tools::glob::GlobTool;
-use aion_tools::grep::GrepTool;
 use aion_tools::read::ReadTool;
 use aion_tools::registry::ToolRegistry;
 use aion_tools::tool_search::ToolSearchTool;
@@ -35,6 +34,9 @@ use crate::skill_tool::SkillTool;
 use crate::spawn_tool::SpawnTool;
 use crate::spawner::AgentSpawner;
 use crate::tool_policy::ToolPolicy;
+
+pub(crate) mod grep;
+use grep::GrepTool;
 
 /// Result of bootstrapping an agent engine with all features initialized.
 pub struct BootstrapResult {

@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::bootstrap::grep::GrepTool;
 use aion_config::config::Config;
 use aion_providers::LlmProvider;
 use aion_tools::edit::EditTool;
 use aion_tools::exec_command::ExecCommandTool;
 use aion_tools::glob::GlobTool;
-use aion_tools::grep::GrepTool;
 use aion_tools::read::ReadTool;
 use aion_tools::registry::ToolRegistry;
 use aion_tools::write::WriteTool;
