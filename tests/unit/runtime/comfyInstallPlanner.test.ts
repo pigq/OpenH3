@@ -270,6 +270,111 @@ describe('shipped catalog and automatic installation', () => {
     expect(plan.bindings).toEqual(profile.bindings);
     expect(plan.environment).toEqual(profile.environment);
   });
+  it('repairs only the explicitly selected environment when unrelated application inventory is unreadable', async () => {
+    const initial = await planner().build('initial', { action: 'request', family: 'z-image', intent: 'install' });
+    fs.mkdirSync(path.dirname(initial.workflowPath), { recursive: true });
+    fs.writeFileSync(initial.workflowPath, `${JSON.stringify(initial.workflow, null, 2)}\n`);
+    const profile = asProfile(initial);
+    const original = structuredClone(profile);
+    const unreadableApplicationRoot = path.join(root, 'unrelated-app-data-file');
+    fs.writeFileSync(unreadableApplicationRoot, 'not a traversable directory');
+    const roots = vi.fn(() => [path.join(root, 'unrelated-model-root')]);
+    const applicationRoots = vi.fn(() => [unreadableApplicationRoot]);
+    const endpoints = vi.fn(() => ['http://127.0.0.1:19999']);
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }));
+    const p = planner({ roots, applicationRoots, endpoints, fetchImpl });
+    const repaired = await p.build(
+      'repair-selected',
+      {
+        action: 'request',
+        family: 'z-image',
+        intent: 'repair',
+        profileId: profile.id,
+      },
+      [profile]
+    );
+    expect(repaired).toMatchObject({
+      id: profile.id,
+      repair: true,
+      environment: profile.environment,
+      components: profile.components,
+    });
+    expect(p.probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        root: profile.environment.root,
+        python: profile.environment.python,
+        baseUrl: profile.environment.baseUrl,
+      })
+    );
+    expect(roots).not.toHaveBeenCalled();
+    expect(applicationRoots).not.toHaveBeenCalled();
+    expect(endpoints).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(profile).toEqual(original);
+    for (const intent of ['install', 'install-other', 'repair'] as const) {
+      await expect(
+        planner({ applicationRoots, fetchImpl }).build(
+          `unscoped-${intent}`,
+          { action: 'request', family: 'z-image', intent },
+          intent === 'repair' ? [profile] : []
+        )
+      ).rejects.toThrow('COMFY_INVENTORY_SCAN_INCOMPLETE');
+    }
+  });
+  it('does not replace a missing explicit repair target with another registered profile', async () => {
+    const initial = await planner().build('initial', { action: 'request', family: 'z-image', intent: 'install' });
+    const profile = asProfile(initial);
+    const p = planner();
+    await expect(
+      p.build(
+        'missing-selected',
+        {
+          action: 'request',
+          family: 'z-image',
+          intent: 'repair',
+          profileId: 'removed-selected-profile',
+        },
+        [profile]
+      )
+    ).rejects.toThrow('COMFY_DETECTION_INCOMPLETE:REPAIR_PROFILE_NOT_FOUND');
+    expect(p.probe).not.toHaveBeenCalled();
+    expect(p.prepareRuntime).not.toHaveBeenCalled();
+  });
+  it.each(['workflow-hash', 'hardware', 'nonlocal-endpoint'] as const)(
+    'keeps selected repair %s checks when global discovery is unnecessary',
+    async (failure) => {
+      const initial = await planner().build('initial', { action: 'request', family: 'z-image', intent: 'install' });
+      fs.mkdirSync(path.dirname(initial.workflowPath), { recursive: true });
+      fs.writeFileSync(initial.workflowPath, `${JSON.stringify(initial.workflow, null, 2)}\n`);
+      const profile = asProfile(initial);
+      const original = structuredClone(profile);
+      const unreadableApplicationRoot = path.join(root, 'unrelated-app-data-file');
+      fs.writeFileSync(unreadableApplicationRoot, 'not a traversable directory');
+      const report = hardware();
+      if (failure === 'workflow-hash') fs.appendFileSync(profile.workflowPath, ' ');
+      if (failure === 'hardware') report.machine.gpuStatus = 'unknown';
+      if (failure === 'nonlocal-endpoint') profile.environment.baseUrl = 'http://198.51.100.7:8188';
+      const p = planner({ applicationRoots: () => [unreadableApplicationRoot], probe: async () => report });
+      const attempt = p.build(
+        'invalid-selected',
+        {
+          action: 'request',
+          family: 'z-image',
+          intent: 'repair',
+          profileId: profile.id,
+        },
+        [profile]
+      );
+      if (failure === 'workflow-hash') await expect(attempt).rejects.toThrow('COMFY_REPAIR_WORKFLOW_HASH_MISMATCH');
+      else if (failure === 'hardware') await expect(attempt).rejects.toThrow('COMFY_DETECTION_INCOMPLETE:GPU_PROBE');
+      else await expect(attempt).rejects.toThrow('A local ComfyUI endpoint is required');
+      expect(profile).toEqual(
+        failure === 'nonlocal-endpoint'
+          ? { ...original, environment: { ...original.environment, baseUrl: 'http://198.51.100.7:8188' } }
+          : original
+      );
+    }
+  );
   it('does not conflate failed hardware detection with a confirmed unsupported device', async () => {
     const failed = hardware();
     failed.machine.gpuStatus = 'unknown';
