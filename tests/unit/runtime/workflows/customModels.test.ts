@@ -190,9 +190,14 @@ describe('registered models outside the bundled catalog', () => {
           arguments: { action: 'prepare', profileId: text.id },
         },
       });
-      expect(result.nextAction?.instruction).toMatch(/resolve.*original unchanged input/i);
+      expect(result.nextAction?.instruction).toMatch(/resolve.*original requirements.*model-supported input/i);
       expect(result.nextAction?.instruction).toMatch(/model guide.*actual.*schema.*register/i);
       expect(result.nextAction?.instruction).toMatch(/same.*weights.*precision/i);
+      expect(result.nextAction?.instruction).toMatch(/exclusions.*supported prompt.*disclos/i);
+      expect(result.nextAction?.instruction).toMatch(/explicit conditioning\/CFG/i);
+      expect(result.nextAction?.instruction).toMatch(
+        /no separate negative-conditioning mechanism was explicitly required/i
+      );
       expect(result.nextAction?.instruction).toMatch(/real user generation.*no separate smoke.*adopt-repair/i);
       expect(result.nextAction?.instruction).toMatch(/do not ask the user to construct/i);
       expect(prepare).not.toHaveBeenCalled();

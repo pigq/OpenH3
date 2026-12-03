@@ -120,9 +120,13 @@ describe('generic ComfyUI MCP tools', () => {
       expect(z.object(resolution.schema).safeParse({ action: 'prepare-reference' }).success).toBe(false);
       const generation = registered.get(`${prefix}_comfy_generate`)!.description;
       expect(generation).toMatch(/negative prompt/i);
+      expect(generation).toMatch(/exclusions.*supported prompt.*disclos/i);
+      expect(generation).toMatch(/explicit.*conditioning\/CFG/);
+      expect(generation).toMatch(/no separate negative-conditioning mechanism was explicitly required/i);
       expect(generation).toMatch(/do not.*drop.*reference/i);
       const profiles = registered.get(`${prefix}_comfy_profiles`)!.description;
       expect(profiles).toMatch(/ordinary.*rout.*do not require.*adopt-repair/i);
+      expect(resolution.description).toMatch(/negative.content constraints.*explicit conditioning\/CFG/i);
       expect(serverOptions.instructions).not.toContain('Generate through the selected registered profile.');
     }
   );

@@ -8739,13 +8739,1747 @@
         "additionalComponents": [],
         "additionalBytes": 0
       }
+    },
+    {
+      "id": "h3-matlowai-fused-int8-identity-style-r2v-api-v1",
+      "candidateId": "h3-matlowai-existing-bundle-discovery",
+      "family": "h3",
+      "status": "discovery-only",
+      "verifiedOnThisMachine": false,
+      "capabilities": ["reference-to-video", "native-audio"],
+      "requiredNodes": [
+        {
+          "id": "comfyui-core",
+          "version": "40c4fcdf513a4523e39d54a9d391908af8df8171"
+        },
+        {
+          "id": "comfyui-mainodes",
+          "version": "f4868b4a08e8a504ce86db54a17961d399ffa2bc"
+        },
+        {
+          "id": "h3-sla-node",
+          "version": "fd26ffb89dee294ca740a59632e5b3423b9a9d2a"
+        },
+        {
+          "id": "comfyui-kjnodes",
+          "version": "d3cfe21625e5170126ce06fbfcfe1d88108688c3"
+        }
+      ],
+      "requiredClassTypes": [
+        "BasicGuider",
+        "BasicScheduler",
+        "CLIPLoader",
+        "ComfyMathExpression",
+        "CreateVideo",
+        "H3SLAAttention",
+        "KSamplerSelect",
+        "LoadImage",
+        "MiniMaxChunkFeedForward",
+        "MiniMaxH3ReferenceToVideo",
+        "MiniMaxH3SigmaShift",
+        "PrimitiveFloat",
+        "PrimitiveStringMultiline",
+        "RandomNoise",
+        "SamplerCustomAdvanced",
+        "SaveVideo",
+        "UNETLoader",
+        "VAEDecode",
+        "VAEDecodeAudio",
+        "VAELoader"
+      ],
+      "components": [
+        {
+          "role": "diffusion",
+          "path": "models/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "repository": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot",
+          "revision": "8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3",
+          "sizeBytes": 20980178976,
+          "sha256": "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "url": "https://huggingface.co/MATLOWAI/minimax-h3-fused-turbo-int8-convrot/resolve/8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "directory": "diffusion_models"
+        },
+        {
+          "role": "video-vae",
+          "path": "models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+          "repository": "Kijai/MiniMax-H3-experimental",
+          "revision": "43680538b2fc75274b1852b41b1e9cc7956b5dfb",
+          "sizeBytes": 3171670912,
+          "sha256": "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "url": "https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/43680538b2fc75274b1852b41b1e9cc7956b5dfb/minimax_h3_video_vae_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_video_vae_int8_convrot.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "audio-vae",
+          "path": "models/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 605254808,
+          "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_audio_vae_fp32.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "text-encoder",
+          "path": "models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 15687142551,
+          "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "identityRole": "base",
+          "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "directory": "text_encoders"
+        }
+      ],
+      "graph": {
+        "1": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "<Picture 1> supplies the subject identity and appearance. <Picture 2> supplies the scene, composition and visual style. Describe the requested action, camera and timing here. Preserve every user prohibition as model-supported affirmative instructions and retain the original avoidance list in this prompt. Ordered prompt roles do not provide independently weighted identity/style control or guarantee fidelity."
+          }
+        },
+        "92": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["130", 0],
+            "format": "auto",
+            "codec": "auto",
+            "filename_prefix": "video/h3_identity_style_r2v"
+          }
+        },
+        "119": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+          }
+        },
+        "120": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+          }
+        },
+        "121": {
+          "class_type": "VAEDecodeAudio",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["120", 0]
+          }
+        },
+        "122": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["119", 0]
+          }
+        },
+        "124": {
+          "class_type": "BasicScheduler",
+          "inputs": {
+            "model": ["142", 0],
+            "scheduler": "simple",
+            "steps": 4,
+            "denoise": 1
+          }
+        },
+        "125": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": ["129", 0],
+            "guider": ["126", 0],
+            "sampler": ["135", 0],
+            "sigmas": ["124", 0],
+            "latent_image": ["131", 1]
+          }
+        },
+        "126": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "model": ["142", 0],
+            "conditioning": ["131", 0]
+          }
+        },
+        "127": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "weight_dtype": "default"
+          }
+        },
+        "128": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "type": "minimax",
+            "device": "default"
+          }
+        },
+        "129": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": 42
+          }
+        },
+        "130": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "images": ["122", 0],
+            "audio": ["121", 0],
+            "fps": 24,
+            "bit_depth": 8
+          }
+        },
+        "131": {
+          "class_type": "MiniMaxH3ReferenceToVideo",
+          "inputs": {
+            "clip": ["128", 0],
+            "vae": ["119", 0],
+            "audio_vae": ["120", 0],
+            "prompt": ["1", 0],
+            "width": 1024,
+            "height": 576,
+            "length": ["132", 1],
+            "ref_image_size": "match",
+            "ref_images.ref_image_0": ["901", 0],
+            "ref_images.ref_image_1": ["903", 0]
+          }
+        },
+        "132": {
+          "class_type": "ComfyMathExpression",
+          "inputs": {
+            "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+            "values.a": ["133", 0]
+          }
+        },
+        "133": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 10
+          }
+        },
+        "135": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "res_multistep"
+          }
+        },
+        "142": {
+          "class_type": "MiniMaxH3SigmaShift",
+          "inputs": {
+            "model": ["900", 0],
+            "shift_video": 12,
+            "shift_audio": 3
+          }
+        },
+        "900": {
+          "class_type": "H3SLAAttention",
+          "inputs": {
+            "model": ["902", 0],
+            "sparsity_ratio": 0.9,
+            "block_size": "64",
+            "min_seq_len": 8192,
+            "dense_last_steps": 0,
+            "protect_audio": true,
+            "enabled": true
+          }
+        },
+        "901": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "identity_reference.png"
+          }
+        },
+        "902": {
+          "class_type": "MiniMaxChunkFeedForward",
+          "inputs": {
+            "model": ["127", 0],
+            "chunks": 4,
+            "seq_threshold": 4096
+          }
+        },
+        "903": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "style_reference.png"
+          }
+        }
+      },
+      "graphSha256": "0d55db9eb2c6d2fcaccf6fdc38cf1939bd31a4965c031290b2cc9ce64ec999bc",
+      "graphSerialization": "UTF-8 JSON.stringify(graph, null, 2) + LF",
+      "bindings": {
+        "prompt": [
+          {
+            "nodeId": "1",
+            "input": "value"
+          }
+        ],
+        "durationSeconds": [
+          {
+            "nodeId": "133",
+            "input": "value"
+          }
+        ],
+        "seed": [
+          {
+            "nodeId": "129",
+            "input": "noise_seed"
+          }
+        ],
+        "outputPrefix": [
+          {
+            "nodeId": "92",
+            "input": "filename_prefix"
+          }
+        ],
+        "image": [
+          {
+            "nodeId": "901",
+            "input": "image"
+          },
+          {
+            "nodeId": "903",
+            "input": "image"
+          }
+        ],
+        "width": [
+          {
+            "nodeId": "131",
+            "input": "width"
+          }
+        ],
+        "height": [
+          {
+            "nodeId": "131",
+            "input": "height"
+          }
+        ]
+      },
+      "defaults": {
+        "durationSeconds": 4,
+        "width": 1024,
+        "height": 576,
+        "seed": 42
+      },
+      "smokeInput": {
+        "prompt": "<Picture 1> defines the subject appearance. <Picture 2> defines the scene and style. The subject slowly turns toward the camera in one continuous shot; stable appearance, clear face, quiet room tone.",
+        "durationSeconds": 4,
+        "width": 1024,
+        "height": 576,
+        "seed": 42
+      },
+      "smokeRequirements": [
+        "Supply exactly two actual image references in order: identity (Picture 1), then style/scene (Picture 2). Both LoadImage paths must reach the saved output.",
+        "Validate the current runtime schemas before GPU work. The frame transform uses ComfyMathExpression INT output 1 on the 17k+5 frame grid at 24 fps. Ten requested seconds produce 243 source frames (10.125 seconds) before separately verified delivery trimming.",
+        "This positive-only BasicGuider graph has no native negative conditioning. Preserve every avoidance requirement through affirmative prompt instructions and the original avoidance list in the prompt, with disclosure. Do not pass an unbound negativePrompt field or claim a separate CFG branch.",
+        "Inspect the actual output for subject appearance, scene/style use and requested motion. Semantic input slots describe ordered consumption, not independent control or guaranteed identity fidelity. No execution evidence is inherited from another graph.",
+        "Installed SLA attention nodes do not prove that accelerated kernels import or execute. Inspect actual runtime diagnostics; this recipe preserves the existing graph and does not establish Triton/SLA availability, throughput, free memory or successful sampling."
+      ],
+      "derivation": {
+        "method": "OpenH3-authored two-reference specialization of the pinned embedded API baseline. Adds a second independently connected LoadImage, binds exact width/height directly on MiniMaxH3ReferenceToVideo, removes the unused resolution/seed-display nodes, and preserves the baseline model, sampler, native audio and INT seconds-to-frame transform. No runtime source, model weights, QA profile or output is copied.",
+        "originalTemplate": {
+          "path": "workflows/lowvram/05_ref2va_4step_sla_lowvram.api.json",
+          "format": "api",
+          "sizeBytes": 4737,
+          "sha256": "c3bf8dc9bb5d8265648f5a49d31c4323a1f132206ddc3a4230c4e5e07bd979c4",
+          "repository": "OpenH3 bundled h3EmbeddedWorkflows.json",
+          "revision": "sha256:c3bf8dc9bb5d8265648f5a49d31c4323a1f132206ddc3a4230c4e5e07bd979c4",
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F05_ref2va_4step_sla_lowvram.api.json"
+        },
+        "parentRecipe": {
+          "id": "h3-matlowai-fused-int8-r2v-api-v1",
+          "graphSha256": "b8889f2919f64ddd75f6c9fda35cfcaea4b44d54d600fb16e0b8a49f3cef5d6e"
+        },
+        "schemaSources": [
+          {
+            "path": "comfy_extras/nodes_minimax_h3.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_minimax_h3.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "33cb3cd5cec07ccdbacb244e0d1f141abc9959553b746e55756058afd3713a09",
+            "sizeBytes": 30235,
+            "classes": [
+              {
+                "name": "MiniMaxH3ReferenceToVideo",
+                "sha256": "47df0d6d13cb02aa4f69b50a7f8d0f6c1639c1fb5e0f69bf8fc57dd4cb752db8",
+                "utf8Bytes": 7454,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              },
+              {
+                "name": "MiniMaxH3SigmaShift",
+                "sha256": "0f731585cc1a9c87a3e54341757c4cf4e490d1d4718ecf458bd2b9f4378af63f",
+                "utf8Bytes": 1839,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              }
+            ]
+          },
+          {
+            "path": "comfy_extras/nodes_math.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_math.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "073b822a7c39f2320e9de91a4bc941d2078c79024bd65e9dd9e05e3a3ffaa153",
+            "sizeBytes": 3737
+          }
+        ],
+        "runtimeSchemaEvidence": {
+          "scope": "Read-only schema observation on one Windows runtime; not portable execution verification",
+          "capturedAt": "2026-12-02T16:33:29.792825+08:00",
+          "coreRevision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+          "note": "The actual complete nodes_minimax_h3.py contains unrelated local modifications. Its MiniMaxH3ReferenceToVideo and MiniMaxH3SigmaShift class blocks exactly match pinned official upstream after newline normalization. Do not claim the entire actual source file equals upstream.",
+          "schemaSha256": "3050ae3b73e9cf9b81caf33d2f7db6894fbc4bdcae139243586ec2d9b682f7bb",
+          "projection": "Only required/optional input types, structural limits, output types and output-node markers are retained. Dynamic model dropdowns are narrowed to the pinned graph values; bound LoadImage filename dropdown is normalized to STRING exactly as validationRegistry does before uploads. This schema snapshot is not proof of runtime/kernel execution.",
+          "testFixture": "tests/unit/runtime/workflows/h3SchemaFixture.json"
+        },
+        "structuralValidation": "Every executed class, linked output type, ordered reference output path and bound parameter is checked against the captured runtime schema. Runtime/kernel execution and visual fidelity remain unverified."
+      },
+      "workflowMetadata": {
+        "id": "h3-matlowai-fused-int8-identity-style-r2v-api-v1",
+        "revision": "0d55db9eb2c6d2fcaccf6fdc38cf1939bd31a4965c031290b2cc9ce64ec999bc",
+        "tasks": ["reference-to-video"],
+        "inputs": [
+          {
+            "role": "identity",
+            "type": "image",
+            "minCount": 1,
+            "maxCount": 1,
+            "binding": "image",
+            "bindingIndex": 0
+          },
+          {
+            "role": "style",
+            "type": "image",
+            "minCount": 1,
+            "maxCount": 1,
+            "binding": "image",
+            "bindingIndex": 1
+          }
+        ],
+        "adapter": "native",
+        "preparation": "pending",
+        "source": {
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F05_ref2va_4step_sla_lowvram.api.json",
+          "sha256": "c3bf8dc9bb5d8265648f5a49d31c4323a1f132206ddc3a4230c4e5e07bd979c4"
+        },
+        "evidence": [
+          {
+            "kind": "recipe",
+            "workflowHash": "0d55db9eb2c6d2fcaccf6fdc38cf1939bd31a4965c031290b2cc9ce64ec999bc",
+            "checkedAt": "2026-12-02T11:35:23.036Z",
+            "inputRoles": ["identity", "style"]
+          }
+        ]
+      },
+      "preparation": {
+        "policy": "with-base",
+        "sharedComponentHashes": [
+          "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+        ],
+        "additionalComponents": [],
+        "additionalBytes": 0
+      }
+    },
+    {
+      "id": "h3-matlowai-fused-int8-t2v-exact-canvas-api-v1",
+      "candidateId": "h3-matlowai-existing-bundle-discovery",
+      "family": "h3",
+      "status": "discovery-only",
+      "verifiedOnThisMachine": false,
+      "capabilities": ["text-to-video", "native-audio"],
+      "requiredNodes": [
+        {
+          "id": "comfyui-core",
+          "version": "40c4fcdf513a4523e39d54a9d391908af8df8171"
+        },
+        {
+          "id": "comfyui-mainodes",
+          "version": "f4868b4a08e8a504ce86db54a17961d399ffa2bc"
+        },
+        {
+          "id": "h3-sla-node",
+          "version": "fd26ffb89dee294ca740a59632e5b3423b9a9d2a"
+        },
+        {
+          "id": "comfyui-kjnodes",
+          "version": "d3cfe21625e5170126ce06fbfcfe1d88108688c3"
+        }
+      ],
+      "requiredClassTypes": [
+        "BasicGuider",
+        "BasicScheduler",
+        "CLIPLoader",
+        "ComfyMathExpression",
+        "CreateVideo",
+        "H3SLAAttention",
+        "KSamplerSelect",
+        "MiniMaxChunkFeedForward",
+        "MiniMaxH3ImageToVideo",
+        "MiniMaxH3SigmaShift",
+        "PrimitiveFloat",
+        "PrimitiveStringMultiline",
+        "RandomNoise",
+        "SamplerCustomAdvanced",
+        "SaveVideo",
+        "UNETLoader",
+        "VAEDecode",
+        "VAEDecodeAudio",
+        "VAELoader"
+      ],
+      "components": [
+        {
+          "role": "diffusion",
+          "path": "models/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "repository": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot",
+          "revision": "8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3",
+          "sizeBytes": 20980178976,
+          "sha256": "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "url": "https://huggingface.co/MATLOWAI/minimax-h3-fused-turbo-int8-convrot/resolve/8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "directory": "diffusion_models"
+        },
+        {
+          "role": "video-vae",
+          "path": "models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+          "repository": "Kijai/MiniMax-H3-experimental",
+          "revision": "43680538b2fc75274b1852b41b1e9cc7956b5dfb",
+          "sizeBytes": 3171670912,
+          "sha256": "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "url": "https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/43680538b2fc75274b1852b41b1e9cc7956b5dfb/minimax_h3_video_vae_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_video_vae_int8_convrot.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "audio-vae",
+          "path": "models/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 605254808,
+          "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_audio_vae_fp32.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "text-encoder",
+          "path": "models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 15687142551,
+          "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "identityRole": "base",
+          "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "directory": "text_encoders"
+        }
+      ],
+      "graph": {
+        "1": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "PASTE YOUR PROMPT HERE. Use the MiniMax-H3 prompt contract (integrated_multimodal_description / overall_soundscape / non_diegetic_music). The previews in this repo were made with a ten-shot subway prompt posted by a community member; it is not redistributed here."
+          },
+          "_meta": {
+            "title": "PROMPT (feeds every stage)"
+          }
+        },
+        "92": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["130", 0],
+            "format": "auto",
+            "codec": "auto",
+            "filename_prefix": "video/lowvram_01_reference_4step_sla"
+          },
+          "_meta": {
+            "title": "Save Video"
+          }
+        },
+        "119": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+          }
+        },
+        "120": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+          }
+        },
+        "121": {
+          "class_type": "VAEDecodeAudio",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["120", 0]
+          }
+        },
+        "122": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["119", 0]
+          }
+        },
+        "124": {
+          "class_type": "BasicScheduler",
+          "inputs": {
+            "model": ["142", 0],
+            "scheduler": "simple",
+            "steps": 4,
+            "denoise": 1
+          }
+        },
+        "125": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": ["129", 0],
+            "guider": ["126", 0],
+            "sampler": ["135", 0],
+            "sigmas": ["124", 0],
+            "latent_image": ["131", 1]
+          }
+        },
+        "126": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "model": ["142", 0],
+            "conditioning": ["131", 0]
+          }
+        },
+        "127": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "weight_dtype": "default"
+          }
+        },
+        "128": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "type": "minimax",
+            "device": "default"
+          }
+        },
+        "129": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": 42
+          }
+        },
+        "130": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "images": ["122", 0],
+            "audio": ["121", 0],
+            "fps": 24,
+            "bit_depth": 8
+          }
+        },
+        "131": {
+          "class_type": "MiniMaxH3ImageToVideo",
+          "inputs": {
+            "prompt": ["1", 0],
+            "width": 1024,
+            "height": 576,
+            "length": ["132", 1],
+            "clip": ["128", 0],
+            "vae": ["119", 0]
+          }
+        },
+        "132": {
+          "class_type": "ComfyMathExpression",
+          "inputs": {
+            "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+            "values.a": ["133", 0]
+          }
+        },
+        "133": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 10
+          }
+        },
+        "135": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "res_multistep"
+          }
+        },
+        "142": {
+          "class_type": "MiniMaxH3SigmaShift",
+          "inputs": {
+            "model": ["900", 0],
+            "shift_video": 12,
+            "shift_audio": 3
+          }
+        },
+        "900": {
+          "class_type": "H3SLAAttention",
+          "inputs": {
+            "model": ["901", 0],
+            "sparsity_ratio": 0.9,
+            "block_size": "64",
+            "min_seq_len": 8192,
+            "dense_last_steps": 0,
+            "protect_audio": true,
+            "enabled": true
+          },
+          "_meta": {
+            "title": "H3 SLA Attention 0.9/64 (their graph)"
+          }
+        },
+        "901": {
+          "class_type": "MiniMaxChunkFeedForward",
+          "inputs": {
+            "model": ["127", 0],
+            "chunks": 4,
+            "seq_threshold": 4096
+          },
+          "_meta": {
+            "title": "LOW VRAM: chunk the feed-forward over the sequence (exact; KJNodes)"
+          }
+        }
+      },
+      "graphSha256": "48a13f69d446bc65f5fa5143fd1732c6e1210e8c9d394a57f44b68c1633fd3e3",
+      "graphSerialization": "UTF-8 JSON.stringify(graph, null, 2) + LF",
+      "bindings": {
+        "prompt": [
+          {
+            "nodeId": "1",
+            "input": "value"
+          }
+        ],
+        "durationSeconds": [
+          {
+            "nodeId": "133",
+            "input": "value"
+          }
+        ],
+        "seed": [
+          {
+            "nodeId": "129",
+            "input": "noise_seed"
+          }
+        ],
+        "outputPrefix": [
+          {
+            "nodeId": "92",
+            "input": "filename_prefix"
+          }
+        ],
+        "width": [
+          {
+            "nodeId": "131",
+            "input": "width"
+          }
+        ],
+        "height": [
+          {
+            "nodeId": "131",
+            "input": "height"
+          }
+        ]
+      },
+      "defaults": {
+        "durationSeconds": 4,
+        "seed": 42,
+        "width": 1024,
+        "height": 576
+      },
+      "smokeInput": {
+        "prompt": "A red ceramic cup on a wooden table in soft daylight, one continuous shot; quiet room tone.",
+        "durationSeconds": 4,
+        "seed": 42,
+        "width": 1024,
+        "height": 576
+      },
+      "smokeRequirements": [
+        "Preserve requested width/height through direct scalar bindings. Dimensions must be multiples of 32. Decode actual output to verify the canvas on this runtime; local node modifications can change execution behavior.",
+        "Keep the pinned seconds-to-INT-frame path on the 17k+5 grid at 24 fps. Ten requested seconds produce 243 source frames (10.125 seconds); exact delivery trimming is a separate output operation.",
+        "BasicGuider has positive conditioning only. Preserve every exclusion as model-supported prompt instructions and retain the original list with disclosure; do not send an unbound negativePrompt or claim a separate CFG channel.",
+        "SLA node availability is not kernel execution evidence. Validate actual runtime dependencies, free memory, moving frames and audio before marking this route verified."
+      ],
+      "derivation": {
+        "method": "Exact-canvas parameter specialization of the pinned embedded API recipe. Replaces ResolutionSelector with direct width/height scalar bindings and removes its unused display node. Preserves every model, reference input, sampler, native audio path and INT seconds-to-frame transform. No new model files or runtime source patches are required.",
+        "originalTemplate": {
+          "path": "workflows/lowvram/01_reference_4step_sla_lowvram.api.json",
+          "format": "api",
+          "sizeBytes": 4139,
+          "sha256": "f622f57e30056f45355079203e7d3fc6ea4db60451686293d1eda47c9f471487",
+          "repository": "OpenH3 bundled h3EmbeddedWorkflows.json",
+          "revision": "sha256:f622f57e30056f45355079203e7d3fc6ea4db60451686293d1eda47c9f471487",
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F01_reference_4step_sla_lowvram.api.json"
+        },
+        "parentRecipe": {
+          "id": "h3-matlowai-fused-int8-t2v-api-v1",
+          "graphSha256": "77a71218d9452ee84bbaaf40a84811001082882278ef37936bbf6806afe11519"
+        },
+        "schemaSources": [
+          {
+            "path": "comfy_extras/nodes_minimax_h3.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_minimax_h3.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "33cb3cd5cec07ccdbacb244e0d1f141abc9959553b746e55756058afd3713a09",
+            "sizeBytes": 30235,
+            "classes": [
+              {
+                "name": "MiniMaxH3ImageToVideo",
+                "sha256": "d1bdf3f8c66ef20ff11c35203d2c266a88dcf8cc00c65dbb0aea2b1dd16befd6",
+                "utf8Bytes": 2344,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              },
+              {
+                "name": "MiniMaxH3SigmaShift",
+                "sha256": "0f731585cc1a9c87a3e54341757c4cf4e490d1d4718ecf458bd2b9f4378af63f",
+                "utf8Bytes": 1839,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              }
+            ]
+          },
+          {
+            "path": "comfy_extras/nodes_math.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_math.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "073b822a7c39f2320e9de91a4bc941d2078c79024bd65e9dd9e05e3a3ffaa153",
+            "sizeBytes": 3737
+          }
+        ],
+        "runtimeSchemaEvidence": {
+          "scope": "Pinned source-derived ImageToVideo contract plus read-only captured structural node schemas; not portable execution verification",
+          "coreRevision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+          "schemaSha256": "6d5426792e0e376e066bb4b36c82e5fa39553af1825858cdf1655ca18538390c",
+          "testFixture": "tests/unit/runtime/workflows/h3SchemaFixture.json",
+          "projection": "The fixture merges objectInfo with exactCanvasObjectInfo. Bound image dropdowns are normalized to STRING. This data does not prove runtime kernels, resource capacity, source geometry preservation or output fidelity."
+        },
+        "structuralValidation": "Bound scalar and image parameters, reference output reachability and INT frame output are checked against the structural schema. The first actual generation on each local runtime must validate output dimensions and timing; no prior execution evidence is inherited."
+      },
+      "workflowMetadata": {
+        "id": "h3-matlowai-fused-int8-t2v-exact-canvas-api-v1",
+        "revision": "48a13f69d446bc65f5fa5143fd1732c6e1210e8c9d394a57f44b68c1633fd3e3",
+        "tasks": ["text-to-video"],
+        "inputs": [],
+        "adapter": "native",
+        "preparation": "pending",
+        "source": {
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F01_reference_4step_sla_lowvram.api.json",
+          "sha256": "f622f57e30056f45355079203e7d3fc6ea4db60451686293d1eda47c9f471487"
+        },
+        "evidence": [
+          {
+            "kind": "recipe",
+            "workflowHash": "48a13f69d446bc65f5fa5143fd1732c6e1210e8c9d394a57f44b68c1633fd3e3",
+            "checkedAt": "2026-12-02T14:20:00.000Z",
+            "inputRoles": []
+          }
+        ]
+      },
+      "preparation": {
+        "policy": "with-base",
+        "sharedComponentHashes": [
+          "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+        ],
+        "additionalComponents": [],
+        "additionalBytes": 0
+      }
+    },
+    {
+      "id": "h3-matlowai-fused-int8-i2v-exact-canvas-api-v1",
+      "candidateId": "h3-matlowai-existing-bundle-discovery",
+      "family": "h3",
+      "status": "discovery-only",
+      "verifiedOnThisMachine": false,
+      "capabilities": ["image-to-video", "native-audio"],
+      "requiredNodes": [
+        {
+          "id": "comfyui-core",
+          "version": "40c4fcdf513a4523e39d54a9d391908af8df8171"
+        },
+        {
+          "id": "comfyui-mainodes",
+          "version": "f4868b4a08e8a504ce86db54a17961d399ffa2bc"
+        },
+        {
+          "id": "h3-sla-node",
+          "version": "fd26ffb89dee294ca740a59632e5b3423b9a9d2a"
+        },
+        {
+          "id": "comfyui-kjnodes",
+          "version": "d3cfe21625e5170126ce06fbfcfe1d88108688c3"
+        }
+      ],
+      "requiredClassTypes": [
+        "BasicGuider",
+        "BasicScheduler",
+        "CLIPLoader",
+        "ComfyMathExpression",
+        "CreateVideo",
+        "H3SLAAttention",
+        "KSamplerSelect",
+        "LoadImage",
+        "MiniMaxChunkFeedForward",
+        "MiniMaxH3ImageToVideo",
+        "MiniMaxH3SigmaShift",
+        "PrimitiveFloat",
+        "PrimitiveStringMultiline",
+        "RandomNoise",
+        "SamplerCustomAdvanced",
+        "SaveVideo",
+        "UNETLoader",
+        "VAEDecode",
+        "VAEDecodeAudio",
+        "VAELoader"
+      ],
+      "components": [
+        {
+          "role": "diffusion",
+          "path": "models/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "repository": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot",
+          "revision": "8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3",
+          "sizeBytes": 20980178976,
+          "sha256": "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "url": "https://huggingface.co/MATLOWAI/minimax-h3-fused-turbo-int8-convrot/resolve/8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "directory": "diffusion_models"
+        },
+        {
+          "role": "video-vae",
+          "path": "models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+          "repository": "Kijai/MiniMax-H3-experimental",
+          "revision": "43680538b2fc75274b1852b41b1e9cc7956b5dfb",
+          "sizeBytes": 3171670912,
+          "sha256": "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "url": "https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/43680538b2fc75274b1852b41b1e9cc7956b5dfb/minimax_h3_video_vae_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_video_vae_int8_convrot.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "audio-vae",
+          "path": "models/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 605254808,
+          "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_audio_vae_fp32.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "text-encoder",
+          "path": "models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 15687142551,
+          "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "identityRole": "base",
+          "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "directory": "text_encoders"
+        }
+      ],
+      "graph": {
+        "1": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "PASTE YOUR PROMPT HERE. For image-to-video describe the motion from the first frame; the frame fixes the look. Use the MiniMax-H3 prompt contract (integrated_multimodal_description / overall_soundscape / non_diegetic_music)."
+          },
+          "_meta": {
+            "title": "PROMPT (feeds every stage)"
+          }
+        },
+        "92": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["130", 0],
+            "format": "auto",
+            "codec": "auto",
+            "filename_prefix": "video/lowvram_04_i2v_fl2v_4step_sla"
+          },
+          "_meta": {
+            "title": "Save Video"
+          }
+        },
+        "119": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+          }
+        },
+        "120": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+          }
+        },
+        "121": {
+          "class_type": "VAEDecodeAudio",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["120", 0]
+          }
+        },
+        "122": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["119", 0]
+          }
+        },
+        "124": {
+          "class_type": "BasicScheduler",
+          "inputs": {
+            "model": ["142", 0],
+            "scheduler": "simple",
+            "steps": 4,
+            "denoise": 1
+          }
+        },
+        "125": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": ["129", 0],
+            "guider": ["126", 0],
+            "sampler": ["135", 0],
+            "sigmas": ["124", 0],
+            "latent_image": ["131", 1]
+          }
+        },
+        "126": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "model": ["142", 0],
+            "conditioning": ["131", 0]
+          }
+        },
+        "127": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "weight_dtype": "default"
+          }
+        },
+        "128": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "type": "minimax",
+            "device": "default"
+          }
+        },
+        "129": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": 42
+          }
+        },
+        "130": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "images": ["122", 0],
+            "audio": ["121", 0],
+            "fps": 24,
+            "bit_depth": 8
+          }
+        },
+        "131": {
+          "class_type": "MiniMaxH3ImageToVideo",
+          "inputs": {
+            "prompt": ["1", 0],
+            "width": 1024,
+            "height": 576,
+            "length": ["132", 1],
+            "clip": ["128", 0],
+            "vae": ["119", 0],
+            "first_frame": ["901", 0]
+          }
+        },
+        "132": {
+          "class_type": "ComfyMathExpression",
+          "inputs": {
+            "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+            "values.a": ["133", 0]
+          }
+        },
+        "133": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 10
+          }
+        },
+        "135": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "res_multistep"
+          }
+        },
+        "142": {
+          "class_type": "MiniMaxH3SigmaShift",
+          "inputs": {
+            "model": ["900", 0],
+            "shift_video": 12,
+            "shift_audio": 3
+          }
+        },
+        "900": {
+          "class_type": "H3SLAAttention",
+          "inputs": {
+            "model": ["902", 0],
+            "sparsity_ratio": 0.9,
+            "block_size": "64",
+            "min_seq_len": 8192,
+            "dense_last_steps": 0,
+            "protect_audio": true,
+            "enabled": true
+          },
+          "_meta": {
+            "title": "H3 SLA Attention 0.9/64 (their graph)"
+          }
+        },
+        "901": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "first_frame.png"
+          },
+          "_meta": {
+            "title": "First frame input"
+          }
+        },
+        "902": {
+          "class_type": "MiniMaxChunkFeedForward",
+          "inputs": {
+            "model": ["127", 0],
+            "chunks": 4,
+            "seq_threshold": 4096
+          },
+          "_meta": {
+            "title": "LOW VRAM: chunk the feed-forward over the sequence (exact; KJNodes)"
+          }
+        }
+      },
+      "graphSha256": "0042f7171aa3f6d63514fc58e777e6b403e95644004f5c78d321f825ae648912",
+      "graphSerialization": "UTF-8 JSON.stringify(graph, null, 2) + LF",
+      "bindings": {
+        "prompt": [
+          {
+            "nodeId": "1",
+            "input": "value"
+          }
+        ],
+        "durationSeconds": [
+          {
+            "nodeId": "133",
+            "input": "value"
+          }
+        ],
+        "seed": [
+          {
+            "nodeId": "129",
+            "input": "noise_seed"
+          }
+        ],
+        "outputPrefix": [
+          {
+            "nodeId": "92",
+            "input": "filename_prefix"
+          }
+        ],
+        "image": [
+          {
+            "nodeId": "901",
+            "input": "image"
+          }
+        ],
+        "width": [
+          {
+            "nodeId": "131",
+            "input": "width"
+          }
+        ],
+        "height": [
+          {
+            "nodeId": "131",
+            "input": "height"
+          }
+        ]
+      },
+      "defaults": {
+        "durationSeconds": 4,
+        "seed": 42,
+        "width": 1024,
+        "height": 576
+      },
+      "smokeInput": {
+        "prompt": "A red ceramic cup on a wooden table in soft daylight, one continuous shot; quiet room tone.",
+        "durationSeconds": 4,
+        "seed": 42,
+        "width": 1024,
+        "height": 576
+      },
+      "smokeRequirements": [
+        "Supply exactly one real image in the first-frame role.",
+        "Preserve requested width/height through direct scalar bindings. Dimensions must be multiples of 32. Decode actual output to verify the canvas on this runtime; local node modifications can change execution behavior.",
+        "Keep the pinned seconds-to-INT-frame path on the 17k+5 grid at 24 fps. Ten requested seconds produce 243 source frames (10.125 seconds); exact delivery trimming is a separate output operation.",
+        "BasicGuider has positive conditioning only. Preserve every exclusion as model-supported prompt instructions and retain the original list with disclosure; do not send an unbound negativePrompt or claim a separate CFG channel.",
+        "SLA node availability is not kernel execution evidence. Validate actual runtime dependencies, free memory, moving frames and audio before marking this route verified."
+      ],
+      "derivation": {
+        "method": "Exact-canvas parameter specialization of the pinned embedded API recipe. Replaces ResolutionSelector with direct width/height scalar bindings and removes its unused display node. Preserves every model, reference input, sampler, native audio path and INT seconds-to-frame transform. No new model files or runtime source patches are required.",
+        "originalTemplate": {
+          "path": "workflows/lowvram/04_i2v_fl2v_4step_sla_lowvram.api.json",
+          "format": "api",
+          "sizeBytes": 4327,
+          "sha256": "5993d7f12f7cb43cb446d8c71c1a6c56d0c35dfc49cf6998db64979de70f6f4d",
+          "repository": "OpenH3 bundled h3EmbeddedWorkflows.json",
+          "revision": "sha256:5993d7f12f7cb43cb446d8c71c1a6c56d0c35dfc49cf6998db64979de70f6f4d",
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F04_i2v_fl2v_4step_sla_lowvram.api.json"
+        },
+        "parentRecipe": {
+          "id": "h3-matlowai-fused-int8-i2v-api-v1",
+          "graphSha256": "1f2a9b23eb4848098ac568d4960fd3516c5c3a4d649847782a3a8ecd0cdb08af"
+        },
+        "schemaSources": [
+          {
+            "path": "comfy_extras/nodes_minimax_h3.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_minimax_h3.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "33cb3cd5cec07ccdbacb244e0d1f141abc9959553b746e55756058afd3713a09",
+            "sizeBytes": 30235,
+            "classes": [
+              {
+                "name": "MiniMaxH3ImageToVideo",
+                "sha256": "d1bdf3f8c66ef20ff11c35203d2c266a88dcf8cc00c65dbb0aea2b1dd16befd6",
+                "utf8Bytes": 2344,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              },
+              {
+                "name": "MiniMaxH3SigmaShift",
+                "sha256": "0f731585cc1a9c87a3e54341757c4cf4e490d1d4718ecf458bd2b9f4378af63f",
+                "utf8Bytes": 1839,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              }
+            ]
+          },
+          {
+            "path": "comfy_extras/nodes_math.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_math.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "073b822a7c39f2320e9de91a4bc941d2078c79024bd65e9dd9e05e3a3ffaa153",
+            "sizeBytes": 3737
+          }
+        ],
+        "runtimeSchemaEvidence": {
+          "scope": "Pinned source-derived ImageToVideo contract plus read-only captured structural node schemas; not portable execution verification",
+          "coreRevision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+          "schemaSha256": "6d5426792e0e376e066bb4b36c82e5fa39553af1825858cdf1655ca18538390c",
+          "testFixture": "tests/unit/runtime/workflows/h3SchemaFixture.json",
+          "projection": "The fixture merges objectInfo with exactCanvasObjectInfo. Bound image dropdowns are normalized to STRING. This data does not prove runtime kernels, resource capacity, source geometry preservation or output fidelity."
+        },
+        "structuralValidation": "Bound scalar and image parameters, reference output reachability and INT frame output are checked against the structural schema. The first actual generation on each local runtime must validate output dimensions and timing; no prior execution evidence is inherited."
+      },
+      "workflowMetadata": {
+        "id": "h3-matlowai-fused-int8-i2v-exact-canvas-api-v1",
+        "revision": "0042f7171aa3f6d63514fc58e777e6b403e95644004f5c78d321f825ae648912",
+        "tasks": ["image-to-video"],
+        "inputs": [
+          {
+            "role": "first-frame",
+            "type": "image",
+            "minCount": 1,
+            "maxCount": 1,
+            "binding": "image",
+            "bindingIndex": 0
+          }
+        ],
+        "adapter": "native",
+        "preparation": "pending",
+        "source": {
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F04_i2v_fl2v_4step_sla_lowvram.api.json",
+          "sha256": "5993d7f12f7cb43cb446d8c71c1a6c56d0c35dfc49cf6998db64979de70f6f4d"
+        },
+        "evidence": [
+          {
+            "kind": "recipe",
+            "workflowHash": "0042f7171aa3f6d63514fc58e777e6b403e95644004f5c78d321f825ae648912",
+            "checkedAt": "2026-12-02T14:20:00.000Z",
+            "inputRoles": ["first-frame"]
+          }
+        ]
+      },
+      "preparation": {
+        "policy": "with-base",
+        "sharedComponentHashes": [
+          "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+        ],
+        "additionalComponents": [],
+        "additionalBytes": 0
+      }
+    },
+    {
+      "id": "h3-matlowai-fused-int8-r2v-exact-canvas-api-v1",
+      "candidateId": "h3-matlowai-existing-bundle-discovery",
+      "family": "h3",
+      "status": "discovery-only",
+      "verifiedOnThisMachine": false,
+      "capabilities": ["reference-to-video", "native-audio"],
+      "requiredNodes": [
+        {
+          "id": "comfyui-core",
+          "version": "40c4fcdf513a4523e39d54a9d391908af8df8171"
+        },
+        {
+          "id": "comfyui-mainodes",
+          "version": "f4868b4a08e8a504ce86db54a17961d399ffa2bc"
+        },
+        {
+          "id": "h3-sla-node",
+          "version": "fd26ffb89dee294ca740a59632e5b3423b9a9d2a"
+        },
+        {
+          "id": "comfyui-kjnodes",
+          "version": "d3cfe21625e5170126ce06fbfcfe1d88108688c3"
+        }
+      ],
+      "requiredClassTypes": [
+        "BasicGuider",
+        "BasicScheduler",
+        "CLIPLoader",
+        "ComfyMathExpression",
+        "CreateVideo",
+        "H3SLAAttention",
+        "KSamplerSelect",
+        "LoadImage",
+        "MiniMaxChunkFeedForward",
+        "MiniMaxH3ReferenceToVideo",
+        "MiniMaxH3SigmaShift",
+        "PrimitiveFloat",
+        "PrimitiveStringMultiline",
+        "RandomNoise",
+        "SamplerCustomAdvanced",
+        "SaveVideo",
+        "UNETLoader",
+        "VAEDecode",
+        "VAEDecodeAudio",
+        "VAELoader"
+      ],
+      "components": [
+        {
+          "role": "diffusion",
+          "path": "models/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "repository": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot",
+          "revision": "8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3",
+          "sizeBytes": 20980178976,
+          "sha256": "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "url": "https://huggingface.co/MATLOWAI/minimax-h3-fused-turbo-int8-convrot/resolve/8a8dffaa0cd99c6184833ae0a3b4e9b0089c17b3/diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+          "directory": "diffusion_models"
+        },
+        {
+          "role": "video-vae",
+          "path": "models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+          "repository": "Kijai/MiniMax-H3-experimental",
+          "revision": "43680538b2fc75274b1852b41b1e9cc7956b5dfb",
+          "sizeBytes": 3171670912,
+          "sha256": "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "url": "https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/43680538b2fc75274b1852b41b1e9cc7956b5dfb/minimax_h3_video_vae_int8_convrot.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_video_vae_int8_convrot.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "audio-vae",
+          "path": "models/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 605254808,
+          "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/vae/minimax_h3_audio_vae_fp32.safetensors",
+          "identityRole": "base",
+          "name": "minimax_h3_audio_vae_fp32.safetensors",
+          "directory": "vae"
+        },
+        {
+          "role": "text-encoder",
+          "path": "models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "a98869194787969724c7425d95d0ed73ce9202af",
+          "sizeBytes": 15687142551,
+          "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/a98869194787969724c7425d95d0ed73ce9202af/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "identityRole": "base",
+          "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+          "directory": "text_encoders"
+        }
+      ],
+      "graph": {
+        "1": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "PASTE YOUR PROMPT HERE, in the reference contract:\nsubject_definitions:\n<Subject 1> is the person in <Picture 1>; their face, hair and clothing follow <Picture 1>.\n\nsummary:\n[reference generation] one continuous shot of <Subject 1> doing X, appearance taken from <Picture 1>.\n\nretention_analysis:\n<Subject 1> is fully preserved from <Picture 1>.\n\ndetailed_description:\n[Shot 1] ... camera, action, timing ...\n\noverall_soundscape: ...\n\nnon_diegetic_music: N/A"
+          },
+          "_meta": {
+            "title": "PROMPT (feeds every stage)"
+          }
+        },
+        "92": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["130", 0],
+            "format": "auto",
+            "codec": "auto",
+            "filename_prefix": "video/lowvram_05_ref2va_4step_sla"
+          },
+          "_meta": {
+            "title": "Save Video"
+          }
+        },
+        "119": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+          }
+        },
+        "120": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+          }
+        },
+        "121": {
+          "class_type": "VAEDecodeAudio",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["120", 0]
+          }
+        },
+        "122": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": ["125", 0],
+            "vae": ["119", 0]
+          }
+        },
+        "124": {
+          "class_type": "BasicScheduler",
+          "inputs": {
+            "model": ["142", 0],
+            "scheduler": "simple",
+            "steps": 4,
+            "denoise": 1
+          }
+        },
+        "125": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": ["129", 0],
+            "guider": ["126", 0],
+            "sampler": ["135", 0],
+            "sigmas": ["124", 0],
+            "latent_image": ["131", 1]
+          }
+        },
+        "126": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "model": ["142", 0],
+            "conditioning": ["131", 0]
+          }
+        },
+        "127": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "weight_dtype": "default"
+          }
+        },
+        "128": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "type": "minimax",
+            "device": "default"
+          }
+        },
+        "129": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": 42
+          }
+        },
+        "130": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "images": ["122", 0],
+            "audio": ["121", 0],
+            "fps": 24,
+            "bit_depth": 8
+          }
+        },
+        "131": {
+          "class_type": "MiniMaxH3ReferenceToVideo",
+          "inputs": {
+            "clip": ["128", 0],
+            "vae": ["119", 0],
+            "audio_vae": ["120", 0],
+            "prompt": ["1", 0],
+            "width": 1024,
+            "height": 576,
+            "length": ["132", 1],
+            "ref_image_size": "match",
+            "ref_images.ref_image_0": ["901", 0]
+          },
+          "_meta": {
+            "title": "MiniMaxH3ReferenceToVideo"
+          }
+        },
+        "132": {
+          "class_type": "ComfyMathExpression",
+          "inputs": {
+            "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+            "values.a": ["133", 0]
+          }
+        },
+        "133": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 10
+          }
+        },
+        "135": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "res_multistep"
+          }
+        },
+        "142": {
+          "class_type": "MiniMaxH3SigmaShift",
+          "inputs": {
+            "model": ["900", 0],
+            "shift_video": 12,
+            "shift_audio": 3
+          }
+        },
+        "900": {
+          "class_type": "H3SLAAttention",
+          "inputs": {
+            "model": ["902", 0],
+            "sparsity_ratio": 0.9,
+            "block_size": "64",
+            "min_seq_len": 8192,
+            "dense_last_steps": 0,
+            "protect_audio": true,
+            "enabled": true
+          },
+          "_meta": {
+            "title": "H3 SLA Attention 0.9/64 (their graph)"
+          }
+        },
+        "901": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "reference_1.png"
+          },
+          "_meta": {
+            "title": "Reference image input"
+          }
+        },
+        "902": {
+          "class_type": "MiniMaxChunkFeedForward",
+          "inputs": {
+            "model": ["127", 0],
+            "chunks": 4,
+            "seq_threshold": 4096
+          },
+          "_meta": {
+            "title": "LOW VRAM: chunk the feed-forward over the sequence (exact; KJNodes)"
+          }
+        }
+      },
+      "graphSha256": "e95b20b19110d051f0899cc72683d97cc2dc0217d03e717908cd37ea39a4c03b",
+      "graphSerialization": "UTF-8 JSON.stringify(graph, null, 2) + LF",
+      "bindings": {
+        "prompt": [
+          {
+            "nodeId": "1",
+            "input": "value"
+          }
+        ],
+        "durationSeconds": [
+          {
+            "nodeId": "133",
+            "input": "value"
+          }
+        ],
+        "seed": [
+          {
+            "nodeId": "129",
+            "input": "noise_seed"
+          }
+        ],
+        "outputPrefix": [
+          {
+            "nodeId": "92",
+            "input": "filename_prefix"
+          }
+        ],
+        "image": [
+          {
+            "nodeId": "901",
+            "input": "image"
+          }
+        ],
+        "width": [
+          {
+            "nodeId": "131",
+            "input": "width"
+          }
+        ],
+        "height": [
+          {
+            "nodeId": "131",
+            "input": "height"
+          }
+        ]
+      },
+      "defaults": {
+        "durationSeconds": 4,
+        "seed": 42,
+        "width": 1024,
+        "height": 576
+      },
+      "smokeInput": {
+        "prompt": "A red ceramic cup on a wooden table in soft daylight, one continuous shot; quiet room tone.",
+        "durationSeconds": 4,
+        "seed": 42,
+        "width": 1024,
+        "height": 576
+      },
+      "smokeRequirements": [
+        "Supply exactly one real image in the general reference role.",
+        "Preserve requested width/height through direct scalar bindings. Dimensions must be multiples of 32. Decode actual output to verify the canvas on this runtime; local node modifications can change execution behavior.",
+        "Keep the pinned seconds-to-INT-frame path on the 17k+5 grid at 24 fps. Ten requested seconds produce 243 source frames (10.125 seconds); exact delivery trimming is a separate output operation.",
+        "BasicGuider has positive conditioning only. Preserve every exclusion as model-supported prompt instructions and retain the original list with disclosure; do not send an unbound negativePrompt or claim a separate CFG channel.",
+        "SLA node availability is not kernel execution evidence. Validate actual runtime dependencies, free memory, moving frames and audio before marking this route verified."
+      ],
+      "derivation": {
+        "method": "Exact-canvas parameter specialization of the pinned embedded API recipe. Replaces ResolutionSelector with direct width/height scalar bindings and removes its unused display node. Preserves every model, reference input, sampler, native audio path and INT seconds-to-frame transform. No new model files or runtime source patches are required.",
+        "originalTemplate": {
+          "path": "workflows/lowvram/05_ref2va_4step_sla_lowvram.api.json",
+          "format": "api",
+          "sizeBytes": 4737,
+          "sha256": "c3bf8dc9bb5d8265648f5a49d31c4323a1f132206ddc3a4230c4e5e07bd979c4",
+          "repository": "OpenH3 bundled h3EmbeddedWorkflows.json",
+          "revision": "sha256:c3bf8dc9bb5d8265648f5a49d31c4323a1f132206ddc3a4230c4e5e07bd979c4",
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F05_ref2va_4step_sla_lowvram.api.json"
+        },
+        "parentRecipe": {
+          "id": "h3-matlowai-fused-int8-r2v-api-v1",
+          "graphSha256": "b8889f2919f64ddd75f6c9fda35cfcaea4b44d54d600fb16e0b8a49f3cef5d6e"
+        },
+        "schemaSources": [
+          {
+            "path": "comfy_extras/nodes_minimax_h3.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_minimax_h3.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "33cb3cd5cec07ccdbacb244e0d1f141abc9959553b746e55756058afd3713a09",
+            "sizeBytes": 30235,
+            "classes": [
+              {
+                "name": "MiniMaxH3ReferenceToVideo",
+                "sha256": "47df0d6d13cb02aa4f69b50a7f8d0f6c1639c1fb5e0f69bf8fc57dd4cb752db8",
+                "utf8Bytes": 7454,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              },
+              {
+                "name": "MiniMaxH3SigmaShift",
+                "sha256": "0f731585cc1a9c87a3e54341757c4cf4e490d1d4718ecf458bd2b9f4378af63f",
+                "utf8Bytes": 1839,
+                "normalization": "class block with LF, trim surrounding whitespace"
+              }
+            ]
+          },
+          {
+            "path": "comfy_extras/nodes_math.py",
+            "url": "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/40c4fcdf513a4523e39d54a9d391908af8df8171/comfy_extras/nodes_math.py",
+            "revision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+            "sha256": "073b822a7c39f2320e9de91a4bc941d2078c79024bd65e9dd9e05e3a3ffaa153",
+            "sizeBytes": 3737
+          }
+        ],
+        "runtimeSchemaEvidence": {
+          "scope": "Pinned source-derived ImageToVideo contract plus read-only captured structural node schemas; not portable execution verification",
+          "coreRevision": "40c4fcdf513a4523e39d54a9d391908af8df8171",
+          "schemaSha256": "6d5426792e0e376e066bb4b36c82e5fa39553af1825858cdf1655ca18538390c",
+          "testFixture": "tests/unit/runtime/workflows/h3SchemaFixture.json",
+          "projection": "The fixture merges objectInfo with exactCanvasObjectInfo. Bound image dropdowns are normalized to STRING. This data does not prove runtime kernels, resource capacity, source geometry preservation or output fidelity."
+        },
+        "structuralValidation": "Bound scalar and image parameters, reference output reachability and INT frame output are checked against the structural schema. The first actual generation on each local runtime must validate output dimensions and timing; no prior execution evidence is inherited."
+      },
+      "workflowMetadata": {
+        "id": "h3-matlowai-fused-int8-r2v-exact-canvas-api-v1",
+        "revision": "e95b20b19110d051f0899cc72683d97cc2dc0217d03e717908cd37ea39a4c03b",
+        "tasks": ["reference-to-video"],
+        "inputs": [
+          {
+            "role": "reference",
+            "type": "image",
+            "minCount": 1,
+            "maxCount": 1,
+            "binding": "image",
+            "bindingIndex": 0
+          }
+        ],
+        "adapter": "native",
+        "preparation": "pending",
+        "source": {
+          "url": "openh3-resource://runtime/h3EmbeddedWorkflows.json#workflows%2Flowvram%2F05_ref2va_4step_sla_lowvram.api.json",
+          "sha256": "c3bf8dc9bb5d8265648f5a49d31c4323a1f132206ddc3a4230c4e5e07bd979c4"
+        },
+        "evidence": [
+          {
+            "kind": "recipe",
+            "workflowHash": "e95b20b19110d051f0899cc72683d97cc2dc0217d03e717908cd37ea39a4c03b",
+            "checkedAt": "2026-12-02T14:20:00.000Z",
+            "inputRoles": ["reference"]
+          }
+        ]
+      },
+      "preparation": {
+        "policy": "with-base",
+        "sharedComponentHashes": [
+          "4262e4e9963c553fa00016bbe83961407a4fc0a888be95fd836c8d4f2304e48b",
+          "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+          "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+          "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+        ],
+        "additionalComponents": [],
+        "additionalBytes": 0
+      }
     }
   ],
   "capabilityInventory": [
     {
       "family": "h3",
       "tasks": ["text-to-video", "image-to-video", "reference-to-video"],
-      "scope": "Pinned MATLOWAI fused INT8 legacy set has three executable API graphs. Official unfused H3 candidate remains a UI source requiring conversion.",
+      "scope": "Pinned MATLOWAI fused INT8 legacy set has text-to-video, first-frame, single-reference and exact two-image identity/style prompt-role API recipes. The two-image recipe remains pending local generation and fidelity validation. Official unfused H3 candidate remains a UI source requiring conversion.",
       "unprepared": ["last-frame pairing", "video references", "audio references"],
       "adapter": "native"
     },
