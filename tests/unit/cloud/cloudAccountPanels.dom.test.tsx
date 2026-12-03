@@ -922,8 +922,11 @@ describe('native purchase and owned orders', () => {
         : purchaseResponse(r)
     );
     await mount();
+    await screen.findByRole('radio', { name: '71.23 CNY · settings.cloudAccount.alipay' });
+    vi.useFakeTimers();
     await buy();
-    await screen.findByRole('button', { name: 'settings.cloudAccount.openCheckout' });
+    await advance(0);
+    expect(screen.getByRole('button', { name: 'settings.cloudAccount.openCheckout' })).toBeInTheDocument();
     expect(window.open).not.toHaveBeenCalled();
     expect(document.body.innerHTML).not.toContain('SIGNED_SECRET');
     await click('openCheckout');
@@ -932,8 +935,12 @@ describe('native purchase and owned orders', () => {
       '_blank',
       'noopener,noreferrer'
     );
-    fireEvent.focus(window);
-    await waitFor(() => expect(orderReads()).toHaveLength(1));
+    await refocus();
+    expect(orderReads()).toHaveLength(1);
+    await advance(1999);
+    expect(orderReads()).toHaveLength(1);
+    await advance(1);
+    expect(orderReads()).toHaveLength(2);
     expect(purchaseRegion().getByText('settings.cloudAccount.order_pending')).toBeInTheDocument();
   });
   it('polls at 2/5/10 seconds, stops at 60, then manually observes late paid without local credit or task resume', async () => {
