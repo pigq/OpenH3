@@ -50,16 +50,39 @@ export class UpdateAdmissionGate {
 
 type PendingRollback = { retry: () => Promise<void>; retire: (endpoint: string) => void };
 const pendingRollbacks = new Map<string, PendingRollback>();
+const rollbackDrained = new Set<() => void>();
+
+function notifyRollbackDrained(): void {
+  if (pendingRollbacks.size) return;
+  const waiting = [...rollbackDrained];
+  rollbackDrained.clear();
+  for (const notify of waiting) notify();
+}
 
 /** Acquire both services' fences, including rollback for a lost HTTP response. */
 export async function acquireUpdateInstallLease(
   endpoints: string[],
   token: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  onReleased?: () => void,
+  onRetirementReady?: (retireEndpoint: (endpoint: string) => void) => void
 ): Promise<{ release: () => Promise<void>; retireEndpoint: (endpoint: string) => void } | null> {
-  if (endpoints.length !== 2 || !token) return null;
+  let notified = false;
+  const notifyReleased = (): void => {
+    if (notified) return;
+    notified = true;
+    onReleased?.();
+  };
+  if (endpoints.length !== 2 || !token) {
+    notifyReleased();
+    return null;
+  }
   await Promise.all([...pendingRollbacks.values()].map((rollback) => rollback.retry()));
-  if (pendingRollbacks.size) return null;
+  if (pendingRollbacks.size) {
+    // Existing unresolved obligations are not safe permission to start a replacement service.
+    rollbackDrained.add(notifyReleased);
+    return null;
+  }
   const leaseId = randomUUID();
   const expiresAt = Date.now() + 10_000;
   const attempted: string[] = [];
@@ -83,6 +106,8 @@ export async function acquireUpdateInstallLease(
         if (!remaining.size) {
           clearTimeout(timer);
           pendingRollbacks.delete(leaseId);
+          notifyReleased();
+          notifyRollbackDrained();
         }
       },
       retry: () => {
@@ -91,6 +116,7 @@ export async function acquireUpdateInstallLease(
         running = (async () => {
           for (const endpoint of remaining) {
             for (let attempt = 0; attempt < 3; attempt += 1) {
+              if (!remaining.has(endpoint)) break;
               try {
                 if ((await request(endpoint, 'DELETE')).ok) {
                   remaining.delete(endpoint);
@@ -103,8 +129,11 @@ export async function acquireUpdateInstallLease(
           }
         })().finally(() => {
           running = undefined;
-          if (!remaining.size) pendingRollbacks.delete(leaseId);
-          else {
+          if (!remaining.size) {
+            pendingRollbacks.delete(leaseId);
+            notifyReleased();
+            notifyRollbackDrained();
+          } else {
             timer = setTimeout(() => {
               void rollback!.retry();
             }, 10_000);
@@ -117,23 +146,29 @@ export async function acquireUpdateInstallLease(
     pendingRollbacks.set(leaseId, rollback);
     return rollback.retry();
   };
+  const retireEndpoint = (endpoint: string) => {
+    // Only the owner that has confirmed this child exited may retire its gate.
+    retired.add(endpoint);
+    rollback?.retire(endpoint);
+  };
   try {
+    onRetirementReady?.(retireEndpoint);
     for (const endpoint of endpoints) {
+      if (retired.has(endpoint)) {
+        await release();
+        return null;
+      }
       attempted.push(endpoint);
       const response = await request(endpoint, 'POST');
       const status = (await response.json()) as { idle?: unknown; data?: { idle?: unknown } };
-      if (!response.ok || (status.data?.idle ?? status.idle) !== true) {
+      if (retired.has(endpoint) || !response.ok || (status.data?.idle ?? status.idle) !== true) {
         await release();
         return null;
       }
     }
     return {
       release,
-      retireEndpoint: (endpoint) => {
-        // Only the owner that has confirmed this child exited may retire its gate.
-        retired.add(endpoint);
-        rollback?.retire(endpoint);
-      },
+      retireEndpoint,
     };
   } catch {
     await release();

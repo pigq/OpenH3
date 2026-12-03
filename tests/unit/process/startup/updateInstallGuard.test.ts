@@ -166,4 +166,33 @@ describe('desktop update install lease', () => {
       vi.useRealTimers();
     }
   });
+
+  it('notifies recovery only once after every rollback is confirmed, including delayed release', async () => {
+    vi.useFakeTimers();
+    let reachable = true;
+    const released = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      if (init?.method === 'DELETE' && !reachable) throw new Error('temporarily unavailable');
+      return new Response(JSON.stringify({ idle: true }));
+    });
+    try {
+      const lease = await acquireUpdateInstallLease(endpoints, 'confirmed-release-token', fetchImpl, released);
+      expect(released).not.toHaveBeenCalled();
+      reachable = false;
+      await lease!.release();
+      expect(released).not.toHaveBeenCalled();
+      const laterReleased = vi.fn();
+      expect(await acquireUpdateInstallLease(endpoints, 'later-token', fetchImpl, laterReleased)).toBeNull();
+      expect(laterReleased).not.toHaveBeenCalled();
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(released).toHaveBeenCalledOnce();
+      expect(laterReleased).toHaveBeenCalledOnce();
+      await lease!.release();
+      lease!.retireEndpoint(endpoints[0]);
+      expect(released).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
