@@ -7,7 +7,7 @@ use openh3_api_types::AgentErrorCode;
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
-use crate::protocol::send_error::classify_upstream_detail;
+use crate::protocol::send_error::{classify_upstream_detail, is_upstream_http2_stream_failure};
 
 /// Recover status-less gateway failures at the provider boundary, before any
 /// event has escaped to the engine. Never rerun an agent turn or its tools.
@@ -44,6 +44,9 @@ impl RecoveringProvider {
 }
 
 fn retry_empty_stream(detail: &str) -> bool {
+    if is_upstream_http2_stream_failure(detail) {
+        return true;
+    }
     let lower = detail.to_ascii_lowercase();
     classify_upstream_detail(detail).code() == Some(AgentErrorCode::UserLlmProviderGatewayError)
         && [
@@ -71,6 +74,7 @@ impl LlmProvider for RecoveringProvider {
         tokio::spawn(
             async move {
                 let mut emitted = false;
+                let mut emitted_events = 0usize;
                 for attempt in 0..=2 {
                     let failure = loop {
                         let event = tokio::select! {
@@ -82,13 +86,24 @@ impl LlmProvider for RecoveringProvider {
                             Some(LlmEvent::Error(detail)) => break detail,
                             Some(event) => {
                                 emitted = true;
+                                emitted_events += 1;
                                 if tx.send(event).await.is_err() {
                                     return;
                                 }
                             }
                         }
                     };
-                    if emitted || attempt == 2 || !retry_empty_stream(&failure) {
+                    let retryable = retry_empty_stream(&failure);
+                    let retry = !emitted && attempt < 2 && retryable;
+                    tracing::info!(
+                        attempt = attempt + 1,
+                        max_attempts = 3,
+                        emitted_events,
+                        retryable,
+                        retry,
+                        "Evaluated provider stream recovery at the current model request boundary"
+                    );
+                    if !retry {
                         let _ = tx.send(LlmEvent::Error(failure)).await;
                         return;
                     }
