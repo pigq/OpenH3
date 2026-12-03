@@ -403,7 +403,8 @@
       "agentPreparing": "Sent to the Agent; waiting for the installation environment check.",
       "agentRetry": "Continue installing {{model}}. Inspect saved tasks and errors, diagnose and resume using comfyui-local without creating a duplicate installation."
     },
-    "profileSummary": "Selected local profile: {{profile}}. Preserve its model, precision and the requested parameters; a validated repair variant may be adopted to complete the repair.",
+    "profileSummary": "Local model anchor: {{profile}}. Keep its weights, precision, reference roles and requested settings. Automatically resolve the intended task and references, reuse a compatible workflow or prepare a supported variant with this model, and retain validated variants for reuse. Do not drop inputs or settings to fit a route. Ask only for missing required input or a necessary change to explicit constraints.",
+    "fixedWorkflowSummary": "Fixed local workflow: {{workflow}} (profile: {{profile}}). Keep this route, model, precision, requested settings and reference roles. Check whether it can fulfill the request. If it cannot, explain the specific limitation and ask only for required input or the necessary constraint change; do not switch routes or drop inputs automatically.",
     "session": {
       "title": "Local generation profile",
       "hint": "Applies to the next generation. Submitted jobs keep their saved profile.",

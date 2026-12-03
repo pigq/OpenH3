@@ -107,6 +107,74 @@ describe('additional image model families', () => {
   );
 });
 describe('Comfy profile contracts', () => {
+  it.each(
+    (['imagePaths', 'references'] as const).flatMap((field) =>
+      (['image-only', 'optional-other-type', 'required-other-type', 'no-image-slots'] as const).map((slots) => ({
+        field,
+        slots,
+      }))
+    )
+  )(
+    'enforces declared $slots capacity for legacy $field without narrowing profiles that have no metadata',
+    ({ field, slots }) => {
+      const legacy = comfyProfileSchema.parse({
+        ...profile,
+        family: 'future-reference-model',
+        bindings: {
+          image: [
+            { nodeId: '4', input: 'image' },
+            { nodeId: '5', input: 'image' },
+          ],
+        },
+      });
+      const input = {
+        prompt: 'Use both images',
+        ...(field === 'imagePaths'
+          ? { imagePaths: ['D:/one.png', 'D:/two.png'] }
+          : {
+              references: [
+                { type: 'image' as const, path: 'D:/one.png' },
+                { type: 'image' as const, path: 'D:/two.png' },
+              ],
+            }),
+      };
+      expect(() => assertComfyReferenceBindings(legacy, input)).not.toThrow();
+      const declared = {
+        ...legacy,
+        workflowMetadata: {
+          id: 'one-source',
+          revision: 'r1',
+          tasks: ['image-to-image' as const],
+          inputs:
+            slots === 'no-image-slots'
+              ? [{ role: 'reference' as const, type: 'audio' as const, minCount: 0, maxCount: 2 }]
+              : [
+                  {
+                    role: 'edit-source' as const,
+                    type: 'image' as const,
+                    minCount: 1,
+                    maxCount: slots === 'required-other-type' ? 2 : 1,
+                    binding: 'image',
+                  },
+                  ...(slots === 'optional-other-type' || slots === 'required-other-type'
+                    ? [
+                        {
+                          role: 'reference' as const,
+                          type: 'audio' as const,
+                          minCount: slots === 'required-other-type' ? 1 : 0,
+                          maxCount: 1,
+                        },
+                      ]
+                    : []),
+                ],
+          adapter: 'native' as const,
+          preparation: 'ready' as const,
+        },
+      };
+      expect(() => assertComfyReferenceBindings(declared, input)).toThrow('COMFY_REFERENCE_COUNT_MISMATCH');
+    }
+  );
+
   it.each(['image', 'images', 'imagePaths', 'inputImage'])(
     'rejects duplicate %s destinations instead of overwriting an earlier reference',
     (binding) => {

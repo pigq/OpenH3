@@ -79,16 +79,17 @@ function fixture(workflowMode: 'auto' | 'fixed' = 'auto', prepareWorkflows?: Com
     },
   };
   const engine = {
-    validate: vi.fn(async () => ({ fingerprint: 'environment', loadable: true as const })),
-    snapshotFingerprint: vi.fn(async () => 'environment'),
+    validate: vi.fn(async (_selected: ComfyProfile) => ({ fingerprint: 'environment', loadable: true as const })),
+    snapshotFingerprint: vi.fn(async (_selected: ComfyProfile) => 'environment'),
     ensureStarted: vi.fn(async () => undefined),
-    generate: vi.fn(async () => ({
+    generate: vi.fn(async (_selected: ComfyProfile, _input: ComfyGenerationInput) => ({
       promptId: crypto.randomUUID(),
       artifacts: [{ path: path.join(root, 'output.png'), mimeType: 'image/png' }],
     })),
     resume: vi.fn(),
     cancel: vi.fn(async () => undefined),
     stopOwned: vi.fn(),
+    clearMemory: vi.fn(async () => undefined),
   };
   const service = new ComfyService({
     filename: path.join(root, 'state.json'),
@@ -128,6 +129,142 @@ it('requests workflow preparation before submitting an unbound explicit dimensio
 });
 
 describe('workflow routing and explicit task attempts', () => {
+  it('routes legacy imagePaths through a same-model workflow without changing the selected model', async () => {
+    const { service, engine, requestId, text, image, referencePath } = fixture();
+    engine.validate.mockImplementation(async (selected) => ({
+      fingerprint: `validated-${selected.id}`,
+      loadable: true,
+    }));
+    engine.snapshotFingerprint.mockImplementation(async (selected) => `validated-${selected.id}`);
+    const job = service.generate(requestId, text.id, { prompt: 'Use this source', imagePaths: [referencePath] });
+    await service.idle();
+    expect(service.job(job.id, { requestId })).toMatchObject({ profileId: image.id, status: 'succeeded' });
+    expect(engine.generate).toHaveBeenCalledTimes(1);
+    expect(engine.generate.mock.calls[0][0]).toMatchObject({
+      id: image.id,
+      validation: { fingerprint: 'validated-image' },
+    });
+    expect(service.selection(requestId).profileId).toBe(text.id);
+  });
+
+  it('refreshes stale execution evidence with the real generation and reuses it after restart', async () => {
+    const { service, engine, requestId, text, textInput } = fixture();
+    const initial = service.generate(requestId, text.id, textInput);
+    await service.idle();
+    expect(service.job(initial.id, { requestId }).status).toBe('succeeded');
+    engine.validate.mockClear();
+    engine.generate.mockClear();
+    engine.snapshotFingerprint.mockResolvedValue('current-environment');
+    engine.validate.mockResolvedValue({ fingerprint: 'current-environment', loadable: true });
+    engine.generate.mockImplementation(async (selected) => {
+      if (selected.validation?.fingerprint !== 'current-environment') throw new Error('COMFY_PROFILE_CHANGED');
+      return {
+        promptId: crypto.randomUUID(),
+        artifacts: [{ path: path.join(text.environment.root, 'output.png'), mimeType: 'image/png' }],
+      };
+    });
+    const job = service.generate(requestId, text.id, { ...textInput, prompt: 'Second actual creative task' });
+    await service.idle();
+    expect(service.job(job.id, { requestId }).status).toBe('succeeded');
+    expect(engine.validate).toHaveBeenCalledTimes(1);
+    expect(engine.generate).toHaveBeenCalledTimes(1);
+    const restarted = new ComfyService({
+      filename: path.join(text.environment.root, 'state.json'),
+      engine,
+      install: vi.fn(async () => text),
+      verifyArtifact: async () => undefined,
+    });
+    engine.validate.mockClear();
+    const reused = restarted.generate(requestId, text.id, { ...textInput, prompt: 'After restart' });
+    await restarted.idle();
+    expect(restarted.job(reused.id, { requestId }).status).toBe('succeeded');
+    expect(engine.validate).not.toHaveBeenCalled();
+  });
+
+  it('does not submit a queued variant when the user changes selection during validation', async () => {
+    const { service, engine, requestId, text, image, imageInput } = fixture();
+    engine.validate.mockImplementation(async () => {
+      service.bind({ ...service.selection(requestId), profileId: image.id, selectionRevision: 1 });
+      return { fingerprint: 'environment', loadable: true };
+    });
+    const job = service.generate(requestId, text.id, imageInput);
+    await service.idle();
+    expect(service.job(job.id, { requestId })).toMatchObject({ status: 'failed', error: 'COMFY_SELECTION_CHANGED' });
+    expect(engine.generate).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a registered execution recipe while its queued validation is in flight', async () => {
+    const { service, engine, requestId, text, image, imageInput } = fixture();
+    engine.validate.mockImplementation(async () => {
+      service.recordProgressProfile({ ...image, state: 'downloaded', defaults: { seed: 91 } });
+      return { fingerprint: 'environment', loadable: true };
+    });
+    const job = service.generate(requestId, text.id, imageInput);
+    await service.idle();
+    expect(service.job(job.id, { requestId })).toMatchObject({ status: 'failed', error: 'COMFY_PROFILE_CHANGED' });
+    expect(engine.generate).not.toHaveBeenCalled();
+    expect(service.profiles().find((entry) => entry.id === image.id)?.defaults.seed).toBe(91);
+  });
+
+  it('cannot validate different weights under a generation model selection', () => {
+    const { service, engine, requestId, image, imageInput } = fixture();
+    const other = service.register({
+      ...image,
+      id: 'other-weights',
+      components: image.components.map((component) => ({ ...component, sha256: 'a'.repeat(64) })),
+    });
+    expect(() => service.verify(requestId, other.id, imageInput)).toThrow('COMFY_REPAIR_MODEL_CHANGED');
+    expect(engine.validate).not.toHaveBeenCalled();
+  });
+
+  it('rechecks selection immediately before the engine submits after asynchronous input preparation', async () => {
+    const { service, engine, requestId, text, image, textInput } = fixture();
+    let submitted = false;
+    engine.generate.mockImplementationOnce(async (_selected, _input, _signal, _progress, onSubmitted, onSubmitting) => {
+      await Promise.resolve();
+      service.bind({ ...service.selection(requestId), profileId: image.id, selectionRevision: 1 });
+      onSubmitting?.('late-prompt');
+      submitted = true;
+      onSubmitted?.('late-prompt');
+      return {
+        promptId: 'late-prompt',
+        artifacts: [{ path: path.join(text.environment.root, 'out.png'), mimeType: 'image/png' }],
+      };
+    });
+    const job = service.generate(requestId, text.id, textInput);
+    await service.idle();
+    expect(service.job(job.id, { requestId })).toMatchObject({
+      status: 'failed',
+      error: 'COMFY_SELECTION_CHANGED',
+      submissionUncertain: false,
+    });
+    expect(submitted).toBe(false);
+  });
+
+  it('does not submit another prompt after a resumed OOM when the selection changes during cleanup', async () => {
+    const { service, engine, requestId, text, image, textInput } = fixture();
+    const oom = Object.assign(new Error('terminal OOM'), {
+      diagnosis: { category: 'OOM', retryable: false, action: 'REVIEW_MEMORY_BUDGET' },
+    });
+    engine.generate.mockImplementationOnce(async (_selected, _input, _signal, _progress, onSubmitted) => {
+      onSubmitted?.('existing-prompt');
+      throw new Error('COMFY_HISTORY_UNAVAILABLE');
+    });
+    const job = service.generate(requestId, text.id, textInput);
+    await service.idle();
+    engine.generate.mockClear();
+    engine.resume.mockRejectedValueOnce(oom);
+    engine.clearMemory = vi.fn(async () => {
+      service.bind({ ...service.selection(requestId), profileId: image.id, selectionRevision: 1 });
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    service.job(job.id, { requestId });
+    await service.idle();
+    now.mockRestore();
+    expect(service.job(job.id, { requestId })).toMatchObject({ status: 'failed', error: 'COMFY_SELECTION_CHANGED' });
+    expect(engine.generate).not.toHaveBeenCalled();
+  });
+
   it('does not select a verified legacy image workflow for a request without references', async () => {
     const { service, requestId, text, image, referencePath } = fixture();
     const legacy = service.register({

@@ -71,69 +71,83 @@ describe('local ComfyUI profile selection', () => {
       });
     }
   );
-  it('groups proven model bytes once while preserving every workflow and its validation state', () => {
-    const recipe = {
-      family: 'moss-image-sft',
-      name: 'MOSS SFT',
-      kind: 'image',
-      version: 'v1',
-      quantization: 'BF16',
-      capabilities: ['text-to-image'],
-      environment: { root: 'C:/OpenH3/ComfyUI', python: 'C:/OpenH3/python.exe', baseUrl: 'http://127.0.0.1:8188' },
-      components: [
+  it.each(
+    (['downloaded', 'invalid'] as const).flatMap((anchorState) =>
+      (['verified', 'downloaded'] as const).map((siblingState) => ({ anchorState, siblingState }))
+    )
+  )(
+    'aggregates an $anchorState model anchor with a $siblingState sibling without changing either route',
+    ({ anchorState, siblingState }) => {
+      const recipe = {
+        family: 'moss-image-sft',
+        name: 'MOSS SFT',
+        kind: 'image',
+        version: 'v1',
+        quantization: 'BF16',
+        capabilities: ['text-to-image'],
+        environment: { root: 'C:/OpenH3/ComfyUI', python: 'C:/OpenH3/python.exe', baseUrl: 'http://127.0.0.1:8188' },
+        components: [
+          {
+            role: 'diffusion',
+            name: 'moss.safetensors',
+            path: 'C:/OpenH3/models/moss.safetensors',
+            version: 'v1',
+            precision: 'BF16',
+            sha256: 'b'.repeat(64),
+          },
+        ],
+        nodes: [{ id: 'comfy', version: 'v1' }],
+        workflowPath: 'C:/OpenH3/workflows/moss.json',
+        workflowSha256: 'a'.repeat(64),
+        bindings: { prompt: [{ nodeId: '1', input: 'text' }] },
+        defaults: {},
+      };
+      mocks.profiles = [
+        { ...recipe, id: 'moss-verified', state: siblingState },
         {
-          role: 'diffusion',
-          name: 'moss.safetensors',
-          path: 'C:/OpenH3/models/moss.safetensors',
-          version: 'v1',
-          precision: 'BF16',
-          sha256: 'b'.repeat(64),
+          ...recipe,
+          id: 'found-moss-copy',
+          state: anchorState,
+          workflowPath: 'C:/OpenH3/workflows/moss-edit.json',
+          environment: { ...recipe.environment, baseUrl: 'http://127.0.0.1:18777' },
         },
-      ],
-      nodes: [{ id: 'comfy', version: 'v1' }],
-      workflowPath: 'C:/OpenH3/workflows/moss.json',
-      workflowSha256: 'a'.repeat(64),
-      bindings: { prompt: [{ nodeId: '1', input: 'text' }] },
-      defaults: {},
-    };
-    mocks.profiles = [
-      { ...recipe, id: 'moss-verified', state: 'verified' },
-      {
-        ...recipe,
+      ];
+      localStorage.setItem(
+        'creation.selection',
+        JSON.stringify({ source: 'local', kind: 'image', modelIds: { 'local-image': 'found-moss-copy' } })
+      );
+      const { result } = renderHook(() => useCreationModels(true));
+      expect(result.current.models).toHaveLength(1);
+      expect(result.current.model).toMatchObject({
         id: 'found-moss-copy',
-        state: 'downloaded',
-        workflowPath: 'C:/OpenH3/workflows/moss-edit.json',
-        environment: { ...recipe.environment, baseUrl: 'http://127.0.0.1:18777' },
-      },
-    ];
-    localStorage.setItem(
-      'creation.selection',
-      JSON.stringify({ source: 'local', kind: 'image', modelIds: { 'local-image': 'found-moss-copy' } })
-    );
-    const { result } = renderHook(() => useCreationModels(true));
-    expect(result.current.models).toHaveLength(1);
-    expect(result.current.model).toMatchObject({
-      id: 'found-moss-copy',
-      state: 'downloaded',
-      available: true,
-      workflowMode: 'auto',
-    });
-    expect(result.current.profiles).toHaveLength(2);
-    act(() =>
-      result.current.setSelection((previous) => ({
-        ...previous,
-        modelIds: { 'local-image': 'moss-verified' },
-      }))
-    );
-    expect(result.current.selection.modelConstraint?.selectionRevision).toBe(0);
-    act(() =>
-      result.current.setSelection((previous) => ({
-        ...previous,
-        modelIds: { 'local-image': 'found-moss-copy' },
-      }))
-    );
-    expect(result.current.selection.modelConstraint?.selectionRevision).toBe(0);
-  });
+        profileId: 'found-moss-copy',
+        state: siblingState === 'verified' ? 'verified' : anchorState,
+        available: siblingState === 'verified',
+        workflowMode: 'auto',
+      });
+      const modelSetId = result.current.model.modelSetId;
+      expect(modelSetId).toMatch(/^model:/);
+      expect(result.current.profiles).toHaveLength(2);
+      expect(result.current.profiles.map((profile) => profile.state)).toEqual([siblingState, anchorState]);
+      expect(result.current.selection.modelIds['local-image']).toBe('found-moss-copy');
+      act(() =>
+        result.current.setSelection((previous) => ({
+          ...previous,
+          modelIds: { 'local-image': 'moss-verified' },
+        }))
+      );
+      expect(result.current.selection.modelConstraint?.selectionRevision).toBe(0);
+      act(() =>
+        result.current.setSelection((previous) => ({
+          ...previous,
+          modelIds: { 'local-image': 'found-moss-copy' },
+        }))
+      );
+      expect(result.current.selection.modelConstraint?.selectionRevision).toBe(0);
+      expect(result.current.model.modelSetId).toBe(modelSetId);
+      expect(result.current.model.profileId).toBe('found-moss-copy');
+    }
+  );
   beforeEach(() => {
     mocks.profiles = [];
     mocks.diagnostics = [];

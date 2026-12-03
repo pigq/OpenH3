@@ -150,6 +150,14 @@ function recipe(profile: ComfyProfile): string {
   const { state: _state, validation: _validation, ...value } = profile;
   return JSON.stringify(value);
 }
+function executionRecipe(profile: ComfyProfile): string {
+  const candidate = clone(profile);
+  if (candidate.workflowMetadata) {
+    const { evidence: _evidence, ...metadata } = candidate.workflowMetadata;
+    candidate.workflowMetadata = metadata;
+  }
+  return recipe(candidate);
+}
 function assertRepairModel(original: ComfyProfile, candidate: ComfyProfile): void {
   assertSameComfyModel(resolveComfyModelFiles(original), resolveComfyModelFiles(candidate));
 }
@@ -1849,10 +1857,10 @@ export class ComfyService {
             repaired.reasons.length || repaired.status === 'needs-preparation' ? undefined : requested.id,
           candidates: [repaired],
         }
-      : parsed.requirements || requestAttempt || unsupportedComfyInputs(requested, parsed).length
-        ? this.resolveWorkflow(requestId, parsed)
-        : undefined;
-    if (route && !route.selectedProfileId)
+      : this.resolveWorkflow(requestId, parsed);
+    const legacyReferenceFailure =
+      !parsed.requirements && !requestAttempt && !unsupportedComfyInputs(requested, parsed).length;
+    if (!route.selectedProfileId && !legacyReferenceFailure)
       throw new Error(`COMFY_WORKFLOW_PREPARATION_REQUIRED:${JSON.stringify(route)}`);
     profileId = route?.selectedProfileId ?? profileId;
     const profile = clone(this.profile(profileId));
@@ -2050,6 +2058,7 @@ export class ComfyService {
       requestId = this.installationScope(requestId, profile.family, installationIntent, profile.kind);
     const scope = this.scope(requestId);
     if (scope.source !== 'local' || scope.family !== profile.family) throw new Error('COMFY_FAMILY_MISMATCH');
+    if (scope.intent === 'generate' && scope.profileId) assertRepairModel(this.profile(scope.profileId), profile);
     const parsed = validateComfyGenerationInputForFamily(profile.family, input);
     if (attempt && validationMode === 'smoke' && scope.intent === 'generate' && !installationIntent)
       return this.generate(requestId, profileId, parsed, attempt);
@@ -2112,42 +2121,19 @@ export class ComfyService {
       }
       this.updateJob(id, { status: 'running' });
       let generationSettled = false;
+      const assertSubmissionSnapshot = (): void => {
+        if (value.promptId) return;
+        const selected = this.scope(value.requestId);
+        if (!sameSelection(selected, value.selectionAtSubmission)) throw new Error('COMFY_SELECTION_CHANGED');
+        const current = this.profile(value.profileId);
+        if (executionRecipe(current) !== executionRecipe(value.profile)) throw new Error('COMFY_PROFILE_CHANGED');
+        if (selected.intent === 'generate' && selected.profileId)
+          assertRepairModel(this.profile(selected.profileId), value.profile);
+      };
       try {
         // Diagnose the actual requested inputs before starting or validating a runtime.
         // Keep this inside the saved job so the Agent receives the failure and can repair it.
         if (!value.promptId) assertComfyReferenceBindings(value.profile, value.input);
-        if (value.verify && !value.promptId) {
-          const checked = await this.options.engine.validate(value.profile, controller.signal);
-          value.profile = {
-            ...value.profile,
-            state: 'loadable',
-            validation: {
-              fingerprint: checked.fingerprint,
-              checkedAt: new Date().toISOString(),
-              ...('runtime' in checked ? { runtime: checked.runtime } : {}),
-            },
-          };
-          this.catalog.set(value.profileId, clone(value.profile));
-          this.updateJob(id, { profile: value.profile });
-        }
-        if (value.identity && !value.snapshot && !value.promptId) {
-          const captured = await captureGenerationSnapshot(
-            value.profile,
-            value.input,
-            value.identity,
-            path.join(path.dirname(this.options.filename), 'comfy-task-inputs', value.requestId),
-            value.profile.validation!.fingerprint,
-            controller.signal
-          );
-          value.input = captured.input;
-          value.snapshot = captured.snapshot;
-          value.executionWorkflow = { path: captured.workflowPath, sha256: value.identity.workflowHash };
-          this.updateJob(id, {
-            input: value.input,
-            snapshot: value.snapshot,
-            executionWorkflow: value.executionWorkflow,
-          });
-        }
         const progress = (progress: number): void => this.updateJob(id, { progress });
         const coordinator = this.options.runtimeCoordinator ?? sharedComfyRuntimeCoordinator;
         const runtimeResource = this.options.engine.runtimeResourceKey
@@ -2185,6 +2171,56 @@ export class ComfyService {
                 },
               });
         const execute = async () => {
+          if (!value.promptId) {
+            assertSubmissionSnapshot();
+            if (!value.verify) {
+              await this.options.engine.ensureStarted(value.profile);
+              assertSubmissionSnapshot();
+              const fingerprint = await this.options.engine.snapshotFingerprint(value.profile);
+              assertSubmissionSnapshot();
+              if (fingerprint !== value.profile.validation?.fingerprint) {
+                // Refresh old environment evidence using this real request, not
+                // an additional sampling job or a copied sibling receipt.
+                value.verify = true;
+                value.validationMode = 'generation';
+                this.updateJob(id, { verify: true, validationMode: 'generation' });
+              }
+            }
+            if (value.verify) {
+              const checked = await this.options.engine.validate(value.profile, controller.signal);
+              assertSubmissionSnapshot();
+              value.profile = {
+                ...value.profile,
+                state: 'loadable',
+                validation: {
+                  fingerprint: checked.fingerprint,
+                  checkedAt: new Date().toISOString(),
+                  ...('runtime' in checked ? { runtime: checked.runtime } : {}),
+                },
+              };
+              this.catalog.set(value.profileId, clone(value.profile));
+              this.updateJob(id, { profile: value.profile });
+            }
+            if (value.identity && !value.snapshot) {
+              const captured = await captureGenerationSnapshot(
+                value.profile,
+                value.input,
+                value.identity,
+                path.join(path.dirname(this.options.filename), 'comfy-task-inputs', value.requestId),
+                value.profile.validation!.fingerprint,
+                controller.signal
+              );
+              value.input = captured.input;
+              value.snapshot = captured.snapshot;
+              value.executionWorkflow = { path: captured.workflowPath, sha256: value.identity.workflowHash };
+              this.updateJob(id, {
+                input: value.input,
+                snapshot: value.snapshot,
+                executionWorkflow: value.executionWorkflow,
+              });
+            }
+            assertSubmissionSnapshot();
+          }
           let result;
           try {
             result = value.promptId
@@ -2201,7 +2237,10 @@ export class ComfyService {
                       submissionUncertain: false,
                       error: undefined,
                     }),
-                  (promptId) => this.updateJob(id, { promptId, submissionPending: true }),
+                  (promptId) => {
+                    assertSubmissionSnapshot();
+                    this.updateJob(id, { promptId, submissionPending: true });
+                  },
                   value.executionWorkflow
                 );
           } catch (error) {
@@ -2218,6 +2257,7 @@ export class ComfyService {
               submissionPending: false,
               submissionUncertain: false,
             });
+            value.promptId = undefined;
             if (!this.options.engine.clearMemory) throw error;
             try {
               await this.options.engine.clearMemory(value.profile, 'oom', controller.signal);
@@ -2231,6 +2271,7 @@ export class ComfyService {
             if (controller.signal.aborted) throw error;
             // Keep the exact original profile/input. OOM never silently reduces quality or changes offload.
             this.updateJob(id, { progress: 0 });
+            assertSubmissionSnapshot();
             result = await this.options.engine.generate(
               value.profile,
               value.input,
@@ -2243,7 +2284,10 @@ export class ComfyService {
                   submissionUncertain: false,
                   error: undefined,
                 }),
-              (promptId) => this.updateJob(id, { promptId, submissionPending: true }),
+              (promptId) => {
+                assertSubmissionSnapshot();
+                this.updateJob(id, { promptId, submissionPending: true });
+              },
               value.executionWorkflow
             );
           }

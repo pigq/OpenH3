@@ -122,6 +122,37 @@ function engine(fetchImpl = fetchFixture(), options: Record<string, unknown> = {
   });
 }
 
+it.each(['z-image', 'qwen-edit', 'future-flex-image'])(
+  'allows text generation for %s when declared source inputs are optional',
+  async (family) => {
+    profile.family = family;
+    profile.capabilities = ['text-to-image', 'image-to-image'];
+    profile.workflowMetadata = {
+      id: 'optional-source',
+      revision: 'r1',
+      tasks: ['text-to-image', 'image-to-image'],
+      inputs: [{ role: 'edit-source', type: 'image', minCount: 0, maxCount: 1, binding: 'image' }],
+      adapter: 'native',
+      preparation: 'ready',
+    };
+    await expect(
+      engine().generate(
+        profile,
+        { prompt: 'Text-only scene', requirements: { task: 'text-to-image' } },
+        new AbortController().signal
+      )
+    ).resolves.toMatchObject({ promptId: 'prompt-1' });
+  }
+);
+
+it('retains required image behavior for legacy edit profiles without workflow metadata', async () => {
+  profile.family = 'future-legacy-editor';
+  profile.capabilities = ['text-to-image', 'image-to-image'];
+  await expect(engine().generate(profile, { prompt: 'Missing source' }, new AbortController().signal)).rejects.toThrow(
+    'COMFY_INPUT_IMAGE_REQUIRED'
+  );
+});
+
 it('validates indexed model directories and invalidates evidence when a shard changes', async () => {
   const directory = path.join(root, 'sharded');
   fs.mkdirSync(directory);
@@ -1411,6 +1442,111 @@ describe('generic ComfyUI workflow engine', () => {
     free = 50;
     expect(await runtime.snapshotFingerprint(profile)).toBe(fingerprint);
     name = 'NVIDIA RTX 5090';
+    expect(await runtime.snapshotFingerprint(profile)).not.toBe(fingerprint);
+  });
+
+  it('keeps verified fingerprints stable when runtime media and Python caches change directories', async () => {
+    const sourceDirectory = path.join(root, 'comfy');
+    const packageDirectory = path.join(root, 'site-packages');
+    fs.mkdirSync(sourceDirectory);
+    fs.mkdirSync(packageDirectory);
+    fs.writeFileSync(path.join(sourceDirectory, 'sampler.py'), 'original');
+    const runtimeProbe = vi.fn(async () => ({
+      executable: profile.environment.python,
+      version: '3.12.9',
+      packages: { torch: '2.9.0' },
+      packageDirectories: [packageDirectory],
+      accelerator: 'cuda' as const,
+      status: 'available' as const,
+    }));
+    const runtime = engine(fetchFixture(), { runtimeProbe });
+    const validated = await runtime.validate(profile);
+    profile.validation = { fingerprint: validated.fingerprint, checkedAt: new Date().toISOString() };
+    for (const directory of ['temp', 'input', 'output']) {
+      fs.mkdirSync(path.join(root, directory));
+      fs.writeFileSync(path.join(root, directory, 'media.png'), 'runtime output');
+    }
+    for (const directory of [sourceDirectory, packageDirectory]) {
+      fs.mkdirSync(path.join(directory, '__pycache__'));
+      fs.writeFileSync(path.join(directory, '__pycache__', 'sampler.pyc'), 'compiled cache');
+    }
+    expect(await runtime.snapshotFingerprint(profile)).toBe(validated.fingerprint);
+    expect(runtimeProbe).toHaveBeenCalledTimes(2);
+    await expect(runtime.generate(profile, { prompt: 'test' }, new AbortController().signal)).resolves.toMatchObject({
+      promptId: 'prompt-1',
+    });
+  });
+
+  it.each(['comfy', 'comfy_extras', path.join('custom_nodes', 'fixture-node')])(
+    'refreshes cached %s source inventories after files are added or removed',
+    async (directory) => {
+      const sourceDirectory = path.join(root, directory);
+      fs.mkdirSync(sourceDirectory, { recursive: true });
+      fs.writeFileSync(path.join(sourceDirectory, 'original.py'), 'original');
+      if (directory.startsWith('custom_nodes')) profile.nodes = [{ id: 'fixture-node', version: '1.0' }];
+      const runtime = engine();
+      const fingerprint = await runtime.snapshotFingerprint(profile);
+      const newSource = path.join(sourceDirectory, 'new.py');
+      fs.writeFileSync(newSource, 'new source');
+      const changedAt = new Date(Date.now() + 1_000);
+      fs.utimesSync(sourceDirectory, changedAt, changedAt);
+      const added = await runtime.snapshotFingerprint(profile);
+      expect(added).not.toBe(fingerprint);
+      fs.appendFileSync(newSource, 'changed');
+      expect(await runtime.snapshotFingerprint(profile)).not.toBe(added);
+      fs.unlinkSync(newSource);
+      fs.utimesSync(sourceDirectory, changedAt, new Date(changedAt.getTime() + 1_000));
+      expect(await runtime.snapshotFingerprint(profile)).toBe(fingerprint);
+    }
+  );
+
+  it.each(['execution-helper.py', path.join('app', 'helper.py'), path.join('empty-helper', 'helper.py')])(
+    'fingerprints newly installed root runtime source %s after caching validation',
+    async (relativeFile) => {
+      fs.mkdirSync(path.join(root, 'empty-helper'));
+      const runtime = engine();
+      const fingerprint = await runtime.snapshotFingerprint(profile);
+      const file = path.join(root, relativeFile);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'new runtime source');
+      expect(await runtime.snapshotFingerprint(profile)).not.toBe(fingerprint);
+      fs.unlinkSync(file);
+      if (path.dirname(file) !== root) fs.rmdirSync(path.dirname(file));
+      expect(await runtime.snapshotFingerprint(profile)).toBe(fingerprint);
+    }
+  );
+
+  it('refreshes package metadata inventories after installing a package', async () => {
+    const packageDirectory = path.join(root, 'site-packages');
+    fs.mkdirSync(packageDirectory);
+    const metadata = path.join(packageDirectory, 'new-package.dist-info', 'METADATA');
+    const runtimeProbe = vi.fn(async () => ({
+      executable: profile.environment.python,
+      version: '3.12.9',
+      packages: { torch: '2.9.0', ...(fs.existsSync(metadata) ? { 'new-package': '1.0' } : {}) },
+      packageDirectories: [packageDirectory],
+      packageMetadataFiles: fs.existsSync(metadata) ? [metadata] : [],
+      accelerator: 'cuda' as const,
+      status: 'available' as const,
+    }));
+    const runtime = engine(fetchFixture(), { runtimeProbe });
+    const fingerprint = await runtime.snapshotFingerprint(profile);
+    fs.mkdirSync(path.dirname(metadata));
+    fs.writeFileSync(metadata, 'Version: 1.0');
+    const installed = await runtime.snapshotFingerprint(profile);
+    expect(installed).not.toBe(fingerprint);
+    fs.appendFileSync(metadata, 'changed');
+    expect(await runtime.snapshotFingerprint(profile)).not.toBe(installed);
+    expect(runtimeProbe).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps workflow and execution profile identity in otherwise identical fingerprints', async () => {
+    const runtime = engine();
+    const fingerprint = await runtime.snapshotFingerprint(profile);
+    expect(await runtime.snapshotFingerprint({ ...profile, id: 'different-profile' })).not.toBe(fingerprint);
+    const changed = JSON.parse(fs.readFileSync(profile.workflowPath, 'utf8'));
+    changed['1'].inputs.text = 'changed workflow';
+    fs.writeFileSync(profile.workflowPath, JSON.stringify(changed));
     expect(await runtime.snapshotFingerprint(profile)).not.toBe(fingerprint);
   });
 
