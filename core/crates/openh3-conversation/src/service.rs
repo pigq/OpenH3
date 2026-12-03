@@ -104,6 +104,61 @@ fn is_product_media_entrypoint(command: &str, args: &[String], suffix: &str) -> 
         && script.replace('\\', "/").ends_with(suffix))
 }
 
+fn browser_script(args: &[String]) -> Option<String> {
+    let [script] = args else { return None };
+    if !Path::new(script).is_absolute() {
+        return None;
+    }
+    let normalized = script.replace('\\', "/");
+    (!normalized.split('/').any(|part| matches!(part, "." | ".."))
+        && normalized.ends_with("/out/main/builtin-mcp-browser.js"))
+    .then_some(normalized)
+}
+
+/// Only relocate runtime files beneath the same installation as its owned browser script.
+fn is_owned_browser_runtime(value: &str, script: &str, npm: bool) -> bool {
+    if !Path::new(value).is_absolute() {
+        return false;
+    }
+    let normalized = value.replace('\\', "/");
+    if normalized.split('/').any(|part| matches!(part, "." | "..")) {
+        return false;
+    }
+    let Some(root) = script.strip_suffix("/app.asar.unpacked/out/main/builtin-mcp-browser.js") else {
+        return false;
+    };
+    let prefix = format!("{root}/");
+    let relative = if cfg!(windows) {
+        normalized
+            .to_lowercase()
+            .strip_prefix(&prefix.to_lowercase())
+            .map(str::to_owned)
+    } else {
+        normalized.strip_prefix(&prefix).map(str::to_owned)
+    };
+    let Some(relative) = relative else { return false };
+    let parts: Vec<_> = relative.split('/').collect();
+    if !matches!(parts.first(), Some(&"bundled-openh3-core" | &"bundled-aioncore"))
+        || !matches!(
+            parts.get(1),
+            Some(&"win32-x64" | &"win32-arm64" | &"darwin-x64" | &"darwin-arm64" | &"linux-x64" | &"linux-arm64")
+        )
+        || parts.get(2..4) != Some(["managed-resources", "node"].as_slice())
+        || !parts.get(4).is_some_and(|version| version.starts_with("node-v"))
+    {
+        return false;
+    }
+    if npm {
+        parts.get(5..) == Some(["node_modules", "npm", "bin", "npx-cli.js"].as_slice())
+    } else {
+        parts.get(5..) == Some(["node.exe"].as_slice()) || parts.get(5..) == Some(["bin", "node"].as_slice())
+    }
+}
+
+fn is_owned_browser_entrypoint(command: &str, args: &[String]) -> bool {
+    browser_script(args).is_some_and(|script| command == "node" || is_owned_browser_runtime(command, &script, false))
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct AssistantConversationOverrides {
     #[serde(default)]
@@ -4901,6 +4956,7 @@ impl ConversationService {
                 .await?;
         self.refresh_live_skill_context(row, &mut options).await;
         self.refresh_builtin_media_entrypoints(row, &mut options).await;
+        self.refresh_builtin_browser_entrypoint(row, &mut options).await;
         Ok(options)
     }
 
@@ -4917,6 +4973,7 @@ impl ConversationService {
                 .await?;
         self.refresh_live_skill_context(row, &mut options).await;
         self.refresh_builtin_media_entrypoints(row, &mut options).await;
+        self.refresh_builtin_browser_entrypoint(row, &mut options).await;
         Ok(options)
     }
 
@@ -5040,6 +5097,69 @@ impl ConversationService {
             options.desktop_media_servers.extend(trusted);
             if added {
                 options.runtime_capabilities.account_media_tools.push(canonical.into());
+            }
+        }
+    }
+
+    /// Repair only an already selected, app-owned browser transport. Browser tools gain no media authority.
+    async fn refresh_builtin_browser_entrypoint(&self, row: &ConversationRow, options: &mut BuildTaskOptions) {
+        const CANONICAL: &str = "openh3-browser";
+        let matches_name = |name: &str| matches!(name, "openh3-browser" | "aionui-browser");
+        if !options
+            .session_mcp_servers_mut()
+            .iter()
+            .any(|server| matches_name(&server.name))
+        {
+            return;
+        }
+        let Some(repo) = self.mcp_server_repo.read().ok().and_then(|guard| guard.clone()) else {
+            return;
+        };
+        let current = match repo.find_by_name(&row.user_id, CANONICAL).await {
+            Ok(Some(current)) if current.builtin => current,
+            _ => return,
+        };
+        let Ok(McpServerTransport::Stdio {
+            command,
+            args,
+            env: current_env,
+        }) = McpServerTransport::from_db(&current.transport_type, &current.transport_config)
+        else {
+            return;
+        };
+        if !is_owned_browser_entrypoint(&command, &args) {
+            return;
+        }
+        let current_script = browser_script(&args).expect("owned browser entrypoint has a script");
+        let servers = options.session_mcp_servers_mut();
+        let mut canonical_present = servers.iter().any(|server| server.name == CANONICAL);
+        for server in servers {
+            if server.id != current.id || !matches_name(&server.name) {
+                continue;
+            }
+            let SessionMcpTransport::Stdio {
+                command: old_command,
+                args: old_args,
+                env,
+            } = &mut server.transport
+            else {
+                continue;
+            };
+            if !is_owned_browser_entrypoint(old_command, old_args) {
+                continue;
+            }
+            let old_script = browser_script(old_args).expect("owned browser entrypoint has a script");
+            if let (Some(old_npm), Some(current_npm)) = (env.get("OPENH3_NPX_CLI"), current_env.get("OPENH3_NPX_CLI"))
+                && is_owned_browser_runtime(old_npm, &old_script, true)
+                && is_owned_browser_runtime(current_npm, &current_script, true)
+            {
+                env.insert("OPENH3_NPX_CLI".into(), current_npm.clone());
+            }
+            *old_command = command.clone();
+            *old_args = args.clone();
+            if !canonical_present {
+                server.name = CANONICAL.into();
+                canonical_present = true;
             }
         }
     }
