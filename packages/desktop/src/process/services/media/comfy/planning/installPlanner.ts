@@ -218,6 +218,8 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
       : undefined;
     if (requestedProfile && requestedProfile.family !== request.family)
       throw new Error('COMFY_INSTALL_PROFILE_FAMILY_MISMATCH');
+    if (request.intent === 'repair' && request.profileId && !requestedProfile)
+      throw new Error('COMFY_DETECTION_INCOMPLETE:REPAIR_PROFILE_NOT_FOUND');
     const familyProfiles = profiles.filter((profile) => profile.family === request.family);
     let existingProfile =
       request.intent === 'install-other'
@@ -245,22 +247,26 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
       existingProfile = undefined;
     if (request.intent === 'repair' && !existingProfile)
       throw new Error('COMFY_DETECTION_INCOMPLETE:REPAIR_PROFILE_NOT_FOUND');
-    const roots = [
-      ...new Set([
-        ...(options.roots?.() ?? []),
-        ...profiles.map((profile) => profile.environment.root),
-        options.dataDir,
-        newInstallRoot,
-      ]),
-    ];
-    const discovered = await installationEnvironments(
-      roots,
-      profiles,
-      options.fetchImpl ?? fetch,
-      options.endpoints?.(),
-      options.applicationRoots?.()
-    );
-    let initial = existingProfile?.environment ?? discovered[0] ?? { root: newInstallRoot };
+    // An explicit repair probes its registered target below; unrelated inventory
+    // cannot identify or authorize that environment and must not block its repair.
+    const discovered =
+      request.intent === 'repair' && requestedProfile
+        ? undefined
+        : await installationEnvironments(
+            [
+              ...new Set([
+                ...(options.roots?.() ?? []),
+                ...profiles.map((profile) => profile.environment.root),
+                options.dataDir,
+                newInstallRoot,
+              ]),
+            ],
+            profiles,
+            options.fetchImpl ?? fetch,
+            options.endpoints?.(),
+            options.applicationRoots?.()
+          );
+    let initial = existingProfile?.environment ?? discovered?.[0] ?? { root: newInstallRoot };
     const probe = options.probe ?? probeComfyEnvironment;
     let report = await probe({
       root: initial.root,
@@ -464,7 +470,7 @@ export function createComfyInstallPlanner(options: ComfyInstallPlannerOptions) {
     const unresolved: string[] = [];
     const blockedRoots = new Set<string>();
     let workflowIncompatible = Boolean(context.excludedEnvironmentRoots?.length);
-    for (const environment of discovered) {
+    for (const environment of discovered ?? []) {
       if (excluded(environment.root)) {
         workflowIncompatible = true;
         blockedRoots.add(environment.root);
