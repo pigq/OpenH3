@@ -206,22 +206,7 @@ describe('useGuidSend', () => {
     expect(initial.input).toMatch(policies[language].repair);
     expect(initial.input).toMatch(policies[language].approval);
     expect(initial.input).not.toContain(policies[language].obsoleteGate);
-    const variantTerms: Record<string, RegExp> = {
-      'zh-CN': /已验证的修复变体/,
-      'en-US': /validated repair variant/,
-      'ja-JP': /検証済みの修復バリアント/,
-      'zh-TW': /已驗證的修復變體/,
-      'ko-KR': /검증된 복구 변형/,
-      'tr-TR': /doğrulanmış bir onarım varyantı/,
-      'ru-RU': /проверенный исправленный вариант/,
-      'uk-UA': /перевірений виправлений варіант/,
-      'pt-BR': /variante de reparo validada/,
-      'de-DE': /validierte Reparaturvariante/,
-      'es-ES': /variante de reparación validada/,
-      'fr-FR': /variante de réparation validée/,
-      'fa-IR': /نسخهٔ اصلاح‌شده و اعتبارسنجی‌شده/,
-    };
-    expect(initial.input).toMatch(variantTerms[language]);
+    expect(initial.input).toContain(translation.t('guid.comfy.profileSummary', { profile: 'qwen-fp8' }));
     expect(initial.input.startsWith(`${deps.input}\n\n`)).toBe(true);
     expect(initial.input).toContain('qwen-fp8');
     expect(initial.input).not.toContain('{{');
@@ -233,6 +218,66 @@ describe('useGuidSend', () => {
       intent: 'generate',
     });
   });
+
+  it.each(
+    i18nConfig.supportedLanguages.flatMap((language) =>
+      (['auto', 'fixed'] as const).map((workflowMode) => ({ language, workflowMode }))
+    )
+  )(
+    'distinguishes the model anchor from a fixed route in $language ($workflowMode)',
+    async ({ language, workflowMode }) => {
+      const guid = JSON.parse(
+        fs.readFileSync(
+          path.resolve(`packages/desktop/src/renderer/services/i18n/locales/${language}/guid.json`),
+          'utf8'
+        )
+      );
+      const translation = createInstance();
+      await translation.init({
+        lng: language,
+        fallbackLng: false,
+        resources: { [language]: { translation: { guid } } },
+      });
+      const deps = createGenerationDeps();
+      deps.t = translation.t as GuidSendDeps['t'];
+      deps.localeKey = language;
+      deps.creationModel = { ...deps.creationModel!, modelSetId: 'model:qwen-fp8', workflowMode: 'auto' };
+      deps.creationConstraint = {
+        modelSetId: 'model:qwen-fp8',
+        selectionRevision: 3,
+        workflowMode,
+        ...(workflowMode === 'fixed' ? { fixedWorkflowId: 'identity-style-route' } : {}),
+      };
+      deps.input =
+        'Use portrait.png for identity and style.png for style. 10 seconds, 16:9. Negative prompt: text, blur.';
+      deps.files = [
+        { kind: 'local', path: 'D:/portrait.png' },
+        { kind: 'local', path: 'D:/style.png' },
+      ];
+      const contextKey = workflowMode === 'fixed' ? 'fixedWorkflowSummary' : 'profileSummary';
+      expect(guid.comfy[contextKey]).toEqual(expect.any(String));
+      const { result } = renderHook(() => useGuidSend(deps));
+      await act(async () => {
+        expect(await result.current.handleSend()).toBe(true);
+      });
+      const initial = JSON.parse(sessionStorage.getItem('acp_initial_message_conv-1')!);
+      const context = translation.t(`guid.comfy.${contextKey}`, {
+        profile: 'qwen-fp8',
+        workflow: 'identity-style-route',
+      });
+      expect(initial.input).toContain(context);
+      expect(initial.input.startsWith(`${deps.input}\n\n`)).toBe(true);
+      expect(initial.input).not.toContain('{{');
+      expect(initial.files).toEqual(deps.files);
+      expect(initial.creationRequest.modelConstraint).toEqual(deps.creationConstraint);
+      if (workflowMode === 'fixed') expect(initial.input).toContain('identity-style-route');
+      if (language === 'en-US') {
+        expect(context).toMatch(workflowMode === 'fixed' ? /fixed local workflow/i : /local model anchor/i);
+        expect(context).toMatch(/reference roles/);
+        expect(context).toMatch(workflowMode === 'fixed' ? /do not switch routes/ : /prepare a supported variant/);
+      }
+    }
+  );
 
   it('clears the submitted install prompt from the persistent home draft', async () => {
     const draft = renderHook(() => useGuidDraft());

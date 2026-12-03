@@ -146,6 +146,7 @@ export function useCreationModels(enabled: boolean) {
           routes.find((route) => route.id === preferredId) ??
           routes.find((route) => comfyWorkflowStatus(route) === 'verified') ??
           routes[0];
+        const available = routes.some((route) => comfyWorkflowStatus(route) === 'verified');
         return {
           id: profile.id,
           name: profile.name,
@@ -155,8 +156,8 @@ export function useCreationModels(enabled: boolean) {
           family: profile.family,
           kind,
           source,
-          state: profile.state,
-          available: routes.some((route) => comfyWorkflowStatus(route) === 'verified'),
+          state: available ? 'verified' : profile.state,
+          available,
           intent: 'generate',
         };
       });

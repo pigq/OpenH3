@@ -82,7 +82,8 @@
       "agentPreparing": "Enviado ao Agent; aguardando a verificação do ambiente de instalação.",
       "agentRetry": "Continue instalando {{model}}. Verifique as tarefas e os erros salvos e use comfyui-local para diagnosticar e retomar sem criar uma instalação duplicada."
     },
-    "profileSummary": "Perfil local selecionado: {{profile}}. Preserve o modelo, a precisão e os parâmetros solicitados; uma variante de reparo validada pode ser adotada para concluir o reparo.",
+    "profileSummary": "Perfil de referência do modelo local: {{profile}}. Preserve os pesos, a precisão, os papéis das referências e as configurações solicitadas. Resolva automaticamente a tarefa e as referências, reutilize um fluxo compatível ou prepare uma variante compatível com este modelo e guarde as variantes validadas para reutilização. Não descarte entradas ou configurações para adequá-las a um fluxo. Pergunte apenas por entradas obrigatórias ausentes ou por uma alteração necessária nas restrições explícitas.",
+    "fixedWorkflowSummary": "Fluxo de trabalho local fixo: {{workflow}} (perfil: {{profile}}). Preserve este fluxo, o modelo, a precisão, as configurações solicitadas e os papéis das referências. Verifique se ele atende à solicitação. Caso não atenda, explique a limitação específica e pergunte apenas por entradas obrigatórias ausentes ou pela alteração necessária nas restrições; não troque de fluxo nem descarte entradas automaticamente.",
     "session": {
       "title": "Perfil de geração local",
       "hint": "Aplica-se à próxima geração. Os trabalhos enviados mantêm o perfil salvo.",

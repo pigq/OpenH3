@@ -82,7 +82,8 @@
       "agentPreparing": "Demande transmise à l’Agent ; en attente de la vérification de l’environnement.",
       "agentRetry": "Poursuis l’installation de {{model}}. Examine les tâches et erreurs enregistrées, puis utilise comfyui-local pour diagnostiquer et reprendre sans créer d’installation en double."
     },
-    "profileSummary": "Profil local sélectionné : {{profile}}. Conserve le modèle, la précision et les paramètres demandés ; une variante de réparation validée peut être adoptée pour terminer la réparation.",
+    "profileSummary": "Profil de référence du modèle local : {{profile}}. Conserve les poids, la précision, les rôles des références et les paramètres demandés. Détermine automatiquement le workflow adapté à la tâche et aux références : réutilise un workflow compatible ou prépare une variante prise en charge par ce modèle. Conserve les variantes validées pour les réutiliser. Ne supprime ni entrée ni paramètre pour les adapter à un workflow. Demande uniquement les entrées obligatoires manquantes ou une modification nécessaire des contraintes explicites.",
+    "fixedWorkflowSummary": "Workflow local fixe : {{workflow}} (profil : {{profile}}). Conserve ce workflow, le modèle, la précision, les paramètres demandés et les rôles des références. Vérifie s’il peut satisfaire la demande. Sinon, explique la limite précise et demande uniquement les entrées obligatoires manquantes ou la modification nécessaire des contraintes ; ne change pas automatiquement de workflow et ne supprime aucune entrée.",
     "session": {
       "title": "Profil de génération locale",
       "hint": "S’applique à la prochaine génération. Les tâches soumises conservent leur profil enregistré.",

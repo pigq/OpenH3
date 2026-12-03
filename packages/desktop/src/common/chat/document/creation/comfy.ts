@@ -78,6 +78,7 @@ export const comfyGenerationInputSchema = z
     batchSize: z.number().int().positive().max(16).optional(),
     offload: z.boolean().optional(),
   })
+  .strict()
   .superRefine((input, ctx) => {
     if (input.imagePaths !== undefined && input.references !== undefined) {
       ctx.addIssue({
@@ -262,6 +263,8 @@ export function resolveComfyReferenceBindings(
     throw new Error('COMFY_WORKFLOW_TASK_UNSUPPORTED');
   if (profile.family !== 'fasth3-omni' && references.some((reference) => reference.type !== 'image'))
     throw new Error('COMFY_MULTIMODAL_WORKFLOW_REQUIRED');
+  if (workflow && references.length < workflow.inputs.reduce((minimum, slot) => minimum + slot.minCount, 0))
+    throw new Error('COMFY_REFERENCE_COUNT_MISMATCH');
   let destinations: ComfyProfile['bindings'][string];
   if (
     references.some((reference) => reference.role !== undefined) ||
@@ -292,6 +295,17 @@ export function resolveComfyReferenceBindings(
     if (input.requirements?.roles?.some((role) => !references.some((reference) => reference.role === role)))
       throw new Error('COMFY_REFERENCE_ROLE_REQUIRED');
   } else {
+    if (workflow) {
+      for (const type of ['image', 'video', 'audio'] as const) {
+        const slots = workflow.inputs.filter((slot) => slot.type === type);
+        const count = references.filter((reference) => reference.type === type).length;
+        if (
+          count < slots.reduce((minimum, slot) => minimum + slot.minCount, 0) ||
+          count > slots.reduce((maximum, slot) => maximum + slot.maxCount, 0)
+        )
+          throw new Error('COMFY_REFERENCE_COUNT_MISMATCH');
+      }
+    }
     if (profile.family === 'fasth3-omni') return [];
     destinations = (
       profile.bindings.image ??

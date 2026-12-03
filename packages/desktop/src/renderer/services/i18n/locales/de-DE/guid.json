@@ -100,7 +100,8 @@
       "agentPreparing": "An den Agent gesendet; die Installationsumgebung wird als Nächstes geprüft.",
       "agentRetry": "Setze die Installation von {{model}} fort. Prüfe gespeicherte Aufgaben und Fehler und nutze comfyui-local zur Diagnose und Fortsetzung, ohne eine doppelte Installation anzulegen."
     },
-    "profileSummary": "Ausgewähltes lokales Profil: {{profile}}. Behalte Modell, numerische Präzision und angeforderte Parameter bei; zum Abschluss der Reparatur darf eine validierte Reparaturvariante übernommen werden.",
+    "profileSummary": "Referenzprofil des lokalen Modells: {{profile}}. Behalte Gewichte, numerische Präzision, Referenzrollen und angeforderte Einstellungen bei. Ermittle anhand von Aufgabe und Referenzen automatisch einen passenden Workflow: Nutze einen kompatiblen Workflow oder bereite eine unterstützte Variante für dieses Modell vor. Bewahre validierte Varianten zur Wiederverwendung auf. Verwirf keine Eingaben oder Einstellungen, um sie an einen Workflow anzupassen. Frage nur nach fehlenden erforderlichen Eingaben oder einer notwendigen Änderung expliziter Vorgaben.",
+    "fixedWorkflowSummary": "Fester lokaler Workflow: {{workflow}} (Profil: {{profile}}). Behalte diesen Workflow, Modell, numerische Präzision, angeforderte Einstellungen und Referenzrollen bei. Prüfe, ob er die Anfrage erfüllen kann. Falls nicht, erläutere die konkrete Einschränkung und frage nur nach fehlenden erforderlichen Eingaben oder der notwendigen Änderung von Vorgaben. Wechsle den Workflow nicht automatisch und verwirf keine Eingaben.",
     "session": {
       "title": "Lokales Generierungsprofil",
       "hint": "Gilt für die nächste Generierung. Übermittelte Aufträge behalten ihr gespeichertes Profil.",

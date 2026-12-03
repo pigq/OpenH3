@@ -254,7 +254,18 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
               profile: creationRequest.profileId ?? '',
             }) +
               (creationRequest.profileId
-                ? `\n${t('guid.comfy.profileSummary', { profile: creationRequest.profileId })}`
+                ? `\n${t(
+                    (creationRequest.modelConstraint?.workflowMode ?? creationRequest.workflowMode) === 'fixed'
+                      ? 'guid.comfy.fixedWorkflowSummary'
+                      : 'guid.comfy.profileSummary',
+                    {
+                      profile: creationRequest.profileId,
+                      workflow:
+                        creationRequest.modelConstraint?.fixedWorkflowId ??
+                        creationRequest.fixedWorkflowId ??
+                        creationRequest.profileId,
+                    }
+                  )}`
                 : '')
           )
         : input;

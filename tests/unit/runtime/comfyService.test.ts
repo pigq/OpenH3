@@ -1019,6 +1019,8 @@ it.each(['request', 'selection', 'model'] as const)(
           })
         : profile;
     engine.generate.mockRejectedValueOnce(new Error('MISSING_NODE'));
+    if (difference === 'model')
+      service.bind({ requestId, conversationId: 'chat', profileId: attempted.id, intent: 'generate' });
     const failed = service.verify(requestId, attempted.id, { prompt: 'earlier failure' });
     await service.idle();
     const otherRequestId = difference === 'request' ? crypto.randomUUID() : requestId;
@@ -1394,11 +1396,7 @@ describe('Comfy installation and profile service', () => {
       { ...profile, id: 'changed-model', components: [{ ...profile.components[0], version: 'different-model' }] },
     ]) {
       service.register(candidate);
-      const job = service.verify(requestId, candidate.id, { prompt: 'test' });
-      await service.idle();
-      await expect(service.adoptRepairedProfile(requestId, candidate.id, job.id)).rejects.toThrow(
-        'COMFY_REPAIR_MODEL_CHANGED'
-      );
+      expect(() => service.verify(requestId, candidate.id, { prompt: 'test' })).toThrow('COMFY_REPAIR_MODEL_CHANGED');
     }
     expect(service.selection(requestId).profileId).toBe(profile.id);
   });
@@ -2152,19 +2150,21 @@ describe('Comfy installation and profile service', () => {
     });
     expect(service.profiles()[0].validation?.promptId).toBeUndefined();
   });
-  it('retains multiple versions and freezes submitted jobs when a selection changes', async () => {
+  it('retains multiple versions and stops queued jobs when a selection changes before submission', async () => {
     const { service, engine } = setup();
     service.register(profile);
     await service.revalidate(profile.id, { prompt: 'test' });
     const other = { ...profile, id: 'z-int8', quantization: 'INT8' };
     service.register(other);
     await service.revalidate(other.id, { prompt: 'test' });
+    engine.generate.mockClear();
     service.bind({ requestId, conversationId: 'chat', profileId: profile.id, family: 'z-image', intent: 'generate' });
     const job = service.generate(requestId, profile.id, { prompt: 'requested generation' });
     service.bind({ requestId, conversationId: 'chat', profileId: other.id, family: 'z-image', intent: 'generate' });
     await service.idle();
     expect(service.job(job.id, { requestId }).profileId).toBe(profile.id);
-    expect(engine.generate.mock.calls.at(-1)?.[0]).toMatchObject({ id: profile.id, quantization: 'BF16' });
+    expect(service.job(job.id, { requestId })).toMatchObject({ status: 'failed', error: 'COMFY_SELECTION_CHANGED' });
+    expect(engine.generate).not.toHaveBeenCalled();
     expect(() => service.generate(requestId, profile.id, { prompt: 'next' })).toThrow('COMFY_SELECTION_CHANGED');
     expect(service.profiles()).toHaveLength(2);
   });

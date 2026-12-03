@@ -107,9 +107,11 @@ function samePath(first: string, second: string): boolean {
     ? resolve(first).toLowerCase() === resolve(second).toLowerCase()
     : resolve(first) === resolve(second);
 }
-function stat(file: string): unknown {
+function stat(file: string, mode: 'cache' | 'fingerprint' = 'cache'): unknown {
   try {
     const value = fs.statSync(file);
+    // Directory timestamps discover source additions, but runtime media and caches also change them.
+    if (mode === 'fingerprint' && value.isDirectory()) return { path: path.resolve(file), directory: true };
     return { path: path.resolve(file), size: value.size, mtime: value.mtimeMs, ctime: value.ctimeMs, ino: value.ino };
   } catch {
     return { path: path.resolve(file), missing: true };
@@ -129,6 +131,40 @@ function nodeDependencyFiles(root: string): string[] {
     }
   };
   visit(root);
+  return files;
+}
+function runtimeSourceFiles(root: string): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (
+      entry.isSymbolicLink() ||
+      [
+        '.git',
+        '__pycache__',
+        'node_modules',
+        '.venv',
+        'venv',
+        'comfy',
+        'comfy_extras',
+        'custom_nodes',
+        'input',
+        'output',
+        'temp',
+        'models',
+        'user',
+        'cache',
+        '.cache',
+        'logs',
+      ].includes(entry.name)
+    )
+      continue;
+    const target = path.join(root, entry.name);
+    if (entry.isFile() && entry.name.endsWith('.py')) files.push(target);
+    else if (entry.isDirectory()) {
+      const dependencies = nodeDependencyFiles(target);
+      if (dependencies.some((file) => file.endsWith('.py') && fs.statSync(file).isFile())) files.push(...dependencies);
+    }
+  }
   return files;
 }
 async function fileHash(file: string, signal?: AbortSignal): Promise<string> {
@@ -769,6 +805,7 @@ export class ComfyWorkflowEngine {
       path.join(root, 'pyproject.toml'),
       root,
       ...['comfy', 'comfy_extras'].flatMap((directory) => nodeDependencyFiles(path.join(root, directory))),
+      ...runtimeSourceFiles(root),
       ...revisionFiles(root),
       ...(runtime.packageMetadataFiles ?? []),
       ...(runtime.packageDirectories ?? []),
@@ -787,12 +824,14 @@ export class ComfyWorkflowEngine {
       if (git && /^[\w./-]+$/.test(node.version) && !node.version.includes('..'))
         files.push(path.join(git, 'refs', 'tags', node.version), path.join(git, 'refs', 'heads', node.version));
     }
-    return [...new Set(files)];
+    return [...new Set(files)].toSorted();
   }
   private async runtime(profile: ComfyProfile): Promise<ComfyPythonRuntime> {
     const key = runtimeKey(profile);
     const cached = this.runtimes.get(key);
-    if (cached && hash(stable(cached.files.map(stat))) === cached.signature) return cached.value;
+    // Re-enumerate to notice new source files inside an existing, previously empty package.
+    if (cached && hash(stable(this.trackedFiles(profile, cached.value).map((file) => stat(file)))) === cached.signature)
+      return cached.value;
     const value = await (this.options.runtimeProbe ?? ((python, root) => readPythonRuntime(python, { root })))(
       profile.environment.python,
       profile.environment.root
@@ -806,7 +845,7 @@ export class ComfyWorkflowEngine {
     )
       throw new Error('COMFY_PYTHON_RUNTIME_UNAVAILABLE');
     const files = this.trackedFiles(profile, value);
-    this.runtimes.set(key, { value, files, signature: hash(stable(files.map(stat))) });
+    this.runtimes.set(key, { value, files, signature: hash(stable(files.map((file) => stat(file)))) });
     return value;
   }
 
@@ -868,7 +907,10 @@ export class ComfyWorkflowEngine {
           ...component,
           file: stat(component.path),
         })),
-        dependencies: this.runtimes.get(runtimeKey(profile))!.files.map(stat),
+        dependencies: this.runtimes
+          .get(runtimeKey(profile))!
+          .files.toSorted()
+          .map((file) => stat(file, 'fingerprint')),
         hardware,
         python: {
           executable: runtime.executable,
@@ -1306,6 +1348,7 @@ export class ComfyWorkflowEngine {
     this.throwAborted(signal);
     assertComfyReferenceBindings(frozen, requestInput);
     if (
+      !frozen.workflowMetadata &&
       frozen.family !== 'fasth3-omni' &&
       (frozen.family === 'qwen-edit' ||
         frozen.capabilities.includes('image-edit') ||

@@ -109,6 +109,45 @@ afterEach(() => {
 });
 
 describe('generic ComfyUI MCP tools', () => {
+  it.each(['openh3', 'aionui'])(
+    'explains %s model routing without treating a result action as a tool action',
+    (prefix) => {
+      const resolution = registered.get(`${prefix}_comfy_resolve_workflow`)!;
+      expect(resolution.description).toMatch(/model anchor/i);
+      expect(resolution.description).toMatch(/prepare.*during generation/i);
+      expect(resolution.description).toMatch(/result.*action=prepare-reference/i);
+      expect(resolution.description).not.toMatch(/action=prepare-reference returns/i);
+      expect(z.object(resolution.schema).safeParse({ action: 'prepare-reference' }).success).toBe(false);
+      const generation = registered.get(`${prefix}_comfy_generate`)!.description;
+      expect(generation).toMatch(/negative prompt/i);
+      expect(generation).toMatch(/do not.*drop.*reference/i);
+      const profiles = registered.get(`${prefix}_comfy_profiles`)!.description;
+      expect(profiles).toMatch(/ordinary.*rout.*do not require.*adopt-repair/i);
+      expect(serverOptions.instructions).not.toContain('Generate through the selected registered profile.');
+    }
+  );
+
+  it('preserves separate identity and style references and output settings when no compatible route exists', async () => {
+    const input = {
+      prompt: 'A moving portrait',
+      negativePrompt: 'text, blur',
+      durationSeconds: 10,
+      width: 1280,
+      height: 720,
+      requirements: { task: 'reference-to-video', roles: ['identity', 'style'] },
+      references: [
+        { id: 'portrait', type: 'image', role: 'identity', path: 'D:/portrait.png' },
+        { id: 'style', type: 'image', role: 'style', path: 'D:/style.png' },
+      ],
+    };
+    respond({ action: 'prepare-workflow', originalInput: input, selectedModel: { id: 'h3-t2v' } });
+    const reply = await invoke('openh3_comfy_resolve_workflow', { profileId: 'h3-t2v', input });
+    expect(reply.isError).not.toBe(true);
+    expect(requestBody()).toEqual({ requestId, profileId: 'h3-t2v', input });
+    expect(JSON.parse(reply.content[0].text)).toMatchObject({ action: 'prepare-workflow', originalInput: input });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('keeps the original generation in the explicitly selected managed H3 route', async () => {
     vi.stubEnv('OPENH3_CREATION_SOURCE', 'local');
     vi.stubEnv('OPENH3_CREATION_KIND', 'video');

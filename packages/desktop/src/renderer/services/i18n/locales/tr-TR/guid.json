@@ -82,7 +82,8 @@
       "agentPreparing": "Agent’a gönderildi; kurulum ortamının denetlenmesi bekleniyor.",
       "agentRetry": "{{model}} kurulumuna devam et. Kaydedilmiş görevleri ve hataları incele; yinelenen kurulum oluşturmadan comfyui-local ile tanıla ve sürdür."
     },
-    "profileSummary": "Seçilen yerel profil: {{profile}}. Modelini, sayısal hassasiyetini ve istenen parametreleri koru; onarımı tamamlamak için doğrulanmış bir onarım varyantı kullanılabilir.",
+    "profileSummary": "Yerel modelin dayanak profili: {{profile}}. Ağırlıklarını, sayısal hassasiyetini, referans rollerini ve istenen ayarları koru. Görev amacını ve referansları otomatik olarak çözümle; uyumlu bir iş akışını yeniden kullan veya bu modelin desteklediği bir varyantı hazırla. Doğrulanan varyantları yeniden kullanım için sakla. Bir akışa uydurmak için girdileri veya ayarları çıkarma. Yalnızca eksik zorunlu girdi veya açık kısıtlarda gerekli bir değişiklik için soru sor.",
+    "fixedWorkflowSummary": "Sabit yerel iş akışı: {{workflow}} (profil: {{profile}}). Bu akışı, modeli, sayısal hassasiyeti, istenen ayarları ve referans rollerini koru. İsteği karşılayıp karşılayamayacağını kontrol et. Karşılayamıyorsa somut sınırlamayı açıkla; yalnızca eksik zorunlu girdi veya gerekli kısıt değişikliği için soru sor. Akışı otomatik olarak değiştirme veya girdileri çıkarma.",
     "session": {
       "title": "Yerel üretim profili",
       "hint": "Sonraki üretime uygulanır. Gönderilen işler kayıtlı profillerini korur.",

@@ -1184,6 +1184,7 @@ export type I18nKey =
   | 'guid.comfy.families.moss-image-sft'
   | 'guid.comfy.families.qwen-edit'
   | 'guid.comfy.families.z-image'
+  | 'guid.comfy.fixedWorkflowSummary'
   | 'guid.comfy.generation.actualInput'
   | 'guid.comfy.generation.adjusted'
   | 'guid.comfy.generation.artifact'
