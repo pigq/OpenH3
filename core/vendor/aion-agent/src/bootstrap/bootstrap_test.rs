@@ -74,6 +74,54 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn registered_grep_honors_nested_json_glob_and_regex_alternation() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("nested")).unwrap();
+        std::fs::write(workspace.path().join("nested/route.json"), "IDENTITY\nstyle\n").unwrap();
+        std::fs::write(workspace.path().join("not-json.txt"), "identity\n").unwrap();
+        let bootstrap = AgentBootstrap::new(test_config(), workspace.path().to_string_lossy(), Arc::new(NullSink));
+        let registry = bootstrap.build_builtin_registry(workspace.path());
+        let result = registry
+            .get("Grep")
+            .unwrap()
+            .execute(json!({
+                "pattern":"identity|style", "path":".", "glob":"**/*.json", "case_insensitive":true
+            }))
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("route.json:1:IDENTITY"), "{}", result.content);
+        assert!(result.content.contains("route.json:2:style"), "{}", result.content);
+        assert!(!result.content.contains("not-json.txt"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn registered_grep_reports_oversized_selected_files_as_incomplete() {
+        use std::io::Write;
+        let workspace = tempfile::tempdir().unwrap();
+        let mut oversized = std::fs::File::create(workspace.path().join("large.json")).unwrap();
+        oversized.write_all(b"identity\n").unwrap();
+        oversized.set_len(9 * 1024 * 1024).unwrap();
+        let bootstrap = AgentBootstrap::new(test_config(), workspace.path().to_string_lossy(), Arc::new(NullSink));
+        let registry = bootstrap.build_builtin_registry(workspace.path());
+        let result = registry
+            .get("Grep")
+            .unwrap()
+            .execute(json!({
+                "pattern":"identity", "glob":"**/*.json"
+            }))
+            .await;
+
+        assert!(
+            result.is_error,
+            "An incomplete scan must not report success: {}",
+            result.content
+        );
+        assert!(result.content.contains("skipped oversized"), "{}", result.content);
+        assert!(!result.content.contains("No matches found"), "{}", result.content);
+    }
+
     #[test]
     fn mcp_servers_with_runtime_env_uses_server_env_as_override() {
         let mut config = test_config();
