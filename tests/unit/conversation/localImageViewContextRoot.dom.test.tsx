@@ -13,7 +13,7 @@
  */
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const hoisted = vi.hoisted(() => ({
@@ -73,13 +73,22 @@ describe('LocalImageView workspace root from ConversationContext', () => {
   });
 
   it('uses a bounded uncropped preview and opens the full image from a keyboard-accessible control', async () => {
-    hoisted.getImageBase64.mockResolvedValueOnce('data:image/png;base64,fixture');
-    renderInConversation('/workspace/demo', './portrait.png');
-    const image = await screen.findByAltText('demo');
+    const source = 'data:image/png;base64,fixture';
+    hoisted.getImageBase64.mockResolvedValueOnce(source);
+    await act(async () => {
+      renderInConversation('/workspace/demo', './portrait.png');
+    });
+    const image = screen.getByAltText('demo');
     expect(image).toHaveStyle({ maxHeight: 'min(420px, 52dvh)', width: 'auto', height: 'auto', objectFit: 'contain' });
     const trigger = screen.getByRole('button', { name: /demo/ });
     expect(trigger).toHaveStyle({ maxWidth: 'min(100%, 640px)' });
-    fireEvent.click(trigger);
-    await waitFor(() => expect(document.querySelector('.arco-image-preview')).not.toBeNull(), { timeout: 3000 });
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const preview = document.querySelector<HTMLElement>('.arco-image-preview');
+    expect(preview).not.toBeNull();
+    expect(within(preview!).getByAltText('demo')).toHaveAttribute('src', source);
+    cleanup();
+    expect(preview).not.toBeInTheDocument();
   });
 });
