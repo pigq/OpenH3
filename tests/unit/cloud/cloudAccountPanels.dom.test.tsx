@@ -47,6 +47,7 @@ vi.mock('@arco-design/web-react', async (importOriginal) => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }) }));
 import { CloudAccountProvider } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import CloudAccount from '@/renderer/components/settings/SettingsModal/CloudAccount';
+import { DevicesPanel } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/Devices';
 import { formatAccountTime } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/format';
 import { signalAccountActivity } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/freshness';
 const wallet: CloudWallet = {
@@ -236,7 +237,7 @@ let defaultTab = 'overviewTab';
 function selectTab(key: string) {
   fireEvent.click(screen.getByRole('tab', { name: `settings.cloudAccount.${key}` }));
 }
-async function mount({ immediateSessionFocus = false } = {}) {
+async function mount({ immediateSessionFocus = false, content = <CloudAccount /> } = {}) {
   const cache = new Map();
   const tree = () => (
     <SWRConfig
@@ -247,9 +248,7 @@ async function mount({ immediateSessionFocus = false } = {}) {
         ...(immediateSessionFocus && { focusThrottleInterval: 0, dedupingInterval: 0 }),
       }}
     >
-      <CloudAccountProvider>
-        <CloudAccount />
-      </CloudAccountProvider>
+      <CloudAccountProvider>{content}</CloudAccountProvider>
     </SWRConfig>
   );
   const view = render(tree());
@@ -422,12 +421,18 @@ it('requires deliberate revoke and purpose-bound proof; cancellation clears proo
         }
       : response(r)
   );
-  await mount();
-  await screen.findByText('Laptop');
-  await revoke('Laptop');
+  // This flow exercises the real device panel and proof modal. Other account
+  // panels initiate independent reads and don't participate in revocation.
+  await act(async () => {
+    await mount({ content: <DevicesPanel /> });
+  });
+  screen.getByText('Laptop');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.revoke Laptop' }));
+  });
   expect(f.request.mock.calls.some(([r]) => r.operation === 'revokeDevice')).toBe(false);
   await click('confirmRevoke');
-  const secret = await screen.findByLabelText('settings.cloudAccount.password');
+  const secret = screen.getByLabelText('settings.cloudAccount.password');
   fireEvent.change(secret, { target: { value: 'transient' } });
   await click('cancel');
   expect(screen.queryByDisplayValue('transient')).not.toBeInTheDocument();
