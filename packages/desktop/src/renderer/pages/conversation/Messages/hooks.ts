@@ -60,7 +60,7 @@ const beforeUpdateMessageListStack: Array<(list: TMessage[]) => TMessage[]> = []
 // 消息索引缓存类型定义
 // Message index cache type definitions
 interface MessageIndex {
-  msgIdIndex: Map<string, number>; // msg_id -> index
+  msgIdIndex: Map<string, number>; // row type + msg_id -> index
   call_idIndex: Map<string, number>; // tool_call.call_id -> index
   tool_call_idIndex: Map<string, number>; // acp_tool_call.update.tool_call_id -> index
   permission_call_idIndex: Map<string, number>; // permission.content.call_id -> index
@@ -69,12 +69,11 @@ interface MessageIndex {
 
 function getMessageIndexKey(message: TMessage): string | undefined {
   if (!message.msg_id) return undefined;
-  // Every frame of a turn shares one msg_id, so any type that needs its own
-  // slot in the shared msgIdIndex must namespace its key. Without this, a plan
-  // update resolves to whatever frame was appended last and rewrites it.
-  if (message.type === 'thinking') return `thinking:${message.msg_id}`;
-  if (message.type === 'plan') return `plan:${message.msg_id}`;
-  return message.msg_id;
+  // Progress tips are matched by supersedes_key, independently of turn IDs.
+  if (message.type === 'tips' && message.content?.supersedes_key) return undefined;
+  // A turn can share a msg_id across row types. Late diagnostics must stay
+  // in their own slot so they cannot overwrite the streamed assistant text.
+  return `${message.type}:${message.msg_id}`;
 }
 
 // 使用 WeakMap 缓存索引，当列表被 GC 时自动清理
@@ -154,11 +153,11 @@ export function composeMessageWithIndex(
   if (logDroppedToolCallWithoutCallId(message)) {
     return list || [];
   }
+  const msgIndexKey = getMessageIndexKey(message);
 
   if (!list?.length) {
     const firstMessage = sanitizeMessageForList(message);
     // Update index when adding first message
-    const msgIndexKey = getMessageIndexKey(firstMessage);
     if (msgIndexKey) {
       index.msgIdIndex.set(msgIndexKey, 0);
     }
@@ -210,9 +209,6 @@ export function composeMessageWithIndex(
       } as TMessage;
       return newList;
     }
-    const newIdx = list.length;
-    const msgIndexKey = getMessageIndexKey(message);
-    if (msgIndexKey) index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }
 
@@ -248,7 +244,6 @@ export function composeMessageWithIndex(
     }
     const newIdx = list.length;
     index.call_idIndex.set(toolMessageKey(message, message.content.call_id), newIdx);
-    const msgIndexKey = getMessageIndexKey(message);
     if (msgIndexKey) index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }
@@ -286,7 +281,6 @@ export function composeMessageWithIndex(
     // 未找到，添加新消息并更新索引
     const newIdx = list.length;
     index.tool_call_idIndex.set(toolMessageKey(message, message.content.update.tool_call_id), newIdx);
-    const msgIndexKey = getMessageIndexKey(message);
     if (msgIndexKey) index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(sanitizeMessageForList(message));
   }
@@ -309,14 +303,13 @@ export function composeMessageWithIndex(
     }
     const newIdx = list.length;
     index.permission_call_idIndex.set(message.content.call_id, newIdx);
-    const msgIndexKey = getMessageIndexKey(message);
     if (msgIndexKey) index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }
 
   // text message: merge only with the latest contiguous streaming chunk.
   // text 消息: 只与最后一条连续的流式片段合并，保留被工具/思考打断后的消息边界。
-  if (message.type === 'text' && message.msg_id) {
+  if (message.type === 'text' && msgIndexKey) {
     if (message[standaloneMessage]) {
       const existing = list.findIndex(
         (item) => item.id === message.id && item.conversation_id === message.conversation_id && item.type === 'text'
@@ -327,7 +320,7 @@ export function composeMessageWithIndex(
         return updated;
       }
     }
-    const existingIdx = index.msgIdIndex.get(message.msg_id);
+    const existingIdx = index.msgIdIndex.get(msgIndexKey);
     if (existingIdx !== undefined && existingIdx < list.length) {
       const existingMsg = list[existingIdx];
       if (existingMsg.type === 'text' && canMergeTextRows(existingMsg, message)) {
@@ -352,16 +345,14 @@ export function composeMessageWithIndex(
     }
 
     const newIdx = list.length;
-    index.msgIdIndex.set(message.msg_id, newIdx);
+    index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }
 
   // thinking message: merge only with the latest contiguous thinking chunk.
-  // Uses "thinking:${msg_id}" key to avoid collision with text messages sharing the same msg_id.
-  if (message.type === 'thinking' && message.msg_id) {
-    const thinkingKey = `thinking:${message.msg_id}`;
+  if (message.type === 'thinking' && msgIndexKey) {
     if (message.content.status === 'done') {
-      const existingIdx = index.msgIdIndex.get(thinkingKey);
+      const existingIdx = index.msgIdIndex.get(msgIndexKey);
       if (existingIdx !== undefined && existingIdx < list.length) {
         const existingMsg = list[existingIdx];
         if (existingMsg.type === 'thinking') {
@@ -394,7 +385,7 @@ export function composeMessageWithIndex(
     }
 
     const newIdx = list.length;
-    index.msgIdIndex.set(thinkingKey, newIdx);
+    index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }
 
@@ -402,9 +393,8 @@ export function composeMessageWithIndex(
   // The key is namespaced (see getMessageIndexKey) because the whole turn shares
   // one msg_id. The type guard is a second line of defence: a stale index entry
   // must never let a plan overwrite a different kind of message.
-  if (message.type === 'plan' && message.msg_id) {
-    const planKey = `plan:${message.msg_id}`;
-    const existingIdx = index.msgIdIndex.get(planKey);
+  if (message.type === 'plan' && msgIndexKey) {
+    const existingIdx = index.msgIdIndex.get(msgIndexKey);
     if (existingIdx !== undefined && existingIdx < list.length) {
       const existingMsg = list[existingIdx];
       if (existingMsg.type === 'plan') {
@@ -414,14 +404,14 @@ export function composeMessageWithIndex(
       }
     }
     const newIdx = list.length;
-    index.msgIdIndex.set(planKey, newIdx);
+    index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }
 
   // agent_status / tips and other msg_id-based messages:
   // replace the existing item in place instead of appending duplicates.
-  if (message.msg_id) {
-    const existingIdx = index.msgIdIndex.get(message.msg_id);
+  if (msgIndexKey) {
+    const existingIdx = index.msgIdIndex.get(msgIndexKey);
     if (existingIdx !== undefined && existingIdx < list.length) {
       const existingMsg = list[existingIdx];
       const newList = list.slice();
@@ -440,7 +430,6 @@ export function composeMessageWithIndex(
   if (last.msg_id !== message.msg_id || last.type !== message.type) {
     // Add new message and update index
     const newIdx = list.length;
-    const msgIndexKey = getMessageIndexKey(message);
     if (msgIndexKey) index.msgIdIndex.set(msgIndexKey, newIdx);
     return list.concat(message);
   }

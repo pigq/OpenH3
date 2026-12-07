@@ -7,9 +7,13 @@
 import React, { type PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ipcBridge } from '@/common';
+import type { IResponseMessage } from '@/common/adapter/ipcBridge';
 import type { IMessageText } from '@/common/chat/chatLib';
 import { MessageListProvider } from '@/renderer/pages/conversation/Messages/hooks';
 import MessageList from '@/renderer/pages/conversation/Messages/MessageList';
+import { useAionrsMessage } from '@/renderer/pages/conversation/platforms/aionrs/useAionrsMessage';
+import * as conversationCache from '@/renderer/pages/conversation/utils/conversationCache';
 
 let resizeObserverCallback: ResizeObserverCallback | null = null;
 
@@ -189,6 +193,7 @@ describe('MessageList streaming scroll behavior', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -263,5 +268,56 @@ describe('MessageList streaming scroll behavior', () => {
     flushResizeObserver();
 
     expect(scroller.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('keeps the final reply visible after a tool turn emits a cache tip and finishes', async () => {
+    const conversationId = 'conversation-1';
+    const stream: { receive?: (frame: IResponseMessage) => void } = {};
+    vi.spyOn(ipcBridge.conversation.responseStream, 'on').mockImplementation((handler) => {
+      stream.receive = handler;
+      return () => {};
+    });
+    vi.spyOn(conversationCache, 'getConversationOrNull').mockResolvedValue(null);
+
+    function LiveConversation() {
+      const { running } = useAionrsMessage(conversationId);
+      return (
+        <div data-testid='live-conversation' data-running={running}>
+          <MessageList />
+        </div>
+      );
+    }
+
+    await act(async () => {
+      render(
+        <Wrapper messages={[]}>
+          <LiveConversation />
+        </Wrapper>
+      );
+    });
+    const onFrame = stream.receive;
+    if (!onFrame) throw new Error('The response stream was not subscribed');
+    const sendFrame = (type: string, data: unknown, msgId = 'assistant-reply') =>
+      onFrame({ type, data, msg_id: msgId, turn_id: 'tool-turn', conversation_id: conversationId });
+
+    await act(async () => {
+      sendFrame('start', {});
+      sendFrame('tool_group', [{ call_id: 'read-1', name: 'Read', status: 'Success' }], 'tool-group-read-1');
+      sendFrame('content', 'OK PC05-TOOL-probe');
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByTestId('live-conversation')).toHaveAttribute('data-running', 'true');
+    expect(screen.getByText('tool_summary')).toBeVisible();
+    expect(screen.getByText('OK PC05-TOOL-probe')).toBeVisible();
+
+    await act(async () => {
+      sendFrame('tips', { content: 'Cache full miss: TtlExpiry', type: 'success' });
+      sendFrame('finish', {});
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByTestId('live-conversation')).toHaveAttribute('data-running', 'false');
+    expect(screen.getByText('tool_summary')).toBeVisible();
+    expect(screen.queryByText('tips')).toBeNull();
+    expect(screen.getByText('OK PC05-TOOL-probe')).toBeVisible();
   });
 });
