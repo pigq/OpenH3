@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const yaml = require('js-yaml');
+const { patchNsisElevation } = require('./patch-nsis-elevation');
 
 // Local distribution configuration stays outside the checkout; CI supplies the same JSON as a secret.
 function loadDistributionDefaults() {
@@ -276,6 +277,14 @@ function patchElectronBuilderNsisInstaller() {
   if (patched !== original) {
     fs.writeFileSync(installUtilPath, patched);
     console.log('Patched electron-builder NSIS uninstall failure handoff.');
+  }
+
+  const installerPath = path.join(appBuilderDir, 'templates', 'nsis', 'installer.nsi');
+  const installer = fs.readFileSync(installerPath, 'utf8');
+  const installerWithElevationLogs = patchNsisElevation(installer);
+  if (installerWithElevationLogs !== installer) {
+    fs.writeFileSync(installerPath, installerWithElevationLogs);
+    console.log('Patched electron-builder NSIS silent elevation diagnostics.');
   }
 }
 

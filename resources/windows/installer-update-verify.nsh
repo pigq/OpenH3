@@ -147,6 +147,9 @@ Var /GLOBAL AionUiActiveMarkerResult
     ; registry heal/clear/repair, so a wrong-arch installer aborts without mutating an existing
     ; correct-arch install's registry or uninstaller state. (Sentry ELECTRON-3BX / code E1040)
     !insertmacro AIONUI_ASSERT_TARGET_ARCH
+    !ifndef ONE_CLICK
+      !insertmacro AIONUI_LOG_ELEVATION_INNER
+    !endif
     !insertmacro AIONUI_BRING_UPDATED_INSTALLER_TO_FRONT
     !insertmacro AIONUI_RECORD_ACTIVE_INSTALLER_MARKER
     !insertmacro AIONUI_WRITE_ACTIVE_INSTALLER_MARKER
