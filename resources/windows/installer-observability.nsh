@@ -9,6 +9,7 @@ Var /GLOBAL AionUiSessionId
 Var /GLOBAL AionUiIsUpdated
 Var /GLOBAL AionUiSessionLogResult
 Var /GLOBAL AionUiSessionLogPath
+Var /GLOBAL AionUiElevationOuterInstaller
 
 !macro AIONUI_SESSION_HEADER
   !insertmacro AIONUI_SLOG "event=header arch=${AIONUI_TARGET_ARCH} updated=$AionUiIsUpdated instDir=$INSTDIR version=${VERSION} log=$AionUiSessionLogPath detail=customHeader"
@@ -67,6 +68,46 @@ Var /GLOBAL AionUiSessionLogPath
   }"`
   Pop $9
   Pop $9
+!macroend
+
+; Keep the UAC plugin's registers, error flag and exit status available to the
+; stock NSIS control flow. The outer process ID is unique while UAC waits for
+; the elevated child, and only its numeric, hex-formatted value crosses logs.
+!macro AIONUI_LOG_ELEVATION_PHASE _PHASE _FIELDS
+  Push $9
+  ${If} ${Errors}
+    Push "1"
+  ${Else}
+    Push "0"
+  ${EndIf}
+  IntFmt $9 "%08X" $AionUiElevationOuterInstaller
+  !insertmacro AIONUI_LOG_JSON_EVENT "installer-elevation" `$$payload.phase = '${_PHASE}'; if ('$9' -ne '00000000') { $$payload.outerInstaller = '$9' }; ${_FIELDS}`
+  Pop $9
+  ${If} $9 == "1"
+    SetErrors
+  ${Else}
+    ClearErrors
+  ${EndIf}
+  Pop $9
+!macroend
+
+!macro AIONUI_LOG_ELEVATION_REQUEST
+  Push $9
+  System::Call 'kernel32::GetCurrentProcessId() i .r9'
+  StrCpy $AionUiElevationOuterInstaller $9
+  Pop $9
+  !insertmacro AIONUI_LOG_ELEVATION_PHASE "request" ""
+!macroend
+
+!macro AIONUI_LOG_ELEVATION_RESULT
+  !insertmacro AIONUI_LOG_ELEVATION_PHASE "result" `$$code = [long]'$0'; $$payload.code = $$code; if ($$code -eq 0) { $$payload.outcome = 'returned'; if ('$1' -eq '1') { $$payload.childExitCode = [long]'$2' } } elseif ($$code -eq 1223) { $$payload.outcome = 'cancelled' } else { $$payload.outcome = 'error' }`
+!macroend
+
+!macro AIONUI_LOG_ELEVATION_INNER
+  ${If} ${UAC_IsInnerInstance}
+    !insertmacro UAC_AsUser_GetGlobal $AionUiElevationOuterInstaller $AionUiElevationOuterInstaller
+    !insertmacro AIONUI_LOG_ELEVATION_PHASE "inner" ""
+  ${EndIf}
 !macroend
 
 !macro AIONUI_SESSION_BEGIN

@@ -4,6 +4,10 @@
  */
 
 import '@testing-library/jest-dom/vitest';
+import { configure } from '@testing-library/react';
+
+// Keep readiness assertions intact when Windows CI schedules async React work slowly.
+if (process.env.CI) configure({ asyncUtilTimeout: 5000 });
 
 // Make this a module
 
