@@ -1760,10 +1760,19 @@
   },
   "rememberedApprovals": {
     "title": "已记住的授权",
-    "description": "这些授权在你的会话间持续生效。移除后，该授权立即失效。",
+    "description": "在授权提示中选择「始终允许」后会记在这里，对所有对话生效。移除后立即失效，下次会重新询问。",
     "remove": "移除",
-    "empty": "尚未记住任何授权。在权限请求中选择“始终允许”即可添加。",
+    "empty": "还没有记住的授权。在授权提示中选择「始终允许」后会显示在这里。",
     "loadFailed": "无法读取已记住的授权。",
-    "removeFailed": "未能移除此授权，请重试。"
+    "removeFailed": "未能移除此授权，请重试。",
+    "scope": {
+      "command": "运行 {{command}}",
+      "read": "读取文件",
+      "edit": "编辑文件",
+      "fetch": "获取网页内容",
+      "mcpTool": "MCP 工具：{{serverName}} / {{toolName}}",
+      "mcpServer": "MCP 服务器：{{serverName}} 的所有工具",
+      "tool": "工具：{{backend}} / {{toolName}}"
+    }
   }
 }

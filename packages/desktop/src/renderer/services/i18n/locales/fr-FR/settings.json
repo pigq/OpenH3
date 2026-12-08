@@ -1759,10 +1759,19 @@
   },
   "rememberedApprovals": {
     "title": "Autorisations mémorisées",
-    "description": "Ces autorisations s’appliquent à toutes vos conversations. La suppression d’une autorisation prend effet immédiatement.",
+    "description": "Choisir « Toujours autoriser » dans une demande d’autorisation l’enregistre ici pour toutes les conversations. Sa suppression prend effet immédiatement et la prochaine demande nécessitera une nouvelle confirmation.",
     "remove": "Supprimer",
-    "empty": "Aucune autorisation mémorisée. Choisissez Toujours autoriser dans une demande pour en ajouter une.",
+    "empty": "Aucune autorisation mémorisée pour le moment. Choisissez « Toujours autoriser » dans une demande d’autorisation pour la voir ici.",
     "loadFailed": "Impossible de charger les autorisations mémorisées.",
-    "removeFailed": "Impossible de supprimer cette autorisation. Réessayez."
+    "removeFailed": "Impossible de supprimer cette autorisation. Réessayez.",
+    "scope": {
+      "command": "Exécuter {{command}}",
+      "read": "Lire des fichiers",
+      "edit": "Modifier des fichiers",
+      "fetch": "Récupérer du contenu web",
+      "mcpTool": "Outil MCP : {{serverName}} / {{toolName}}",
+      "mcpServer": "Serveur MCP : tous les outils de {{serverName}}",
+      "tool": "Outil : {{backend}} / {{toolName}}"
+    }
   }
 }

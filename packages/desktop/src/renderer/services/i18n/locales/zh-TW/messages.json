@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "未讀"
   },
-  "permissionPersistenceUnavailable": "此次操作暫不支援記住授權，每次請求都需要確認。",
-  "permissionRequiresCliInteraction": "此次操作需要專用互動介面，目前無法在此確認。"
+  "permissionPersistenceUnavailable": "這類操作暫不支援「始終允許」，每次都需要確認。",
+  "permissionRequiresCliInteraction": "此次操作需要專用互動介面，目前無法在此確認。",
+  "permissionTitle": {
+    "run": "執行 {{target}}",
+    "read": "讀取 {{target}}",
+    "edit": "編輯 {{target}}",
+    "image": "檢視圖片 {{target}}",
+    "glob": "尋找檔案 {{target}}",
+    "grep": "搜尋檔案內容 {{target}}",
+    "fetch": "取得網頁內容",
+    "tool": "呼叫 {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "指令",
+    "read": "讀取",
+    "edit": "編輯",
+    "fetch": "網路",
+    "tool": "工具"
+  },
+  "permissionRequiresNamedCliInteraction": "此操作需要在 {{agentName}} 中確認，這裡只能拒絕。"
 }

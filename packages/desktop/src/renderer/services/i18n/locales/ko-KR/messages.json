@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "읽지 않음"
   },
-  "permissionPersistenceUnavailable": "이 작업은 승인을 기억할 수 없습니다. 요청마다 확인이 필요합니다.",
-  "permissionRequiresCliInteraction": "이 작업에는 전용 상호작용 화면이 필요하므로 여기서 확인할 수 없습니다."
+  "permissionPersistenceUnavailable": "이 작업은 아직 “항상 허용”을 지원하지 않습니다. 매번 확인해야 합니다.",
+  "permissionRequiresCliInteraction": "이 작업에는 전용 상호작용 화면이 필요하므로 여기서 확인할 수 없습니다.",
+  "permissionTitle": {
+    "run": "{{target}} 실행",
+    "read": "{{target}} 읽기",
+    "edit": "{{target}} 편집",
+    "image": "이미지 {{target}} 보기",
+    "glob": "파일 찾기: {{target}}",
+    "grep": "파일 내용 검색: {{target}}",
+    "fetch": "웹 콘텐츠 가져오기",
+    "tool": "{{target}} 호출"
+  },
+  "permissionOperation": {
+    "execute": "명령",
+    "read": "읽기",
+    "edit": "편집",
+    "fetch": "네트워크",
+    "tool": "도구"
+  },
+  "permissionRequiresNamedCliInteraction": "이 작업은 {{agentName}}에서 확인해야 합니다. 여기서는 거부만 할 수 있습니다."
 }

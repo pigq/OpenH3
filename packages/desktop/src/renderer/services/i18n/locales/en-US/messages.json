@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "Unread"
   },
-  "permissionPersistenceUnavailable": "This operation cannot remember approvals. Each request needs confirmation.",
-  "permissionRequiresCliInteraction": "This operation requires a dedicated interaction screen and cannot be confirmed here."
+  "permissionPersistenceUnavailable": "This operation does not support “Always allow” yet. Confirmation is required every time.",
+  "permissionRequiresCliInteraction": "This operation requires a dedicated interaction screen and cannot be confirmed here.",
+  "permissionTitle": {
+    "run": "Run {{target}}",
+    "read": "Read {{target}}",
+    "edit": "Edit {{target}}",
+    "image": "View image {{target}}",
+    "glob": "Find files {{target}}",
+    "grep": "Search file contents {{target}}",
+    "fetch": "Fetch web content",
+    "tool": "Call {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Command",
+    "read": "Read",
+    "edit": "Edit",
+    "fetch": "Network",
+    "tool": "Tool"
+  },
+  "permissionRequiresNamedCliInteraction": "Confirm this operation in {{agentName}}. You can only reject it here."
 }

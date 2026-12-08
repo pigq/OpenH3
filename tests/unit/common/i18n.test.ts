@@ -5,9 +5,61 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { normalizeLanguageCode, DEFAULT_LANGUAGE } from '@/common/config/i18n';
+import { normalizeLanguageCode, DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from '@/common/config/i18n';
+import { rememberedApprovalLabel, type ApprovalScope } from '@/common/chat/approval/approvalTypes';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { createInstance } from 'i18next';
+import nativeFixtures from '../../fixtures/native-permission-presentation.json';
 
 describe('i18n', () => {
+  it.each(SUPPORTED_LANGUAGES)(
+    'resolves actual Core presentation and scope labels in %s without fallback',
+    async (locale) => {
+      const root = path.resolve('packages/desktop/src/renderer/services/i18n/locales', locale);
+      const messages = JSON.parse(readFileSync(path.join(root, 'messages.json'), 'utf8'));
+      const settings = JSON.parse(readFileSync(path.join(root, 'settings.json'), 'utf8'));
+      const translator = createInstance();
+      await translator.init({
+        lng: locale,
+        fallbackLng: false,
+        resources: { [locale]: { translation: { messages, settings } } },
+        interpolation: { escapeValue: false },
+      });
+      for (const card of Object.values(nativeFixtures)) {
+        const shown = card.presentation;
+        const title = translator.t(shown.title_key, shown.title_params);
+        expect(title).not.toBe(shown.title_key);
+        expect(title).toContain(shown.title_params.target);
+        expect(translator.t(`messages.permissionOperation.${shown.operation}`)).not.toContain('messages.');
+        expect(translator.t(shown.detail_label_key)).not.toBe(shown.detail_label_key);
+        for (const option of card.options) {
+          const label = translator.t(option.label, option.params ?? {});
+          expect(label).not.toBe(option.label);
+          expect(label).not.toContain('{{');
+          if ('approval_scope' in option) {
+            const scope = rememberedApprovalLabel(option.approval_scope as ApprovalScope);
+            const scopeLabel = translator.t(scope.key, scope.params ?? {});
+            expect(scopeLabel).not.toBe(scope.key);
+            expect(scopeLabel).not.toContain('{{');
+            expect(scopeLabel).not.toBe(label);
+          }
+        }
+      }
+      expect(translator.t('messages.permissionRequiresNamedCliInteraction', { agentName: 'Claude Code' })).toContain(
+        'Claude Code'
+      );
+      if (locale === 'zh-CN') {
+        expect(settings.rememberedApprovals.description).toBe(
+          '在授权提示中选择「始终允许」后会记在这里，对所有对话生效。移除后立即失效，下次会重新询问。'
+        );
+        expect(settings.rememberedApprovals.empty).toBe(
+          '还没有记住的授权。在授权提示中选择「始终允许」后会显示在这里。'
+        );
+        expect(messages.permissionPersistenceUnavailable).toBe('这类操作暂不支持「始终允许」，每次都需要确认。');
+      }
+    }
+  );
   describe('normalizeLanguageCode', () => {
     it('passes through exact supported tags', () => {
       expect(normalizeLanguageCode('en-US')).toBe('en-US');

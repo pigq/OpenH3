@@ -407,6 +407,11 @@ async fn cli_interaction_requirement_only_offers_decline_and_preserves_recovery_
         assert_eq!(shown.options.len(), 1);
         assert_eq!(shown.options[0].value, "reject");
         assert_eq!(shown.options[0].params.as_ref().unwrap()["manualInteraction"], "true");
+        assert_eq!(
+            shown.options[0].params.as_ref().unwrap()["persistenceUnavailable"],
+            "messages.permissionRequiresNamedCliInteraction"
+        );
+        assert_eq!(shown.options[0].params.as_ref().unwrap()["agentName"], "Claude Code");
         assert_eq!(shown.title.as_deref(), Some("Read protected file"));
     }
     assert_eq!(card.description, "This disclosure is required.\nNested safety check.");

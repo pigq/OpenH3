@@ -75,13 +75,21 @@ export function unhookPetConfirm(): void {
 function translateConfirmation<T>(
   confirmation: IConfirmation<T> & { conversation_id: string }
 ): IConfirmation<T> & { conversation_id: string } {
-  const noticeKey = confirmation.options.find((option) => option.params?.persistenceUnavailable)?.params
-    ?.persistenceUnavailable;
-  const description = i18n.t(confirmation.description, { defaultValue: confirmation.description });
+  const noticeParams = confirmation.options.find((option) => option.params?.persistenceUnavailable)?.params;
+  const noticeKey = noticeParams?.persistenceUnavailable;
+  const presentation = confirmation.presentation;
+  const description =
+    presentation?.detail ?? i18n.t(confirmation.description, { defaultValue: confirmation.description });
   return {
     ...confirmation,
-    title: confirmation.title ? i18n.t(confirmation.title, { defaultValue: confirmation.title }) : confirmation.title,
-    description: noticeKey ? `${description}\n\n${i18n.t(noticeKey, { defaultValue: noticeKey })}` : description,
+    title: presentation
+      ? i18n.t(presentation.title_key, { ...presentation.title_params, defaultValue: confirmation.title })
+      : confirmation.title
+        ? i18n.t(confirmation.title, { defaultValue: confirmation.title })
+        : confirmation.title,
+    description: noticeKey
+      ? `${description}\n\n${i18n.t(noticeKey, { ...noticeParams, defaultValue: noticeKey })}`
+      : description,
     options: confirmation.options.map((opt) => ({
       ...opt,
       label: i18n.t(opt.label, { ...opt.params, defaultValue: opt.label }),

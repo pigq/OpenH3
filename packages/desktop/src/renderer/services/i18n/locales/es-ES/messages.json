@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "No leído"
   },
-  "permissionPersistenceUnavailable": "No se pueden recordar aprobaciones para esta operación. Cada solicitud necesita confirmación.",
-  "permissionRequiresCliInteraction": "Esta operación requiere una pantalla de interacción específica y no se puede confirmar aquí."
+  "permissionPersistenceUnavailable": "Esta operación aún no admite «Permitir siempre». Es necesario confirmarla cada vez.",
+  "permissionRequiresCliInteraction": "Esta operación requiere una pantalla de interacción específica y no se puede confirmar aquí.",
+  "permissionTitle": {
+    "run": "Ejecutar {{target}}",
+    "read": "Leer {{target}}",
+    "edit": "Editar {{target}}",
+    "image": "Ver imagen {{target}}",
+    "glob": "Buscar archivos {{target}}",
+    "grep": "Buscar en archivos {{target}}",
+    "fetch": "Obtener contenido web",
+    "tool": "Llamar a {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Comando",
+    "read": "Lectura",
+    "edit": "Edición",
+    "fetch": "Red",
+    "tool": "Herramienta"
+  },
+  "permissionRequiresNamedCliInteraction": "Confirma esta operación en {{agentName}}. Aquí solo puedes rechazarla."
 }

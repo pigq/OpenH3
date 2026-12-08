@@ -107,6 +107,24 @@
   "delivery": {
     "pending": "Непрочитано"
   },
-  "permissionPersistenceUnavailable": "Разрешение на эту операцию нельзя сохранить. Каждый запрос требует подтверждения.",
-  "permissionRequiresCliInteraction": "Для этой операции нужен специальный экран взаимодействия. Здесь её подтвердить нельзя."
+  "permissionPersistenceUnavailable": "Эта операция пока не поддерживает «Всегда разрешать». Подтверждение требуется каждый раз.",
+  "permissionRequiresCliInteraction": "Для этой операции нужен специальный экран взаимодействия. Здесь её подтвердить нельзя.",
+  "permissionTitle": {
+    "run": "Выполнить {{target}}",
+    "read": "Прочитать {{target}}",
+    "edit": "Изменить {{target}}",
+    "image": "Просмотреть изображение {{target}}",
+    "glob": "Найти файлы {{target}}",
+    "grep": "Поиск по содержимому файлов: {{target}}",
+    "fetch": "Получить содержимое веб-страницы",
+    "tool": "Вызвать {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Команда",
+    "read": "Чтение",
+    "edit": "Изменение",
+    "fetch": "Сеть",
+    "tool": "Инструмент"
+  },
+  "permissionRequiresNamedCliInteraction": "Подтвердите эту операцию в {{agentName}}. Здесь её можно только отклонить."
 }

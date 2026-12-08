@@ -20,6 +20,17 @@ pub enum ConfirmationOptionKind {
     RejectAlways,
 }
 
+/// Display metadata derived by Core from the actual invocation. It has no effect
+/// on authorization, request identity, replay, or the scope of an offered choice.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConfirmationPresentation {
+    pub title_key: String,
+    pub title_params: HashMap<String, String>,
+    pub operation: String,
+    pub detail: String,
+    pub detail_label_key: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApprovalScope {

@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "Non lu"
   },
-  "permissionPersistenceUnavailable": "Les autorisations de cette opération ne peuvent pas être mémorisées. Chaque demande doit être confirmée.",
-  "permissionRequiresCliInteraction": "Cette opération nécessite un écran d’interaction dédié et ne peut pas être confirmée ici."
+  "permissionPersistenceUnavailable": "Cette opération ne prend pas encore en charge « Toujours autoriser ». Une confirmation est nécessaire à chaque fois.",
+  "permissionRequiresCliInteraction": "Cette opération nécessite un écran d’interaction dédié et ne peut pas être confirmée ici.",
+  "permissionTitle": {
+    "run": "Exécuter {{target}}",
+    "read": "Lire {{target}}",
+    "edit": "Modifier {{target}}",
+    "image": "Afficher l’image {{target}}",
+    "glob": "Rechercher des fichiers {{target}}",
+    "grep": "Rechercher dans les fichiers {{target}}",
+    "fetch": "Récupérer du contenu web",
+    "tool": "Appeler {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Commande",
+    "read": "Lecture",
+    "edit": "Modification",
+    "fetch": "Réseau",
+    "tool": "Outil"
+  },
+  "permissionRequiresNamedCliInteraction": "Confirmez cette opération dans {{agentName}}. Vous pouvez uniquement la refuser ici."
 }

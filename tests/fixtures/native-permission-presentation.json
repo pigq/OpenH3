@@ -1,0 +1,490 @@
+{
+  "git": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.run",
+      "title_params": {
+        "target": "git status"
+      },
+      "operation": "execute",
+      "detail": "git status",
+      "detail_label_key": "messages.command"
+    },
+    "id": "01a25590-b9a5-7e51-8807-2155f01a6362",
+    "call_id": "git",
+    "title": "messages.permissionTitle.run",
+    "action": "ExecCommand",
+    "description": "Ignore the real target",
+    "command_type": "exec",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "command",
+          "command": "git"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowCommand",
+        "value": "proceed_always",
+        "params": {
+          "command": "git"
+        }
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "longCommand": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.run",
+      "title_params": {
+        "target": "git log --format=very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-lon…"
+      },
+      "operation": "execute",
+      "detail": "git log --format=very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument-very-long-argument- -- README.md\n\n{\n  \"shell\": \"pwsh\"\n}",
+      "detail_label_key": "messages.command"
+    },
+    "id": "01a25590-b9a6-7942-b503-28d72b01da23",
+    "call_id": "longCommand",
+    "title": "messages.permissionTitle.run",
+    "action": "ExecCommand",
+    "description": "Ignore the real target",
+    "command_type": "exec",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": {
+          "persistenceUnavailable": "messages.permissionPersistenceUnavailable"
+        }
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "read": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.read",
+      "title_params": {
+        "target": "D:\\项目\\README.md"
+      },
+      "operation": "read",
+      "detail": "D:\\项目\\README.md\n\n{\n  \"offset\": 3\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a6-7942-b503-28e4fcf62c1a",
+    "call_id": "read",
+    "title": "messages.permissionTitle.read",
+    "action": "Read",
+    "description": "Ignore the real target",
+    "command_type": "info",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "read"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowRead",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "edit": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.edit",
+      "title_params": {
+        "target": "src/a.ts"
+      },
+      "operation": "edit",
+      "detail": "src/a.ts\n\n{\n  \"new_string\": \"after\",\n  \"old_string\": \"before\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a7-7140-b200-2f71501e0fe7",
+    "call_id": "edit",
+    "title": "messages.permissionTitle.edit",
+    "action": "Edit",
+    "description": "Ignore the real target",
+    "command_type": "edit",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "edit"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowEdit",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "write": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.edit",
+      "title_params": {
+        "target": "src/new.ts"
+      },
+      "operation": "edit",
+      "detail": "src/new.ts\n\n{\n  \"content\": \"export const value = 1;\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a7-7140-b200-2f847e79743c",
+    "call_id": "write",
+    "title": "messages.permissionTitle.edit",
+    "action": "Write",
+    "description": "Ignore the real target",
+    "command_type": "edit",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "edit"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowEdit",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "image": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.image",
+      "title_params": {
+        "target": "D:/outputs/a.png"
+      },
+      "operation": "read",
+      "detail": "D:/outputs/a.png",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a8-7a53-b261-811664f59f32",
+    "call_id": "image",
+    "title": "messages.permissionTitle.image",
+    "action": "ViewImage",
+    "description": "Ignore the real target",
+    "command_type": "info",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "read"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowRead",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "glob": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.glob",
+      "title_params": {
+        "target": "**/*.ts"
+      },
+      "operation": "read",
+      "detail": "**/*.ts\n\n{\n  \"path\": \"src\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a8-7a53-b261-812cd2ad20e5",
+    "call_id": "glob",
+    "title": "messages.permissionTitle.glob",
+    "action": "Glob",
+    "description": "Ignore the real target",
+    "command_type": "info",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "read"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowRead",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "grep": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.grep",
+      "title_params": {
+        "target": "token"
+      },
+      "operation": "read",
+      "detail": "token\n\n{\n  \"path\": \"src\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a8-7a53-b261-81392794a182",
+    "call_id": "grep",
+    "title": "messages.permissionTitle.grep",
+    "action": "Grep",
+    "description": "Ignore the real target",
+    "command_type": "info",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "read"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowRead",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "mcp": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.tool",
+      "title_params": {
+        "target": "docs / lookup"
+      },
+      "operation": "tool",
+      "detail": "docs / lookup\n{\n  \"query\": \"https://example.com/docs\",\n  \"limit\": 4\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a9-7112-98bb-995c934edb57",
+    "call_id": "mcp",
+    "title": "messages.permissionTitle.tool",
+    "action": "registered_lookup",
+    "description": "Ignore the real target",
+    "command_type": "mcp",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "mcp_tool",
+          "server_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "server_name": "docs",
+          "tool_name": "lookup"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowTool",
+        "value": "proceed_always_tool",
+        "params": {
+          "serverName": "docs",
+          "toolName": "lookup"
+        }
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "mcp_server",
+          "server_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "server_name": "docs"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowServer",
+        "value": "proceed_always_server",
+        "params": {
+          "serverName": "docs"
+        }
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "unknown": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.tool",
+      "title_params": {
+        "target": "UnregisteredShell"
+      },
+      "operation": "tool",
+      "detail": "{\n  \"cmd\": \"git status && cargo check\",\n  \"url\": \"https://example.com/full?x=1\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9a9-7112-98bb-9967f3db4117",
+    "call_id": "unknown",
+    "title": "messages.permissionTitle.tool",
+    "action": "UnregisteredShell",
+    "description": "Ignore the real target",
+    "command_type": "exec",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": {
+          "persistenceUnavailable": "messages.permissionPersistenceUnavailable"
+        }
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "missingTarget": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.tool",
+      "title_params": {
+        "target": "Read"
+      },
+      "operation": "tool",
+      "detail": "{\n  \"unexpected\": \"keep this visible\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9aa-7903-8a22-7afd9c413621",
+    "call_id": "missingTarget",
+    "title": "messages.permissionTitle.tool",
+    "action": "Read",
+    "description": "Ignore the real target",
+    "command_type": "info",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": null
+      },
+      {
+        "kind": "allow_always",
+        "approval_scope": {
+          "kind": "category",
+          "category": "read"
+        },
+        "label": "messages.confirmation.yesAlwaysAllowRead",
+        "value": "proceed_always",
+        "params": {}
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  },
+  "longUnknown": {
+    "presentation": {
+      "title_key": "messages.permissionTitle.tool",
+      "title_params": {
+        "target": "UnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredTool"
+      },
+      "operation": "tool",
+      "detail": "{\n  \"cmd\": \"git status\"\n}",
+      "detail_label_key": "messages.requestDetails"
+    },
+    "id": "01a25590-b9aa-7903-8a22-7b0ec8a827fc",
+    "call_id": "longUnknown",
+    "title": "messages.permissionTitle.tool",
+    "action": "UnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredToolUnregisteredTool",
+    "description": "Ignore the real target",
+    "command_type": "exec",
+    "options": [
+      {
+        "kind": "allow_once",
+        "label": "messages.confirmation.yesAllowOnce",
+        "value": "proceed_once",
+        "params": {
+          "persistenceUnavailable": "messages.permissionPersistenceUnavailable"
+        }
+      },
+      {
+        "kind": "reject_once",
+        "label": "messages.confirmation.no",
+        "value": "cancel",
+        "params": null
+      }
+    ]
+  }
+}

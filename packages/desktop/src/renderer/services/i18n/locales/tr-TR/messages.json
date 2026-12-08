@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "Okunmadı"
   },
-  "permissionPersistenceUnavailable": "Bu işlem için onaylar hatırlanamıyor. Her istek için onay gerekir.",
-  "permissionRequiresCliInteraction": "Bu işlem özel bir etkileşim ekranı gerektirir ve burada onaylanamaz."
+  "permissionPersistenceUnavailable": "Bu işlem henüz “Her zaman izin ver” seçeneğini desteklemiyor. Her seferinde onay gerekir.",
+  "permissionRequiresCliInteraction": "Bu işlem özel bir etkileşim ekranı gerektirir ve burada onaylanamaz.",
+  "permissionTitle": {
+    "run": "{{target}} çalıştır",
+    "read": "{{target}} oku",
+    "edit": "{{target}} düzenle",
+    "image": "{{target}} görselini görüntüle",
+    "glob": "Dosya bul: {{target}}",
+    "grep": "Dosya içeriğinde ara: {{target}}",
+    "fetch": "Web içeriği getir",
+    "tool": "{{target}} çağır"
+  },
+  "permissionOperation": {
+    "execute": "Komut",
+    "read": "Okuma",
+    "edit": "Düzenleme",
+    "fetch": "Ağ",
+    "tool": "Araç"
+  },
+  "permissionRequiresNamedCliInteraction": "Bu işlemi {{agentName}} içinde onaylayın. Burada yalnızca reddedebilirsiniz."
 }

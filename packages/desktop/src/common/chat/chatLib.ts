@@ -457,6 +457,7 @@ export type TMessage =
 
 // 统一所有需要用户交互的用户类型
 export interface IConfirmation<Option extends any = any> {
+  presentation?: import('./approval/approvalTypes').ConfirmationPresentation;
   title?: string;
   id: string;
   action?: string;

@@ -25,7 +25,11 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
   const content = message.content || ({} as IMessagePermission['content']);
   const { id: confirmationId, description, title, action, call_id, command_type } = content;
   const options = Array.isArray(content.options) ? content.options : [];
-  const displayTitle = title || description || t('messages.permissionRequest');
+  const presentation = content.presentation;
+  const displayTitle = presentation
+    ? t(presentation.title_key, { ...presentation.title_params, defaultValue: title || action })
+    : title || description || t('messages.permissionRequest');
+  const noticeParams = options.find((option) => option?.params?.persistenceUnavailable)?.params;
 
   const panelOptions = useMemo<PermissionPanelOption[]>(
     () =>
@@ -62,11 +66,13 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
       requestKey={`${message.id}:${call_id}:${confirmationId || ''}`}
       testIdPrefix='message-permission'
       title={displayTitle}
-      description={description && description !== displayTitle ? description : undefined}
-      operationKind={normalizePermissionOperationKind(action)}
-      detail={command_type}
+      description={!presentation && description && description !== displayTitle ? description : undefined}
+      operationKind={presentation?.operation ?? normalizePermissionOperationKind(action)}
+      detail={presentation?.detail ?? command_type}
+      detailLabelKey={presentation?.detail_label_key}
       options={panelOptions}
-      notice={options.find((option) => option?.params?.persistenceUnavailable)?.params?.persistenceUnavailable}
+      notice={noticeParams?.persistenceUnavailable}
+      noticeParams={noticeParams}
       onConfirm={handleConfirm}
     />
   );

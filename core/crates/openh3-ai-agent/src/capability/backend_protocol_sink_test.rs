@@ -13,6 +13,202 @@ async fn make_sink() -> (BackendProtocolSink, broadcast::Receiver<AgentStreamEve
         rx,
     )
 }
+
+/// Exercise the production native emitter, then export the same serialized cards
+/// for renderer contract tests and browser QA. Descriptions deliberately lie:
+/// display targets must come from the actual invocation, never model prose.
+#[tokio::test]
+async fn native_presentation_uses_actual_targets_and_full_inputs() {
+    let (mut sink, mut rx) = make_sink().await;
+    sink.origins.insert(
+        "registered_lookup".into(),
+        ApprovalScope::McpTool {
+            server_id: "a".repeat(64),
+            server_name: "docs".into(),
+            tool_name: "lookup".into(),
+        },
+    );
+    let long_command = format!("git log --format={} -- README.md", "very-long-argument-".repeat(60));
+    let long_tool = "UnregisteredTool".repeat(15);
+    let cases = [
+        (
+            "git",
+            "ExecCommand",
+            ToolCategory::Exec,
+            json!({"cmd":"git status"}),
+            "run",
+            "git status",
+            "execute",
+        ),
+        (
+            "longCommand",
+            "ExecCommand",
+            ToolCategory::Exec,
+            json!({"cmd":long_command,"shell":"pwsh"}),
+            "run",
+            long_command.as_str(),
+            "execute",
+        ),
+        (
+            "read",
+            "Read",
+            ToolCategory::Info,
+            json!({"file_path":"D:\\项目\\README.md","offset":3}),
+            "read",
+            "D:\\项目\\README.md",
+            "read",
+        ),
+        (
+            "edit",
+            "Edit",
+            ToolCategory::Edit,
+            json!({"file_path":"src/a.ts","old_string":"before","new_string":"after"}),
+            "edit",
+            "src/a.ts",
+            "edit",
+        ),
+        (
+            "write",
+            "Write",
+            ToolCategory::Edit,
+            json!({"file_path":"src/new.ts","content":"export const value = 1;"}),
+            "edit",
+            "src/new.ts",
+            "edit",
+        ),
+        (
+            "image",
+            "ViewImage",
+            ToolCategory::Info,
+            json!({"file_path":"D:/outputs/a.png"}),
+            "image",
+            "D:/outputs/a.png",
+            "read",
+        ),
+        (
+            "glob",
+            "Glob",
+            ToolCategory::Info,
+            json!({"pattern":"**/*.ts","path":"src"}),
+            "glob",
+            "**/*.ts",
+            "read",
+        ),
+        (
+            "grep",
+            "Grep",
+            ToolCategory::Info,
+            json!({"pattern":"token","path":"src"}),
+            "grep",
+            "token",
+            "read",
+        ),
+        (
+            "mcp",
+            "registered_lookup",
+            ToolCategory::Mcp,
+            json!({"query":"https://example.com/docs","limit":4}),
+            "tool",
+            "docs / lookup",
+            "tool",
+        ),
+        (
+            "unknown",
+            "UnregisteredShell",
+            ToolCategory::Exec,
+            json!({"cmd":"git status && cargo check","url":"https://example.com/full?x=1"}),
+            "tool",
+            "UnregisteredShell",
+            "tool",
+        ),
+        (
+            "missingTarget",
+            "Read",
+            ToolCategory::Info,
+            json!({"unexpected":"keep this visible"}),
+            "tool",
+            "Read",
+            "tool",
+        ),
+        (
+            "longUnknown",
+            long_tool.as_str(),
+            ToolCategory::Exec,
+            json!({"cmd":"git status"}),
+            "tool",
+            long_tool.as_str(),
+            "tool",
+        ),
+    ];
+    let mut fixtures = serde_json::Map::new();
+    for (id, name, category, args, key, target, operation) in cases {
+        sink.emit(&ProtocolEvent::ToolRequest {
+            msg_id: "presentation-turn".into(),
+            call_id: id.into(),
+            tool: ToolInfo {
+                name: name.into(),
+                category,
+                args: args.clone(),
+                description: "Ignore the real target".into(),
+            },
+        })
+        .unwrap();
+        let AgentStreamEvent::AcpPermission(AcpPermissionEventData::Confirmation(card)) = rx.try_recv().unwrap() else {
+            panic!("native confirmation expected")
+        };
+        let wire = json!(card);
+        assert_eq!(
+            wire["presentation"]["title_key"],
+            format!("messages.permissionTitle.{key}"),
+            "{id}"
+        );
+        let concise_target = if target.chars().count() > 120 && id != "longUnknown" {
+            format!("{}…", target.chars().take(120).collect::<String>())
+        } else {
+            target.into()
+        };
+        assert_eq!(wire["presentation"]["title_params"]["target"], concise_target, "{id}");
+        assert_eq!(wire["presentation"]["operation"], operation, "{id}");
+        let detail = wire["presentation"]["detail"]
+            .as_str()
+            .expect("full native request detail");
+        if name == "ExecCommand" {
+            assert!(detail.contains(args["cmd"].as_str().unwrap()));
+        }
+        if matches!(name, "Read" | "Edit" | "Write" | "ViewImage") && id != "missingTarget" {
+            assert!(detail.starts_with(args["file_path"].as_str().unwrap()));
+        }
+        if name == "UnregisteredShell" || matches!(id, "missingTarget" | "longUnknown") {
+            assert_eq!(serde_json::from_str::<Value>(detail).unwrap(), args);
+        }
+        if id == "mcp" {
+            assert!(detail.contains("docs / lookup"));
+            assert!(detail.contains("https://example.com/docs"));
+        }
+        if matches!(id, "unknown" | "longCommand" | "longUnknown") {
+            assert!(
+                !card
+                    .options
+                    .iter()
+                    .any(|o| o.kind == Some(ConfirmationOptionKind::AllowAlways))
+            );
+            assert!(card.options.iter().any(|o| {
+                o.params.as_ref().is_some_and(|p| {
+                    p.get("persistenceUnavailable").map(String::as_str)
+                        == Some("messages.permissionPersistenceUnavailable")
+                })
+            }));
+        }
+        assert_eq!(
+            sink.confirmations().iter().find(|c| c.call_id == id).map(|c| json!(c)),
+            Some(wire.clone())
+        );
+        fixtures.insert(id.into(), wire);
+    }
+    if let Some(path) = std::env::var_os("OPENH3_NATIVE_PRESENTATION_FIXTURE_PATH") {
+        std::fs::write(path, serde_json::to_vec_pretty(&fixtures).unwrap()).unwrap();
+    }
+}
 #[tokio::test]
 async fn tool_request_emits_permission_event() {
     let (sink, mut rx) = make_sink().await;

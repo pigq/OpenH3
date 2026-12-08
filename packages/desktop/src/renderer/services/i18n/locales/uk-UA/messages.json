@@ -109,6 +109,24 @@
   "delivery": {
     "pending": "Непрочитано"
   },
-  "permissionPersistenceUnavailable": "Дозвіл на цю операцію не можна зберегти. Кожен запит потребує підтвердження.",
-  "permissionRequiresCliInteraction": "Для цієї операції потрібен спеціальний екран взаємодії. Тут її підтвердити неможливо."
+  "permissionPersistenceUnavailable": "Ця операція поки не підтримує «Завжди дозволяти». Підтвердження потрібне щоразу.",
+  "permissionRequiresCliInteraction": "Для цієї операції потрібен спеціальний екран взаємодії. Тут її підтвердити неможливо.",
+  "permissionTitle": {
+    "run": "Виконати {{target}}",
+    "read": "Прочитати {{target}}",
+    "edit": "Редагувати {{target}}",
+    "image": "Переглянути зображення {{target}}",
+    "glob": "Знайти файли {{target}}",
+    "grep": "Пошук у вмісті файлів: {{target}}",
+    "fetch": "Отримати вміст вебсторінки",
+    "tool": "Викликати {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Команда",
+    "read": "Читання",
+    "edit": "Редагування",
+    "fetch": "Мережа",
+    "tool": "Інструмент"
+  },
+  "permissionRequiresNamedCliInteraction": "Підтвердьте цю операцію в {{agentName}}. Тут її можна лише відхилити."
 }

@@ -30,6 +30,7 @@ type PermissionRequestPanelProps = {
   detailLabelKey?: string;
   options: PermissionPanelOption[];
   notice?: string;
+  noticeParams?: Record<string, string>;
   onConfirm: (optionValue: string) => Promise<void>;
 };
 
@@ -43,6 +44,7 @@ export const PermissionRequestPanel: React.FC<PermissionRequestPanelProps> = ({
   detailLabelKey,
   options,
   notice,
+  noticeParams,
   onConfirm,
 }) => {
   const { t } = useTranslation();
@@ -113,7 +115,7 @@ export const PermissionRequestPanel: React.FC<PermissionRequestPanelProps> = ({
         <div className={styles.heading}>
           <div className={styles.titleRow}>
             <Text className={styles.title}>{title}</Text>
-            <Text className={styles.operationBadge}>{operationKind}</Text>
+            <Text className={styles.operationBadge}>{t(`messages.permissionOperation.${operationKind}`)}</Text>
           </div>
           {description && <Text className={styles.description}>{description}</Text>}
         </div>
@@ -121,7 +123,7 @@ export const PermissionRequestPanel: React.FC<PermissionRequestPanelProps> = ({
         {detail && (
           <div className={styles.detailBlock}>
             <Text className={styles.detailLabel}>{t(detailLabelKey || 'messages.command')}</Text>
-            <code className={styles.detail} dir='auto'>
+            <code className={styles.detail} dir='auto' tabIndex={0}>
               {detail}
             </code>
           </div>
@@ -129,7 +131,9 @@ export const PermissionRequestPanel: React.FC<PermissionRequestPanelProps> = ({
 
         {!hasResponded && (
           <>
-            {notice && <Text className={styles.description}>{t(notice, { defaultValue: notice })}</Text>}
+            {notice && (
+              <Text className={styles.description}>{t(notice, { ...noticeParams, defaultValue: notice })}</Text>
+            )}
             <fieldset className={styles.optionsFieldset} disabled={isResponding}>
               <legend id={optionsLabelId} className={styles.optionsLegend}>
                 {t('messages.chooseAction')}

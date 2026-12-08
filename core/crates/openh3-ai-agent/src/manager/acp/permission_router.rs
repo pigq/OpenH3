@@ -482,6 +482,7 @@ mod tests {
 
     fn sample_confirmation(call_id: &str) -> Confirmation {
         Confirmation {
+            presentation: None,
             id: call_id.to_owned(),
             call_id: call_id.to_owned(),
             questions: None,

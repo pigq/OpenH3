@@ -21,9 +21,17 @@ vi.mock('@/renderer/hooks/context/AuthContext', () => ({ useAuthContextSafe: () 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, string>) =>
-      key === 'messages.confirmation.yesAlwaysAllowCommand'
-        ? `Yes, always allow running ${options?.command}`
-        : (options?.defaultValue ?? key),
+      ({
+        'settings.rememberedApprovals.scope.command': `Run ${options?.command}`,
+        'settings.rememberedApprovals.scope.read': 'Read files',
+        'settings.rememberedApprovals.scope.edit': 'Edit files',
+        'settings.rememberedApprovals.scope.fetch': 'Fetch web content',
+        'settings.rememberedApprovals.scope.mcpTool': `MCP tool: ${options?.serverName} / ${options?.toolName}`,
+        'settings.rememberedApprovals.scope.mcpServer': `MCP server: all tools on ${options?.serverName}`,
+        'settings.rememberedApprovals.scope.tool': `Tool: ${options?.backend} / ${options?.toolName}`,
+      })[key] ??
+      options?.defaultValue ??
+      key,
   }),
 }));
 
@@ -53,7 +61,7 @@ describe('remembered approval settings', () => {
 
   it('clears the previous actor list while authentication changes', async () => {
     const view = renderPanel();
-    expect(await screen.findByText('Yes, always allow running git')).toBeInTheDocument();
+    expect(await screen.findByText('Run git')).toBeInTheDocument();
     authState.status = 'unauthenticated';
     authState.user = null;
     view.rerender(
@@ -61,12 +69,12 @@ describe('remembered approval settings', () => {
         <RememberedApprovals />
       </SWRConfig>
     );
-    expect(screen.queryByText('Yes, always allow running git')).not.toBeInTheDocument();
+    expect(screen.queryByText('Run git')).not.toBeInTheDocument();
   });
 
   it('refreshes on the current actor approval change event', async () => {
     renderPanel();
-    expect(await screen.findByText('Yes, always allow running git')).toBeInTheDocument();
+    expect(await screen.findByText('Run git')).toBeInTheDocument();
     const listener = changed.mock.calls[0][0];
     list.mockResolvedValue({ items: [] });
     act(() => listener({ user_id: 'other-user' }));
@@ -78,9 +86,28 @@ describe('remembered approval settings', () => {
   it('loads the authenticated user approvals and shows the canonical scope label', async () => {
     renderPanel();
 
-    expect(await screen.findByText('Yes, always allow running git')).toBeInTheDocument();
+    expect(await screen.findByText('Run git')).toBeInTheDocument();
     expect(list).toHaveBeenCalledWith();
     expect(screen.getByRole('button', { name: 'settings.rememberedApprovals.remove' })).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ kind: 'category', category: 'read' }, 'Read files'],
+    [{ kind: 'category', category: 'edit' }, 'Edit files'],
+    [{ kind: 'category', category: 'fetch' }, 'Fetch web content'],
+    [
+      { kind: 'mcp_tool', server_id: 'a'.repeat(64), server_name: 'docs', tool_name: 'search' },
+      'MCP tool: docs / search',
+    ],
+    [{ kind: 'mcp_server', server_id: 'a'.repeat(64), server_name: 'docs' }, 'MCP server: all tools on docs'],
+    [{ kind: 'tool', backend: 'claude', tool_name: 'Glob' }, 'Tool: claude / Glob'],
+  ])('describes the actual saved scope without request-choice wording: %s', async (scope, expected) => {
+    list.mockResolvedValue({
+      items: [{ ...gitApproval, scope, label: 'Yes, always allow unrelated tool', params: { command: 'wrong' } }],
+    });
+    renderPanel();
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+    expect(screen.queryByText('Yes, always allow unrelated tool')).not.toBeInTheDocument();
   });
 
   it('removes only the chosen approval after Core acknowledges revocation', async () => {
@@ -92,17 +119,17 @@ describe('remembered approval settings', () => {
         })
     );
     renderPanel();
-    const row = (await screen.findByText('Yes, always allow running git')).closest('li')!;
+    const row = (await screen.findByText('Run git')).closest('li')!;
 
     fireEvent.click(within(row).getByRole('button', { name: 'settings.rememberedApprovals.remove' }));
 
     expect(remove).toHaveBeenCalledWith({ id: 'approval-git' });
     expect(within(row).getByRole('button')).toBeDisabled();
-    expect(screen.getByText('Yes, always allow running git')).toBeInTheDocument();
+    expect(screen.getByText('Run git')).toBeInTheDocument();
     list.mockResolvedValue({ items: [] });
     resolveRemoval?.();
     expect(await screen.findByText('settings.rememberedApprovals.empty')).toBeInTheDocument();
-    expect(screen.queryByText('Yes, always allow running git')).not.toBeInTheDocument();
+    expect(screen.queryByText('Run git')).not.toBeInTheDocument();
   });
 
   it('keeps an approval visible and actionable when Core rejects revocation', async () => {
@@ -111,7 +138,7 @@ describe('remembered approval settings', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'settings.rememberedApprovals.remove' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('settings.rememberedApprovals.removeFailed');
-    expect(screen.getByText('Yes, always allow running git')).toBeInTheDocument();
+    expect(screen.getByText('Run git')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'settings.rememberedApprovals.remove' })).toBeEnabled();
   });
 
@@ -122,7 +149,7 @@ describe('remembered approval settings', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('settings.rememberedApprovals.loadFailed');
     expect(screen.queryByText('settings.rememberedApprovals.empty')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
-    expect(await screen.findByText('Yes, always allow running git')).toBeInTheDocument();
+    expect(await screen.findByText('Run git')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 });

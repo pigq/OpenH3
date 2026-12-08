@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "خوانده‌نشده"
   },
-  "permissionPersistenceUnavailable": "تأیید این عملیات قابل ذخیره نیست. هر درخواست به تأیید نیاز دارد.",
-  "permissionRequiresCliInteraction": "این عملیات به صفحه تعامل اختصاصی نیاز دارد و در اینجا قابل تأیید نیست."
+  "permissionPersistenceUnavailable": "این عملیات هنوز از «همیشه اجازه بده» پشتیبانی نمی‌کند. هر بار باید تأیید شود.",
+  "permissionRequiresCliInteraction": "این عملیات به صفحه تعامل اختصاصی نیاز دارد و در اینجا قابل تأیید نیست.",
+  "permissionTitle": {
+    "run": "اجرای {{target}}",
+    "read": "خواندن {{target}}",
+    "edit": "ویرایش {{target}}",
+    "image": "نمایش تصویر {{target}}",
+    "glob": "یافتن فایل‌ها: {{target}}",
+    "grep": "جستجو در محتوای فایل‌ها: {{target}}",
+    "fetch": "دریافت محتوای وب",
+    "tool": "فراخوانی {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "فرمان",
+    "read": "خواندن",
+    "edit": "ویرایش",
+    "fetch": "شبکه",
+    "tool": "ابزار"
+  },
+  "permissionRequiresNamedCliInteraction": "این عملیات باید در {{agentName}} تأیید شود. اینجا فقط می‌توانید آن را رد کنید."
 }

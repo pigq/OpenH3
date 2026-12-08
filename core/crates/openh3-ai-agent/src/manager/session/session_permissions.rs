@@ -228,8 +228,9 @@ impl SessionPermissions {
                     if requires_interaction {
                         params.insert(
                             "persistenceUnavailable".into(),
-                            "messages.permissionRequiresCliInteraction".into(),
+                            "messages.permissionRequiresNamedCliInteraction".into(),
                         );
+                        params.insert("agentName".into(), "Claude Code".into());
                     }
                 }
             }

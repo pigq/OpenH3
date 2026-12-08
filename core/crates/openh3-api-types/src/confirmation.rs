@@ -128,6 +128,7 @@ mod tests {
     #[test]
     fn confirmation_list_response_is_vec() {
         let list: ConfirmationListResponse = vec![Confirmation {
+            presentation: None,
             questions: None,
             id: "c1".into(),
             call_id: "call-1".into(),

@@ -1759,10 +1759,19 @@
   },
   "rememberedApprovals": {
     "title": "Remembered approvals",
-    "description": "These approvals apply across your conversations. Removing an approval takes effect immediately.",
+    "description": "Choosing “Always allow” in a permission request saves the approval here for all conversations. Removing it takes effect immediately, and the next request will ask again.",
     "remove": "Remove",
-    "empty": "No approvals remembered. Choose an Always option on a permission request to add one.",
+    "empty": "No approvals remembered yet. Choose “Always allow” in a permission request to see it here.",
     "loadFailed": "Could not load remembered approvals.",
-    "removeFailed": "Could not remove this approval. Try again."
+    "removeFailed": "Could not remove this approval. Try again.",
+    "scope": {
+      "command": "Run {{command}}",
+      "read": "Read files",
+      "edit": "Edit files",
+      "fetch": "Fetch web content",
+      "mcpTool": "MCP tool: {{serverName}} / {{toolName}}",
+      "mcpServer": "MCP server: all tools on {{serverName}}",
+      "tool": "Tool: {{backend}} / {{toolName}}"
+    }
   }
 }

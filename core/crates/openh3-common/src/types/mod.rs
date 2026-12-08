@@ -52,6 +52,8 @@ pub struct ProviderWithModel {
 /// A pending tool-call confirmation item.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Confirmation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::approval::ConfirmationPresentation>,
     pub id: String,
     pub call_id: String,
     pub title: Option<String>,
@@ -150,6 +152,7 @@ mod tests {
     #[test]
     fn test_confirmation_serde() {
         let c = Confirmation {
+            presentation: None,
             id: "c1".into(),
             call_id: "call1".into(),
             title: Some("Run command?".into()),

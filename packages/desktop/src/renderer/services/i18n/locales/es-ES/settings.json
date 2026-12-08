@@ -1759,10 +1759,19 @@
   },
   "rememberedApprovals": {
     "title": "Aprobaciones guardadas",
-    "description": "Estas aprobaciones se aplican a todas tus conversaciones. La eliminación de una aprobación tiene efecto inmediato.",
+    "description": "Al elegir «Permitir siempre» en una solicitud de permiso, la autorización se guarda aquí para todas las conversaciones. Al eliminarla, deja de aplicarse de inmediato y se volverá a preguntar en la siguiente solicitud.",
     "remove": "Eliminar",
-    "empty": "No hay aprobaciones guardadas. Elige Permitir siempre en una solicitud para añadir una.",
+    "empty": "Aún no hay autorizaciones guardadas. Elige «Permitir siempre» en una solicitud de permiso para que aparezca aquí.",
     "loadFailed": "No se pudieron cargar las aprobaciones guardadas.",
-    "removeFailed": "No se pudo eliminar esta aprobación. Inténtalo de nuevo."
+    "removeFailed": "No se pudo eliminar esta aprobación. Inténtalo de nuevo.",
+    "scope": {
+      "command": "Ejecutar {{command}}",
+      "read": "Leer archivos",
+      "edit": "Editar archivos",
+      "fetch": "Obtener contenido web",
+      "mcpTool": "Herramienta MCP: {{serverName}} / {{toolName}}",
+      "mcpServer": "Servidor MCP: todas las herramientas de {{serverName}}",
+      "tool": "Herramienta: {{backend}} / {{toolName}}"
+    }
   }
 }

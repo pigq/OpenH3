@@ -11,6 +11,8 @@ import type { IConfirmation, IMessageAcpPermission, IMessagePermission, TMessage
 import MessageAcpPermission from '@/renderer/pages/conversation/Messages/acp/MessageAcpPermission';
 import MessagePermission from '@/renderer/pages/conversation/Messages/components/MessagePermission';
 import { usePendingConfirmationsRecovery } from '@/renderer/pages/conversation/Messages/usePendingConfirmationsRecovery';
+import nativeFixtures from '../../../fixtures/native-permission-presentation.json';
+import zhMessages from '@/renderer/services/i18n/locales/zh-CN/messages.json';
 
 const { genericInvoke, acpInvoke, recoveryList, recoveryRemove, recoveredState, updateRecoveredList } = vi.hoisted(
   () => ({
@@ -51,10 +53,17 @@ vi.mock('@/common/adapter/ipcBridge', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string; command?: string }) =>
-      key === 'messages.confirmation.yesAlwaysAllowCommand'
-        ? `Yes, always allow running ${options?.command}`
-        : (options?.defaultValue ?? key),
+    t: (key: string, options?: { defaultValue?: string; command?: string; target?: string; agentName?: string }) =>
+      key.startsWith('messages.permissionTitle.')
+        ? zhMessages.permissionTitle[key.split('.').at(-1) as keyof typeof zhMessages.permissionTitle]?.replace(
+            '{{target}}',
+            options?.target ?? ''
+          )
+        : key === 'messages.permissionRequiresNamedCliInteraction'
+          ? `此操作需要在 ${options?.agentName} 中确认，这里只能拒绝。`
+          : key === 'messages.confirmation.yesAlwaysAllowCommand'
+            ? `Yes, always allow running ${options?.command}`
+            : (options?.defaultValue ?? key),
   }),
 }));
 
@@ -112,6 +121,73 @@ describe('permission message adapters', () => {
     });
   });
 
+  it('renders Core presentation with localized actual target and the complete command', () => {
+    const message = makeGenericMessage();
+    const command = `git log --format=${'long-argument-'.repeat(100)} -- README.md`;
+    Object.assign(message.content, {
+      title: 'ExecCommand',
+      description: 'Model prose is not the actual request',
+      action: 'ExecCommand',
+      command_type: 'exec',
+      presentation: {
+        title_key: 'messages.permissionTitle.run',
+        title_params: { target: 'git status' },
+        operation: 'execute',
+        detail: command,
+        detail_label_key: 'messages.command',
+      },
+    });
+    render(<MessagePermission message={message} />);
+    expect(screen.getByText('运行 git status')).toBeInTheDocument();
+    expect(screen.getByText(command)).toBeInTheDocument();
+    expect(screen.getByText('messages.permissionOperation.execute')).toBeInTheDocument();
+    expect(screen.queryByText('exec')).not.toBeInTheDocument();
+    expect(screen.queryByText('Model prose is not the actual request')).not.toBeInTheDocument();
+  });
+
+  it('localizes a known CLI notice using the Core-provided agent name', () => {
+    const message = makeAcpMessage();
+    message.content.options = [
+      {
+        option_id: 'reject',
+        name: 'Decline',
+        kind: 'reject_once',
+        params: { persistenceUnavailable: 'messages.permissionRequiresNamedCliInteraction', agentName: 'Claude Code' },
+      },
+    ];
+    render(<MessageAcpPermission message={message} />);
+    expect(screen.getByText('此操作需要在 Claude Code 中确认，这里只能拒绝。')).toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it.each(Object.entries(nativeFixtures))(
+    'renders actual Core emitter metadata and preserves the selected request: %s',
+    async (_name, confirmation) => {
+      const message = makeGenericMessage();
+      message.content = confirmation;
+      const { container } = render(<MessagePermission message={message} />);
+      const presentation = confirmation.presentation;
+      const titleKey = presentation.title_key.split('.').at(-1) as keyof typeof zhMessages.permissionTitle;
+      const expectedTitle = zhMessages.permissionTitle[titleKey].replace(
+        '{{target}}',
+        presentation.title_params.target
+      );
+      expect(screen.getByText(expectedTitle)).toBeInTheDocument();
+      expect(container.querySelector('code')?.textContent).toBe(presentation.detail);
+      expect(container.querySelector('code')).toHaveAttribute('tabindex', '0');
+      expect(screen.queryByText(confirmation.command_type)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('message-permission-option-proceed_once'));
+      expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
+      expect(genericInvoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          call_id: confirmation.call_id,
+          data: { value: 'proceed_once', confirmation_id: confirmation.id },
+          always_allow: false,
+        })
+      );
+    }
+  );
+
   it('does not resurrect a resolved permission when the pending-list request finishes late', async () => {
     let resolveList: ((confirmations: IConfirmation[]) => void) | undefined;
     recoveryList.mockImplementationOnce(
@@ -139,7 +215,7 @@ describe('permission message adapters', () => {
     const message = makeGenericMessage();
     render(<MessagePermission message={message} />);
 
-    expect(screen.getByText('execute')).toBeInTheDocument();
+    expect(screen.getByText('messages.permissionOperation.execute')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('message-permission-option-proceed_once'));
 
     expect(genericInvoke).toHaveBeenCalledTimes(1);
@@ -237,7 +313,7 @@ describe('permission message adapters', () => {
   it('keeps the ACP payload exact and defaults confirmation to allow_once', async () => {
     render(<MessageAcpPermission message={makeAcpMessage()} />);
 
-    expect(screen.getByText('edit')).toBeInTheDocument();
+    expect(screen.getByText('messages.permissionOperation.edit')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('message-acp-permission-option-allow-once-id'));
 
     expect(acpInvoke).toHaveBeenCalledTimes(1);
@@ -441,7 +517,7 @@ describe('permission message adapters', () => {
     render(<MessagePermission message={message} />);
 
     expect(screen.getByText('messages.permissionRequest')).toBeInTheDocument();
-    expect(screen.getByText('tool')).toBeInTheDocument();
+    expect(screen.getByText('messages.permissionOperation.tool')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('message-permission-option-option_0'));
 
     expect(genericInvoke).toHaveBeenCalledWith({

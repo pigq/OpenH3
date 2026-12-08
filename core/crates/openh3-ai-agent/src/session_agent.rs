@@ -750,6 +750,7 @@ impl SessionAgentTask {
                     options
                 };
                 Some(openh3_common::Confirmation {
+                    presentation: None,
                     id: p.request_id.clone(),
                     call_id: p.request_id,
                     title: (!p.tool_name.is_empty()).then(|| p.tool_name.clone()),

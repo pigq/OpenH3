@@ -84,6 +84,7 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
     }
   }
   const detail = command ?? rawDump;
+  const noticeParams = options.find((option) => option?.params?.persistenceUnavailable)?.params;
 
   return (
     <PermissionRequestPanel
@@ -95,7 +96,8 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
       detail={detail}
       detailLabelKey={command ? undefined : 'messages.requestDetails'}
       options={panelOptions}
-      notice={options.find((option) => option?.params?.persistenceUnavailable)?.params?.persistenceUnavailable}
+      notice={noticeParams?.persistenceUnavailable}
+      noticeParams={noticeParams}
       onConfirm={handleConfirm}
     />
   );

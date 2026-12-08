@@ -5,7 +5,9 @@ use aion_agent::orchestration::ApprovalLookup;
 use aion_protocol::events::{ProtocolEvent, ToolCategory, ToolInfo};
 use aion_protocol::writer::ProtocolEmitter;
 use aion_protocol::{ToolApprovalManager, ToolApprovalResult};
-use openh3_common::approval::{ApprovalCategory, ApprovalScope, ConfirmationOptionKind, command_scope};
+use openh3_common::approval::{
+    ApprovalCategory, ApprovalScope, ConfirmationOptionKind, ConfirmationPresentation, command_scope,
+};
 use openh3_common::{Confirmation, ConfirmationOption, generate_id};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast};
@@ -108,10 +110,21 @@ impl BackendProtocolSink {
             "messages.confirmation.no",
             ConfirmationOptionKind::RejectOnce,
         ));
+        if !options
+            .iter()
+            .any(|option| option.kind == Some(ConfirmationOptionKind::AllowAlways))
+        {
+            options[0].params = Some(HashMap::from([(
+                "persistenceUnavailable".into(),
+                "messages.permissionPersistenceUnavailable".into(),
+            )]));
+        }
+        let presentation = self.presentation(tool);
         let card = Confirmation {
             id: generate_id(),
             call_id: call_id.to_owned(),
-            title: Some(format!("{} wants to use: {}", tool.category, tool.name)),
+            title: Some(presentation.title_key.clone()),
+            presentation: Some(presentation),
             action: Some(tool.name.clone()),
             description: tool.description.clone(),
             questions: None,
@@ -125,6 +138,86 @@ impl BackendProtocolSink {
             answering: false,
             cancelled: false,
         })
+    }
+
+    fn presentation(&self, tool: &ToolInfo) -> ConfirmationPresentation {
+        let input = serde_json::to_string_pretty(&tool.args).expect("JSON values serialize");
+        let text = |key: &str| {
+            tool.args
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+        };
+        let known = match (tool.category, tool.name.as_str()) {
+            (ToolCategory::Exec, "ExecCommand") => text("cmd").map(|target| ("run", "execute", target)),
+            (ToolCategory::Info, "Read") => text("file_path").map(|target| ("read", "read", target)),
+            (ToolCategory::Info, "ViewImage") => text("file_path").map(|target| ("image", "read", target)),
+            (ToolCategory::Edit, "Write" | "Edit") => text("file_path").map(|target| ("edit", "edit", target)),
+            (ToolCategory::Info, "Glob") => text("pattern").map(|target| ("glob", "read", target)),
+            (ToolCategory::Info, "Grep") => text("pattern").map(|target| ("grep", "read", target)),
+            _ => None,
+        };
+        let (key, operation, target, detail, label) = if let Some((key, operation, target)) = known {
+            // The full command/path/pattern is literal and copyable. Keep every
+            // other argument alongside it, including shell, ranges and edits.
+            let primary_key = if key == "run" {
+                "cmd"
+            } else if matches!(key, "glob" | "grep") {
+                "pattern"
+            } else {
+                "file_path"
+            };
+            let mut extra = tool.args.as_object().cloned().unwrap_or_default();
+            extra.remove(primary_key);
+            let detail = if extra.is_empty() {
+                target.to_owned()
+            } else {
+                format!(
+                    "{target}\n\n{}",
+                    serde_json::to_string_pretty(&extra).expect("JSON values serialize")
+                )
+            };
+            (
+                key,
+                operation,
+                target.to_owned(),
+                detail,
+                if key == "run" {
+                    "messages.command"
+                } else {
+                    "messages.requestDetails"
+                },
+            )
+        } else if tool.category == ToolCategory::Mcp
+            && let Some(ApprovalScope::McpTool {
+                server_name, tool_name, ..
+            }) = self.origins.get(&tool.name)
+        {
+            let target = format!("{server_name} / {tool_name}");
+            (
+                "tool",
+                "tool",
+                target.clone(),
+                format!("{target}\n{input}"),
+                "messages.requestDetails",
+            )
+        } else {
+            // Category/name heuristics must not turn an unknown action into a
+            // recognized command or conceal input when no persistent scope exists.
+            ("tool", "tool", tool.name.clone(), input, "messages.requestDetails")
+        };
+        let concise_target = if target.chars().count() > 120 && detail.contains(&target) {
+            format!("{}…", target.chars().take(120).collect::<String>())
+        } else {
+            target
+        };
+        ConfirmationPresentation {
+            title_key: format!("messages.permissionTitle.{key}"),
+            title_params: HashMap::from([("target".into(), concise_target)]),
+            operation: operation.into(),
+            detail,
+            detail_label_key: label.into(),
+        }
     }
 
     pub fn confirmations(&self) -> Vec<Confirmation> {

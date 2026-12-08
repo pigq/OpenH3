@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "Ungelesen"
   },
-  "permissionPersistenceUnavailable": "Für diesen Vorgang können Genehmigungen nicht gespeichert werden. Jede Anfrage muss bestätigt werden.",
-  "permissionRequiresCliInteraction": "Dieser Vorgang erfordert einen eigenen Interaktionsbildschirm und kann hier nicht bestätigt werden."
+  "permissionPersistenceUnavailable": "Dieser Vorgang unterstützt „Immer erlauben“ noch nicht. Eine Bestätigung ist jedes Mal erforderlich.",
+  "permissionRequiresCliInteraction": "Dieser Vorgang erfordert einen eigenen Interaktionsbildschirm und kann hier nicht bestätigt werden.",
+  "permissionTitle": {
+    "run": "{{target}} ausführen",
+    "read": "{{target}} lesen",
+    "edit": "{{target}} bearbeiten",
+    "image": "Bild {{target}} ansehen",
+    "glob": "Dateien suchen: {{target}}",
+    "grep": "Dateiinhalte durchsuchen: {{target}}",
+    "fetch": "Webinhalte abrufen",
+    "tool": "{{target}} aufrufen"
+  },
+  "permissionOperation": {
+    "execute": "Befehl",
+    "read": "Lesen",
+    "edit": "Bearbeiten",
+    "fetch": "Netzwerk",
+    "tool": "Werkzeug"
+  },
+  "permissionRequiresNamedCliInteraction": "Bestätigen Sie diesen Vorgang in {{agentName}}. Hier können Sie ihn nur ablehnen."
 }

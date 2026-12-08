@@ -103,6 +103,24 @@
   "delivery": {
     "pending": "未读"
   },
-  "permissionPersistenceUnavailable": "此次操作暂不支持记住授权，每次请求都需要确认。",
-  "permissionRequiresCliInteraction": "此次操作需要专用交互界面，当前无法在此确认。"
+  "permissionPersistenceUnavailable": "这类操作暂不支持「始终允许」，每次都需要确认。",
+  "permissionRequiresCliInteraction": "此次操作需要专用交互界面，当前无法在此确认。",
+  "permissionTitle": {
+    "run": "运行 {{target}}",
+    "read": "读取 {{target}}",
+    "edit": "编辑 {{target}}",
+    "image": "查看图片 {{target}}",
+    "glob": "查找文件 {{target}}",
+    "grep": "搜索文件内容 {{target}}",
+    "fetch": "获取网页内容",
+    "tool": "调用 {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "命令",
+    "read": "读取",
+    "edit": "编辑",
+    "fetch": "网络",
+    "tool": "工具"
+  },
+  "permissionRequiresNamedCliInteraction": "此操作需要在 {{agentName}} 中确认，这里只能拒绝。"
 }

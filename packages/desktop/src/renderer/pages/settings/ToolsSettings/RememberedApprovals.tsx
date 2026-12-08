@@ -1,4 +1,5 @@
 import { approval, auth } from '@/common/adapter/ipcBridge';
+import { rememberedApprovalLabel } from '@/common/chat/approval/approvalTypes';
 import { useAuthContextSafe } from '@/renderer/hooks/context/AuthContext';
 import { Alert, Button, Skeleton } from '@arco-design/web-react';
 import React, { useEffect, useId, useRef, useState } from 'react';
@@ -82,22 +83,25 @@ const RememberedApprovals: React.FC = () => {
         </div>
       ) : data?.items.length ? (
         <ul className='m-0 p-0 list-none divide-y divide-border-2'>
-          {data.items.map((item) => (
-            <li key={item.id} className='flex items-center justify-between gap-12px py-10px'>
-              <span className='min-w-0 break-words text-13px text-t-primary'>
-                {t(item.label, { ...item.params, defaultValue: item.label })}
-              </span>
-              <Button
-                size='small'
-                className='shrink-0'
-                loading={removingIds.has(item.id)}
-                disabled={removingIds.has(item.id)}
-                onClick={() => void removeApproval(item.id)}
-              >
-                {t('settings.rememberedApprovals.remove')}
-              </Button>
-            </li>
-          ))}
+          {data.items.map((item) => {
+            const label = rememberedApprovalLabel(item.scope);
+            return (
+              <li key={item.id} className='flex items-center justify-between gap-12px py-10px'>
+                <span className='min-w-0 break-words text-13px text-t-primary' style={{ overflowWrap: 'anywhere' }}>
+                  {t(label.key, label.params)}
+                </span>
+                <Button
+                  size='small'
+                  className='shrink-0'
+                  loading={removingIds.has(item.id)}
+                  disabled={removingIds.has(item.id)}
+                  onClick={() => void removeApproval(item.id)}
+                >
+                  {t('settings.rememberedApprovals.remove')}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       ) : !loadError ? (
         <p className='m-0 text-13px text-t-secondary'>{t('settings.rememberedApprovals.empty')}</p>

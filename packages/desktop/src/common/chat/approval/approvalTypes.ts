@@ -7,12 +7,38 @@ export type ApprovalScope =
 
 export type PermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
 
+/** Display only. Core still owns the invocation, available decisions and grant scope. */
+export type ConfirmationPresentation = {
+  title_key: string;
+  title_params: Record<string, string>;
+  operation: 'execute' | 'read' | 'edit' | 'fetch' | 'tool';
+  detail: string;
+  detail_label_key: string;
+};
+
 export type RememberedApproval = {
   id: string;
   scope: ApprovalScope;
   label: string;
   params?: Record<string, string>;
   created_at: number;
+};
+
+/** Saved grants describe their scope; request choices retain their action labels. */
+export const rememberedApprovalLabel = (scope: ApprovalScope): { key: string; params?: Record<string, string> } => {
+  const prefix = 'settings.rememberedApprovals.scope';
+  switch (scope.kind) {
+    case 'category':
+      return { key: `${prefix}.${scope.category}` };
+    case 'command':
+      return { key: `${prefix}.command`, params: { command: scope.command } };
+    case 'mcp_tool':
+      return { key: `${prefix}.mcpTool`, params: { serverName: scope.server_name, toolName: scope.tool_name } };
+    case 'mcp_server':
+      return { key: `${prefix}.mcpServer`, params: { serverName: scope.server_name } };
+    case 'tool':
+      return { key: `${prefix}.tool`, params: { backend: scope.backend, toolName: scope.tool_name } };
+  }
 };
 
 /** Recognize the persistent allow values used by existing confirmation adapters. */
