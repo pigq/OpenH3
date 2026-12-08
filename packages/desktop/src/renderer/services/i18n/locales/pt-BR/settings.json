@@ -1762,7 +1762,7 @@
   },
   "rememberedApprovals": {
     "title": "Aprovações lembradas",
-    "description": "Estas aprovações valem para suas conversas entre sessões. Remova uma para perguntar novamente na próxima ação.",
+    "description": "Estas aprovações valem para todas as suas conversas. A remoção de uma aprovação tem efeito imediato.",
     "remove": "Remover",
     "empty": "Nenhuma aprovação lembrada. Escolha Sempre permitir em uma solicitação para adicionar uma.",
     "loadFailed": "Não foi possível carregar as aprovações.",

@@ -1759,7 +1759,7 @@
   },
   "rememberedApprovals": {
     "title": "Autorisations mémorisées",
-    "description": "Ces autorisations s’appliquent à vos conversations entre les sessions. Supprimez-en une pour demander à nouveau lors de la prochaine action.",
+    "description": "Ces autorisations s’appliquent à toutes vos conversations. La suppression d’une autorisation prend effet immédiatement.",
     "remove": "Supprimer",
     "empty": "Aucune autorisation mémorisée. Choisissez Toujours autoriser dans une demande pour en ajouter une.",
     "loadFailed": "Impossible de charger les autorisations mémorisées.",

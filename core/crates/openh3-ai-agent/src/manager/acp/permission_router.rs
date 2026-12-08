@@ -144,16 +144,16 @@ impl PermissionRouter {
                     .approvals
                     .get()
                     .and_then(|_| Receipt::for_request(&perm_req.request, &this.epoch));
-                if let (Some(ctx), Some(row)) = (this.approvals.get(), receipt.as_ref()) {
-                    if let Ok(Some(allow)) = ctx.prior_decision(&row.key, &row.fingerprint).await {
-                        let option_id = if allow {
-                            row.allow_once.clone()
-                        } else {
-                            row.reject_once.clone()
-                        };
-                        let _ = perm_req.response_tx.send(PermissionDecision::Selected { option_id });
-                        continue;
-                    }
+                if let (Some(ctx), Some(row)) = (this.approvals.get(), receipt.as_ref())
+                    && let Ok(Some(allow)) = ctx.prior_decision(&row.key, &row.fingerprint).await
+                {
+                    let option_id = if allow {
+                        row.allow_once.clone()
+                    } else {
+                        row.reject_once.clone()
+                    };
+                    let _ = perm_req.response_tx.send(PermissionDecision::Selected { option_id });
+                    continue;
                 }
                 let mut permission_event = permission_request_to_event_data(&perm_req.request);
                 if this.approvals.get().is_some()

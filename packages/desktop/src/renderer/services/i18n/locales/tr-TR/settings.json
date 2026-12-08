@@ -1759,7 +1759,7 @@
   },
   "rememberedApprovals": {
     "title": "Hatırlanan onaylar",
-    "description": "Bu onaylar görüşmeleriniz arasında geçerlidir. Kaldırırsanız sonraki işlemde yeniden sorulur.",
+    "description": "Bu onaylar görüşmeleriniz arasında geçerlidir. Kaldırılan onay hemen geçersiz olur.",
     "remove": "Kaldır",
     "empty": "Hatırlanan onay yok. Eklemek için bir izin isteğinde Her zaman izin ver seçeneğini kullanın.",
     "loadFailed": "Hatırlanan onaylar yüklenemedi.",

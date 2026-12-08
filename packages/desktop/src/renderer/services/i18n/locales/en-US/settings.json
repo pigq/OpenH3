@@ -1759,7 +1759,7 @@
   },
   "rememberedApprovals": {
     "title": "Remembered approvals",
-    "description": "These approvals apply to your conversations across sessions. Remove one to ask again next time.",
+    "description": "These approvals apply across your conversations. Removing an approval takes effect immediately.",
     "remove": "Remove",
     "empty": "No approvals remembered. Choose an Always option on a permission request to add one.",
     "loadFailed": "Could not load remembered approvals.",

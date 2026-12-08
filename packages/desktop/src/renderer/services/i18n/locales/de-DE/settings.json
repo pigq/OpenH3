@@ -1759,7 +1759,7 @@
   },
   "rememberedApprovals": {
     "title": "Gespeicherte Genehmigungen",
-    "description": "Diese Genehmigungen gelten sitzungsübergreifend für Ihre Gespräche. Nach dem Entfernen wird beim nächsten Mal erneut gefragt.",
+    "description": "Diese Genehmigungen gelten für alle Ihre Gespräche. Das Entfernen einer Genehmigung wird sofort wirksam.",
     "remove": "Entfernen",
     "empty": "Keine Genehmigungen gespeichert. Wählen Sie bei einer Anfrage Immer erlauben, um eine hinzuzufügen.",
     "loadFailed": "Gespeicherte Genehmigungen konnten nicht geladen werden.",

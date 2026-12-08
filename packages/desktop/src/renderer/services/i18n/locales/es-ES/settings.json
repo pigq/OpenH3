@@ -1759,7 +1759,7 @@
   },
   "rememberedApprovals": {
     "title": "Aprobaciones guardadas",
-    "description": "Estas aprobaciones se aplican a tus conversaciones entre sesiones. Elimínalas para volver a preguntar en la próxima acción.",
+    "description": "Estas aprobaciones se aplican a todas tus conversaciones. La eliminación de una aprobación tiene efecto inmediato.",
     "remove": "Eliminar",
     "empty": "No hay aprobaciones guardadas. Elige Permitir siempre en una solicitud para añadir una.",
     "loadFailed": "No se pudieron cargar las aprobaciones guardadas.",
