@@ -1758,5 +1758,13 @@
     "topUp": "前往儲值",
     "recentActivity": "最近明細",
     "viewAllActivity": "查看全部明細"
+  },
+  "rememberedApprovals": {
+    "title": "已記住的授權",
+    "description": "這些授權會持續套用至你的所有工作階段。移除後，下次操作將再次詢問。",
+    "remove": "移除",
+    "empty": "尚未記住任何授權。在權限請求中選擇「始終允許」即可新增。",
+    "loadFailed": "無法讀取已記住的授權。",
+    "removeFailed": "無法移除此授權，請重試。"
   }
 }

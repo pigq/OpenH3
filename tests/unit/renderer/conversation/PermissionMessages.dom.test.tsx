@@ -5,16 +5,23 @@
  */
 
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMessageAcpPermission, IMessagePermission } from '@/common/chat/chatLib';
+import type { IConfirmation, IMessageAcpPermission, IMessagePermission, TMessage } from '@/common/chat/chatLib';
 import MessageAcpPermission from '@/renderer/pages/conversation/Messages/acp/MessageAcpPermission';
 import MessagePermission from '@/renderer/pages/conversation/Messages/components/MessagePermission';
+import { usePendingConfirmationsRecovery } from '@/renderer/pages/conversation/Messages/usePendingConfirmationsRecovery';
 
-const { genericInvoke, acpInvoke } = vi.hoisted(() => ({
-  genericInvoke: vi.fn(),
-  acpInvoke: vi.fn(),
-}));
+const { genericInvoke, acpInvoke, recoveryList, recoveryRemove, recoveredState, updateRecoveredList } = vi.hoisted(
+  () => ({
+    genericInvoke: vi.fn(),
+    acpInvoke: vi.fn(),
+    recoveryList: vi.fn(),
+    recoveryRemove: vi.fn((_listener: (event: { conversation_id: string; id: string }) => void) => vi.fn()),
+    recoveredState: { messages: [] as TMessage[] },
+    updateRecoveredList: vi.fn(),
+  })
+);
 
 vi.mock('@/common', () => ({
   ipcBridge: {
@@ -23,9 +30,15 @@ vi.mock('@/common', () => ({
         confirm: {
           invoke: genericInvoke,
         },
+        list: { invoke: recoveryList },
+        remove: { on: recoveryRemove },
       },
     },
   },
+}));
+
+vi.mock('@/renderer/pages/conversation/Messages/hooks', () => ({
+  useUpdateMessageList: () => updateRecoveredList,
 }));
 
 vi.mock('@/common/adapter/ipcBridge', () => ({
@@ -38,7 +51,10 @@ vi.mock('@/common/adapter/ipcBridge', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key,
+    t: (key: string, options?: { defaultValue?: string; command?: string }) =>
+      key === 'messages.confirmation.yesAlwaysAllowCommand'
+        ? `Yes, always allow running ${options?.command}`
+        : (options?.defaultValue ?? key),
   }),
 }));
 
@@ -89,6 +105,34 @@ describe('permission message adapters', () => {
     vi.clearAllMocks();
     genericInvoke.mockResolvedValue(undefined);
     acpInvoke.mockResolvedValue(undefined);
+    recoveryList.mockResolvedValue([]);
+    recoveredState.messages = [];
+    updateRecoveredList.mockImplementation((update: (messages: TMessage[]) => TMessage[]) => {
+      recoveredState.messages = update(recoveredState.messages);
+    });
+  });
+
+  it('does not resurrect a resolved permission when the pending-list request finishes late', async () => {
+    let resolveList: ((confirmations: IConfirmation[]) => void) | undefined;
+    recoveryList.mockImplementationOnce(
+      () =>
+        new Promise<IConfirmation[]>((resolve) => {
+          resolveList = resolve;
+        })
+    );
+    const Recovery = () => {
+      usePendingConfirmationsRecovery('conversation-1');
+      return null;
+    };
+    render(<Recovery />);
+    const confirmation = makeGenericMessage().content;
+
+    act(() => recoveryRemove.mock.calls[0][0]({ conversation_id: 'conversation-1', id: confirmation.id }));
+    await act(async () => {
+      resolveList?.([confirmation]);
+    });
+
+    expect(recoveredState.messages).toEqual([]);
   });
 
   it('keeps the generic payload exact and defaults confirmation to proceed_once', async () => {
@@ -103,7 +147,7 @@ describe('permission message adapters', () => {
       conversation_id: 'conversation-1',
       call_id: 'call-generic-message-1',
       msg_id: 'db-generic-message-1',
-      data: { value: 'proceed_once' },
+      data: { value: 'proceed_once', confirmation_id: 'confirmation-generic-message-1' },
       always_allow: false,
     });
     expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
@@ -111,8 +155,9 @@ describe('permission message adapters', () => {
 
   it.each([
     ['proceed_always', true],
-    ['proceed_always_server', false],
-    ['proceed_always_tool', false],
+    // Persistent aliases now carry the same memory flag as proceed_always.
+    ['proceed_always_server', true],
+    ['proceed_always_tool', true],
   ])('preserves always_allow semantics for %s', async (value, alwaysAllow) => {
     const message = makeGenericMessage();
     message.content.options = [{ label: value, value }];
@@ -124,11 +169,69 @@ describe('permission message adapters', () => {
       conversation_id: 'conversation-1',
       call_id: 'call-generic-message-1',
       msg_id: 'db-generic-message-1',
-      data: { value },
+      data: { value, confirmation_id: 'confirmation-generic-message-1' },
       always_allow: alwaysAllow,
     });
     expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
     unmount();
+  });
+
+  it.each(['proceed_always_tool', 'proceed_always_server', 'allow_always'])(
+    'marks the recognized always decision %s for permission memory',
+    async (value) => {
+      const message = makeGenericMessage();
+      message.content.options = [{ label: 'Always allow this scope', value }];
+      render(<MessagePermission message={message} />);
+
+      fireEvent.click(screen.getByTestId(`message-permission-option-${value}`));
+
+      expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
+      expect(genericInvoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { value, confirmation_id: 'confirmation-generic-message-1' },
+          always_allow: true,
+        })
+      );
+    }
+  );
+
+  it('preserves a scoped label when rebuilding a pending permission card', () => {
+    const message = makeGenericMessage();
+    message.content.options = [
+      { label: 'Yes, always allow running git', value: 'allow_always' },
+      { label: 'Allow once', value: 'allow_once' },
+    ];
+    render(<MessagePermission message={message} />);
+
+    expect(screen.getByRole('button', { name: 'Yes, always allow running git' })).toBeInTheDocument();
+  });
+
+  it('binds the selected option to the current native confirmation generation', async () => {
+    const message = makeGenericMessage();
+    message.content.id = 'native-generation-2';
+    render(<MessagePermission message={message} />);
+
+    fireEvent.click(screen.getByTestId('message-permission-option-proceed_once'));
+
+    expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
+    expect(genericInvoke).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { value: 'proceed_once', confirmation_id: 'native-generation-2' } })
+    );
+  });
+
+  it('resets an answered card when the provider reuses a call ID for a new confirmation', async () => {
+    const message = makeGenericMessage();
+    const view = render(<MessagePermission message={message} />);
+    fireEvent.click(screen.getByTestId('message-permission-option-proceed_once'));
+    expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
+
+    view.rerender(<MessagePermission message={{ ...message, content: { ...message.content, id: 'generation-2' } }} />);
+
+    fireEvent.click(screen.getByTestId('message-permission-option-proceed_once'));
+    expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
+    expect(genericInvoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { value: 'proceed_once', confirmation_id: 'generation-2' } })
+    );
   });
 
   it('keeps the ACP payload exact and defaults confirmation to allow_once', async () => {
@@ -145,6 +248,96 @@ describe('permission message adapters', () => {
       call_id: 'tool-call-1',
     });
     expect(await screen.findByTestId('message-acp-permission-status')).toBeInTheDocument();
+  });
+
+  it('uses canonical Core ACP labels and remembers arbitrary always option IDs by kind', async () => {
+    const message = makeAcpMessage();
+    message.content.options = [
+      {
+        option_id: 'vendor-persist-id',
+        name: 'Provider generic label',
+        label: 'Yes, always allow reading files',
+        kind: 'allow_always',
+        approval_scope: { kind: 'category', category: 'read' },
+      },
+    ];
+    render(<MessageAcpPermission message={message} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, always allow reading files' }));
+    expect(await screen.findByTestId('message-acp-permission-status')).toBeInTheDocument();
+    expect(acpInvoke).toHaveBeenCalledWith({
+      confirm_key: 'vendor-persist-id',
+      msg_id: 'acp-message-1',
+      conversation_id: 'conversation-1',
+      call_id: 'tool-call-1',
+      always_allow: true,
+    });
+  });
+
+  it('shows one inline notice when permission persistence is unavailable', () => {
+    const message = makeAcpMessage();
+    message.content.options = [
+      {
+        option_id: 'once',
+        name: 'Allow once',
+        kind: 'allow_once',
+        params: { persistenceUnavailable: 'messages.permissionPersistenceUnavailable' },
+      },
+      {
+        option_id: 'deny',
+        name: 'Reject',
+        kind: 'reject_once',
+        params: { persistenceUnavailable: 'messages.permissionPersistenceUnavailable' },
+      },
+    ];
+    render(<MessageAcpPermission message={message} />);
+
+    expect(screen.getAllByText('messages.permissionPersistenceUnavailable')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument();
+  });
+
+  it('translates a Core ACP scope key carried in name with its interpolation params', () => {
+    const message = makeAcpMessage();
+    message.content.options = [
+      {
+        option_id: 'core-always-id',
+        name: 'messages.confirmation.yesAlwaysAllowCommand',
+        kind: 'allow_always',
+        params: { command: 'git' },
+        approval_scope: { kind: 'command', command: 'git' },
+      },
+    ];
+    render(<MessageAcpPermission message={message} />);
+
+    expect(screen.getByRole('button', { name: 'Yes, always allow running git' })).toBeInTheDocument();
+  });
+
+  it('shows trusted interaction disclosure with a decline-only choice for unsupported consent', () => {
+    const message = makeAcpMessage();
+    message.content.tool_call = {
+      tool_call_id: 'consent-call',
+      title: 'Confirm external integration',
+      description: 'Trusted disclosure: this operation sends account data to the integration.',
+      raw_input: { description: 'Model-provided generic description' },
+    } as IMessageAcpPermission['content']['tool_call'];
+    message.content.options = [
+      {
+        option_id: 'reject',
+        name: 'Decline',
+        kind: 'reject_once',
+        params: { persistenceUnavailable: 'messages.permissionRequiresCliInteraction', manualInteraction: 'true' },
+      },
+    ];
+    render(<MessageAcpPermission message={message} />);
+
+    expect(
+      screen.getByText('Trusted disclosure: this operation sends account data to the integration.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Model-provided generic description')).not.toBeInTheDocument();
+    expect(screen.getByText('messages.permissionRequiresCliInteraction')).toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeInTheDocument();
   });
 
   it('keeps ACP fallbacks actionable when optional display fields are empty', async () => {
@@ -255,7 +448,7 @@ describe('permission message adapters', () => {
       conversation_id: 'conversation-1',
       call_id: 'call-generic-message-1',
       msg_id: '',
-      data: { value: '' },
+      data: { value: '', confirmation_id: 'confirmation-generic-message-1' },
       always_allow: false,
     });
     expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
@@ -274,7 +467,10 @@ describe('permission message adapters', () => {
     fireEvent.click(screen.getByTestId(`message-permission-option-${token}`));
 
     expect(genericInvoke).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { value: token }, always_allow: false })
+      expect.objectContaining({
+        data: { value: token, confirmation_id: 'confirmation-generic-message-1' },
+        always_allow: false,
+      })
     );
     expect(await screen.findByTestId('message-permission-status')).toBeInTheDocument();
   });

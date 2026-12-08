@@ -19,6 +19,7 @@ import OpenH3Select from '@/renderer/components/base/OpenH3Select';
 import TalkToButlerButton from '@/renderer/components/base/TalkToButlerButton';
 import AddMcpServerModal from '@/renderer/pages/settings/components/AddMcpServerModal';
 import McpServerItem from '@/renderer/pages/settings/ToolsSettings/McpServerItem';
+import RememberedApprovals from '@/renderer/pages/settings/ToolsSettings/RememberedApprovals';
 import {
   useMcpServers,
   useMcpConnection,
@@ -508,6 +509,7 @@ const ToolsModalContent: React.FC = () => {
               </OpenH3ScrollArea>
             </div>
           </div>
+          <RememberedApprovals />
           {/* 图像生成 */}
           <div className='px-[12px] md:px-[32px] py-[24px] bg-2 rd-12px md:rd-16px border border-border-2'>
             <div className='flex items-center justify-between mb-16px'>

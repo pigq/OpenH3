@@ -80,6 +80,9 @@ pub struct AuthState {
     pub runtime_token_verifier: Option<Arc<dyn IRuntimeTokenVerifier>>,
 }
 
+#[derive(Clone, Copy)]
+struct LocalRuntimeCredential;
+
 /// Authentication middleware that verifies JWT tokens and injects `CurrentUser`.
 ///
 /// Flow:
@@ -98,6 +101,10 @@ pub async fn auth_middleware(
 ) -> Result<Response, ApiError> {
     // In local mode, skip JWT verification and inject a fixed default user.
     if state.identity_mode == AuthIdentityMode::Local {
+        if has_runtime_header(&request) {
+            // Local authentication ignores JWTs, so another header cannot upgrade a helper request.
+            request.extensions_mut().insert(LocalRuntimeCredential);
+        }
         request.extensions_mut().insert(CurrentUser::local_default());
         return Ok(next.run(request).await);
     }
@@ -151,6 +158,28 @@ pub async fn auth_middleware(
         status: user.status,
     });
 
+    Ok(next.run(request).await)
+}
+
+/// Match the authentication channel chosen by auth_middleware: a user credential
+/// takes precedence over a helper header and still requires CSRF validation.
+pub(crate) fn uses_runtime_credential(request: &Request) -> bool {
+    has_runtime_header(request) && extract_token_from_headers(request.headers()).is_none()
+}
+
+fn has_runtime_header(request: &Request) -> bool {
+    let headers = request.headers();
+    headers.contains_key(RUNTIME_TOKEN_HEADER) || headers.contains_key(LEGACY_RUNTIME_TOKEN_HEADER)
+}
+
+/// Keep requests authenticated through the conversation-helper channel off user approval controls.
+/// Local mode otherwise retains its existing trust in connections from the desktop process.
+pub async fn require_user_interaction(request: Request, next: Next) -> Result<Response, ApiError> {
+    if request.extensions().get::<LocalRuntimeCredential>().is_some() || uses_runtime_credential(&request) {
+        return Err(ApiError::Forbidden(
+            "A user session is required for approval decisions".into(),
+        ));
+    }
     Ok(next.run(request).await)
 }
 
@@ -219,6 +248,9 @@ async fn runtime_token_channel(state: &AuthState, mut request: Request, next: Ne
 /// Injects a fixed `CurrentUser` with id and username `system_default_user`.
 /// Used when the server runs as an embedded subprocess inside Electron.
 pub async fn local_auth_middleware(mut request: Request, next: Next) -> Response {
+    if has_runtime_header(&request) {
+        request.extensions_mut().insert(LocalRuntimeCredential);
+    }
     request.extensions_mut().insert(CurrentUser::local_default());
     next.run(request).await
 }

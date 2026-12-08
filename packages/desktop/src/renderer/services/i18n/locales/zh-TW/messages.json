@@ -76,9 +76,14 @@
     "allowMCPTool": "允許執行來自伺服器 \"{{serverName}}\" 的 MCP 工具 \"{{toolName}}\"？",
     "yesAllowOnce": "是，允許一次",
     "yesAllowAlways": "是，始終允許",
-    "yesAlwaysAllowTool": "是，始終允許來自伺服器 \"{{serverName}}\" 的工具 \"{{toolName}}\"",
-    "yesAlwaysAllowServer": "是，始終允許來自伺服器 \"{{serverName}}\" 的所有工具",
-    "no": "否 (esc)"
+    "yesAlwaysAllowTool": "是，始終允許 {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "是，始終允許 {{serverName}} 的所有工具",
+    "no": "否 (esc)",
+    "yesAlwaysAllowCommand": "是，始終允許執行 {{command}}",
+    "yesAlwaysAllowRead": "是，始終允許讀取檔案",
+    "yesAlwaysAllowEdit": "是，始終允許編輯檔案",
+    "yesAlwaysAllowFetch": "是，始終允許擷取網頁內容",
+    "yesAlwaysAllowBackendTool": "是，始終允許 {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "從此處分叉",
@@ -97,5 +102,7 @@
   "requestDetails": "請求內容：",
   "delivery": {
     "pending": "未讀"
-  }
+  },
+  "permissionPersistenceUnavailable": "此次操作暫不支援記住授權，每次請求都需要確認。",
+  "permissionRequiresCliInteraction": "此次操作需要專用互動介面，目前無法在此確認。"
 }

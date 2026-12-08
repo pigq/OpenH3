@@ -298,4 +298,51 @@ mod tests {
             panic!("expected ToolResult");
         }
     }
+
+    #[tokio::test]
+    async fn immediate_permission_response_reaches_registered_waiter() {
+        struct AnswerAtEmit(Arc<ToolApprovalManager>);
+        impl ProtocolEmitter for AnswerAtEmit {
+            fn emit(&self, event: &ProtocolEvent) -> std::io::Result<()> {
+                if let ProtocolEvent::ToolRequest { call_id, .. } = event {
+                    self.0.approve(call_id, aion_protocol::commands::ApprovalScope::Once);
+                }
+                Ok(())
+            }
+        }
+        let manager = Arc::new(ToolApprovalManager::new());
+        let writer: Arc<dyn ProtocolEmitter> = Arc::new(AnswerAtEmit(manager.clone()));
+        let registry = make_registry_with_deferred();
+        let calls = [ContentBlock::ToolUse {
+            id: "immediate-call".into(),
+            name: "MockNonDeferred".into(),
+            input: json!({"cmd":"test"}),
+            extra: None,
+        }];
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            execute_tool_calls_with_approval(
+                &registry,
+                &calls,
+                &manager,
+                None,
+                &writer,
+                "msg",
+                "turn:1",
+                false,
+                &[],
+                None,
+                aion_compact::CompactLevel::Off,
+                false,
+            ),
+        )
+        .await
+        .expect("answer at prompt emission was lost")
+        .ok()
+        .unwrap();
+        assert!(matches!(
+            &outcome.results[0],
+            ContentBlock::ToolResult { is_error: false, .. }
+        ));
+    }
 }

@@ -706,6 +706,7 @@ impl TitleGenState {
 /// build the keyed `control_response` (claude blocks the tool until it arrives).
 #[derive(Clone)]
 struct PendingPerm {
+    metadata: serde_json::Value,
     /// The assistant tool_use block id — echoed back as `toolUseID` (required).
     tool_use_id: String,
     /// Tool name; `AskUserQuestion` (the only interactive tool on claude headless)
@@ -713,6 +714,13 @@ struct PendingPerm {
     tool_name: String,
     /// The original tool input (for AskUserQuestion: `{questions:[…]}`).
     input: serde_json::Value,
+}
+
+impl PendingPerm {
+    fn matches_event(&self, event: &SessionEvent) -> bool {
+        matches!(event, SessionEvent::Permission { tool_name:Some(name), input:Some(input), metadata:Some(meta), .. }
+            if name == &self.tool_name && input == &self.input && meta == &self.metadata)
+    }
 }
 
 /// Everything `ClaudeSessionBackend::wake_handle` needs to re-spawn (`--resume`)
@@ -1094,6 +1102,7 @@ impl ClaudeSessionBackend {
         decision: super::types::PermissionDecision,
         selected: Option<&str>,
         answers: &[super::types::QuestionAnswer],
+        expected: Option<&SessionEvent>,
     ) -> Result<CommandReceipt, BackendError> {
         use std::sync::atomic::Ordering;
         // Serialize answer lookup/write/commit on the stdin writer. Keep the
@@ -1112,6 +1121,9 @@ impl ClaudeSessionBackend {
                 "no pending permission for request_id {request_id}"
             )));
         };
+        if expected.is_some_and(|event| !pending.matches_event(event)) {
+            return Err(BackendError::Transport("permission request was replaced".into()));
+        }
         let response = build_control_response(request_id, &pending, decision, selected, answers);
         {
             let stdin = guard
@@ -2179,6 +2191,7 @@ fn register_or_clear_pending(
             pending.lock().unwrap_or_else(|e| e.into_inner()).insert(
                 request_id.to_string(),
                 PendingPerm {
+                    metadata: ClaudeAdapter::permission_metadata(request),
                     tool_use_id: tool_use_id.to_string(),
                     tool_name,
                     input: request.get("input").cloned().unwrap_or(Value::Null),
@@ -3073,6 +3086,28 @@ fn sniff_task(
 
 #[async_trait::async_trait]
 impl SessionBackend for ClaudeSessionBackend {
+    fn permission_is_current(&self, event: &SessionEvent) -> bool {
+        let SessionEvent::Permission { request_id, .. } = event else {
+            return false;
+        };
+        self.pending_perms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(request_id)
+            .is_some_and(|p| p.matches_event(event))
+    }
+
+    async fn answer_current_permission(
+        &self,
+        event: &SessionEvent,
+        decision: super::types::PermissionDecision,
+    ) -> Result<CommandReceipt, BackendError> {
+        let SessionEvent::Permission { request_id, .. } = event else {
+            return Err(BackendError::Transport("not a permission".into()));
+        };
+        self.answer_permission(request_id, decision, None, &[], Some(event))
+            .await
+    }
     /// Force-kill path (`UserCancelTimeout`): delegate to the suspend
     /// controller's unconditional teardown (abort reader → group-kill the
     /// claude CLI process tree), so the process dies even while an orchestrator
@@ -3463,7 +3498,7 @@ impl SessionBackend for ClaudeSessionBackend {
                 selected,
                 answers,
             } => {
-                self.answer_permission(&request_id, decision, selected.as_deref(), &answers)
+                self.answer_permission(&request_id, decision, selected.as_deref(), &answers, None)
                     .await
             }
             // AnswerAsk: the structured-question twin (wire = same can_use_tool
@@ -5133,6 +5168,7 @@ mod tests {
             backend.pending_perms.lock().unwrap().insert(
                 "retry-request".into(),
                 PendingPerm {
+                    metadata: serde_json::Value::Null,
                     tool_use_id: "retry-tool".into(),
                     tool_name: if ask { "AskUserQuestion" } else { "Bash" }.into(),
                     input: serde_json::json!({}),
@@ -6075,6 +6111,7 @@ mod tests {
     fn build_control_response_uses_selected_label_over_first_option() {
         use super::super::types::PermissionDecision;
         let pending = PendingPerm {
+            metadata: serde_json::Value::Null,
             tool_use_id: "toolu-1".into(),
             tool_name: "AskUserQuestion".into(),
             input: serde_json::json!({
@@ -6120,6 +6157,7 @@ mod tests {
         // Two questions: a single-select + a multiSelect — the exact shape claude
         // emits (see the array fixture's control_request input).
         let pending = PendingPerm {
+            metadata: serde_json::Value::Null,
             tool_use_id: "toolu-9".into(),
             tool_name: "AskUserQuestion".into(),
             input: serde_json::json!({
@@ -6181,6 +6219,7 @@ mod tests {
     fn build_control_response_plain_tool_allow_carries_updated_input() {
         use super::super::types::PermissionDecision;
         let pending = PendingPerm {
+            metadata: serde_json::Value::Null,
             tool_use_id: "toolu-bash".into(),
             tool_name: "Bash".into(),
             input: serde_json::json!({ "command": "ls" }),
@@ -6207,6 +6246,7 @@ mod tests {
     fn build_control_response_plain_tool_allow_non_object_input_falls_back_to_empty_record() {
         use super::super::types::PermissionDecision;
         let pending = PendingPerm {
+            metadata: serde_json::Value::Null,
             tool_use_id: "toolu-x".into(),
             tool_name: "Weird".into(),
             input: serde_json::json!("not-an-object"),

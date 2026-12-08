@@ -75,7 +75,7 @@ async fn handle_hook(
     // down; every one of those paths resolves the request rather than leaving
     // the hook (and agy's tool call) hanging.
     let decision = task
-        .request_external_permission(tool_name.clone(), input.tool_call.args.clone())
+        .request_external_permission(input.tool_call.name.clone(), input.tool_call.args.clone())
         .await;
 
     tracing::info!(

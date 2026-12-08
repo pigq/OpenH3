@@ -113,7 +113,8 @@ pub fn register_mcp_tools(
     manager: &Arc<McpManager>,
     builtin_names: &[String],
     server_configs: &HashMap<String, McpServerConfig>,
-) {
+) -> HashMap<String, (String, String)> {
+    let mut origins = HashMap::new();
     let all_tools = manager.all_tools();
 
     // Determine which names need prefixing
@@ -138,6 +139,13 @@ pub fn register_mcp_tools(
             .and_then(|c| c.deferred)
             .unwrap_or(true);
 
+        // The registry executes the first matching name. A server can independently
+        // advertise another proxy's generated name. Such ambiguous calls remain one-shot.
+        if registry.get(&display_name).is_some() {
+            origins.remove(&display_name);
+        } else {
+            origins.insert(display_name.clone(), (server_name.to_string(), original_name.clone()));
+        }
         let proxy = McpToolProxy::new(
             display_name,
             original_name.clone(),
@@ -150,6 +158,7 @@ pub fn register_mcp_tools(
 
         registry.register(Box::new(proxy));
     }
+    origins
 }
 
 /// Register tools from a single newly-connected MCP server.

@@ -523,4 +523,78 @@ mod tests {
         assert_eq!(id1, 10, "first ID should be 10");
         assert_eq!(id2, 11, "second ID should be 11");
     }
+
+    #[tokio::test]
+    async fn registered_mcp_origin_matches_executed_proxy_for_bare_and_colliding_tool_names() {
+        let mut manager = make_manager_with_servers(vec![
+            (
+                "one_server",
+                false,
+                Box::new(MockTransport::new(vec![
+                    json!({"content":[{"type":"text","text":"one"}]});
+                    2
+                ])),
+            ),
+            (
+                "two",
+                false,
+                Box::new(MockTransport::new(vec![
+                    json!({"content":[{"type":"text","text":"two"}]}),
+                ])),
+            ),
+        ]);
+        let tool = |name: &str| McpToolDef {
+            name: name.into(),
+            description: None,
+            input_schema: json!({"type":"object"}),
+        };
+        manager.servers.get_mut("one_server").unwrap().tools = vec![tool("look_up"), tool("unique")];
+        manager.servers.get_mut("two").unwrap().tools = vec![tool("look_up")];
+        let manager = Arc::new(manager);
+        let mut registry = aion_tools::registry::ToolRegistry::new();
+        let origins = crate::tool_proxy::register_mcp_tools(&mut registry, &manager, &[], &HashMap::new());
+        for (display, server, original, result) in [
+            ("mcp__one_server_look_up", "one_server", "look_up", "one"),
+            ("mcp__two_look_up", "two", "look_up", "two"),
+            ("unique", "one_server", "unique", "one"),
+        ] {
+            assert_eq!(origins.get(display), Some(&(server.to_owned(), original.to_owned())));
+            let executed = registry.get(display).unwrap().execute(json!({})).await;
+            assert!(!executed.is_error);
+            assert_eq!(executed.content, result);
+        }
+    }
+
+    #[test]
+    fn ambiguous_generated_and_literal_mcp_display_names_never_get_remembered() {
+        use aion_tools::registry::ToolRegistry;
+        for generated_first in [true, false] {
+            let mut manager = make_manager_with_servers(vec![("docs", false, Box::new(MockTransport::new(vec![])))]);
+            let names = if generated_first {
+                ["Read", "mcp__docs_Read"]
+            } else {
+                ["mcp__docs_Read", "Read"]
+            };
+            manager.servers.get_mut("docs").unwrap().tools = names
+                .into_iter()
+                .map(|name| McpToolDef {
+                    name: name.to_owned(),
+                    description: None,
+                    input_schema: json!({"type":"object"}),
+                })
+                .collect();
+            let mut registry = ToolRegistry::new();
+            let origins = crate::tool_proxy::register_mcp_tools(
+                &mut registry,
+                &Arc::new(manager),
+                &["Read".into()],
+                &HashMap::new(),
+            );
+            assert!(registry.get("mcp__docs_Read").is_some());
+            assert!(
+                !origins.contains_key("mcp__docs_Read"),
+                "ambiguous first-match proxy must not acquire a grant"
+            );
+        }
+    }
 }

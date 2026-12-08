@@ -12,6 +12,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+const { confirmInvoke } = vi.hoisted(() => ({ confirmInvoke: vi.fn(async () => undefined) }));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (k: string) => k, i18n: { language: 'en' } }),
 }));
@@ -41,7 +43,7 @@ vi.mock('@/renderer/hooks/file/useDiffPreviewHandlers', () => ({
 vi.mock('@/common', () => ({
   ipcBridge: {
     acpConversation: { respondToConfirmation: { invoke: vi.fn() } },
-    conversation: { respondToConfirmation: { invoke: vi.fn() } },
+    conversation: { respondToConfirmation: { invoke: vi.fn() }, confirmMessage: { invoke: confirmInvoke } },
   },
 }));
 
@@ -67,6 +69,7 @@ const buildToolGroup = (status: IMessageToolGroup['content'][number]['status']):
 describe('MessageToolGroup — FeedbackButton wiring', () => {
   beforeEach(() => {
     openFeedbackMock.mockClear();
+    confirmInvoke.mockClear();
   });
 
   afterEach(() => {
@@ -98,5 +101,49 @@ describe('MessageToolGroup — FeedbackButton wiring', () => {
       module: 'conversation-session',
       autoScreenshot: true,
     });
+  });
+
+  it('renders Core option labels and forwards an Always decision by kind', async () => {
+    const user = userEvent.setup();
+    const message = buildToolGroup('Confirming');
+    message.conversation_id = 'conv-1';
+    message.content[0].confirmationDetails = {
+      type: 'info',
+      title: 'Use tool',
+      prompt: 'Use the requested tool?',
+      options: [
+        {
+          value: 'provider-remember-id',
+          label: 'Always allow the concrete scope',
+          kind: 'allow_always',
+          approval_scope: { kind: 'category', category: 'read' },
+        },
+      ],
+    };
+    render(<MessageToolGroup message={message} />);
+
+    await user.click(screen.getByText('Always allow the concrete scope'));
+    await user.click(screen.getByRole('button', { name: 'messages.confirm' }));
+
+    expect(confirmInvoke).toHaveBeenCalledWith({
+      confirm_key: 'provider-remember-id',
+      msg_id: 'tg-1',
+      call_id: 'c1',
+      conversation_id: 'conv-1',
+      always_allow: true,
+    });
+  });
+
+  it('keeps unknown legacy info labels generic rather than claiming a read grant', () => {
+    const message = buildToolGroup('Confirming');
+    message.content[0].confirmationDetails = {
+      type: 'info',
+      title: 'Use skill',
+      prompt: 'Use the requested skill?',
+    };
+    render(<MessageToolGroup message={message} />);
+
+    expect(screen.getByText('messages.confirmation.yesAllowAlways')).toBeInTheDocument();
+    expect(screen.queryByText('messages.confirmation.yesAlwaysAllowRead')).not.toBeInTheDocument();
   });
 });

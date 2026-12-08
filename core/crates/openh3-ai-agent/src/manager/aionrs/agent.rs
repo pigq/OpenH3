@@ -13,13 +13,14 @@ use aion_config::compat::ProviderCompat;
 use aion_config::config::{CliArgs, Config, McpServerConfig, ProviderType};
 use aion_mcp::manager::McpManager;
 use aion_mcp::manager::{McpConnectionState, McpServerStatus};
-use aion_protocol::commands::{ApprovalScope, SessionMode};
-use aion_protocol::{ToolApprovalManager, ToolApprovalResult};
+use aion_protocol::ToolApprovalManager;
+use aion_protocol::commands::SessionMode;
 use openh3_api_types::{
     AcpConfigOptionDto, AcpConfigSelectOptionDto, AgentModeResponse, ConfigOptionConfirmation,
     ConversationMcpRuntimeState, ConversationMcpRuntimeStatus, GetConfigOptionsResponse, SetConfigOptionResponse,
     SlashCommandItem,
 };
+use openh3_common::approval::{ApprovalCategory, ApprovalScope, command_scope};
 use openh3_common::{
     AgentKillReason, AgentType, Confirmation, ConversationStatus, ErrorChain, TimestampMs, generate_short_id, now_ms,
 };
@@ -130,7 +131,7 @@ pub struct AionrsAgentManager {
     /// creates a task.
     mcp_statuses: Vec<ConversationMcpRuntimeStatus>,
     approval_manager: Arc<ToolApprovalManager>,
-    confirmations: Arc<RwLock<Vec<Confirmation>>>,
+    permission_sink: Arc<BackendProtocolSink>,
     final_input_dump: Option<AionrsFinalInputDumpContext>,
     /// Signalled by `cancel()` to abort an in-flight `engine.run()` via
     /// `tokio::select!` in `send_message()`.
@@ -207,6 +208,30 @@ impl AionrsAgentManager {
         resume_session: Option<Session>,
         _skill_dirs: Vec<PathBuf>,
         managed_provider: Option<Arc<ManagedProvider>>,
+    ) -> Result<Self, AgentError> {
+        Self::new_with_approvals(
+            conversation_id,
+            workspace,
+            config_extra,
+            resume_session,
+            _skill_dirs,
+            managed_provider,
+            None,
+            HashMap::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn new_with_approvals(
+        conversation_id: String,
+        workspace: String,
+        config_extra: AionrsResolvedConfig,
+        resume_session: Option<Session>,
+        _skill_dirs: Vec<PathBuf>,
+        managed_provider: Option<Arc<ManagedProvider>>,
+        approval_context: Option<crate::approval::ApprovalContext>,
+        server_ids: HashMap<String, String>,
     ) -> Result<Self, AgentError> {
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
         let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
@@ -381,10 +406,30 @@ impl AionrsAgentManager {
             );
         }
 
-        let confirmations = Arc::new(RwLock::new(Vec::new()));
-        let protocol_sink = BackendProtocolSink::new(runtime.event_sender(), confirmations.clone());
+        let origins = result
+            .mcp_tool_origins
+            .into_iter()
+            .filter_map(|(display, (server_name, tool_name))| {
+                let server_id = server_ids.get(&server_name)?.clone();
+                Some((
+                    display,
+                    ApprovalScope::McpTool {
+                        server_id,
+                        server_name,
+                        tool_name,
+                    },
+                ))
+            })
+            .collect();
+        let permission_sink = Arc::new(BackendProtocolSink::new(
+            runtime.event_sender(),
+            approval_manager.clone(),
+            approval_context,
+            origins,
+        ));
         engine.set_approval_manager(approval_manager.clone());
-        engine.set_protocol_writer(Arc::new(protocol_sink));
+        engine.set_approval_lookup(permission_sink.clone());
+        engine.set_protocol_writer(permission_sink.clone());
         let slash_commands = engine
             .slash_command_list()
             .into_iter()
@@ -410,7 +455,7 @@ impl AionrsAgentManager {
             mcp_managers: result.mcp_managers,
             mcp_statuses,
             approval_manager,
-            confirmations,
+            permission_sink,
             final_input_dump,
             cancel_notify: Arc::new(Notify::new()),
             turn_finished_notify: Arc::new(Notify::new()),
@@ -420,9 +465,7 @@ impl AionrsAgentManager {
     fn request_stop(&self, reason: Option<AgentKillReason>, operation: &'static str) -> bool {
         let was_running = self.runtime.status() == Some(ConversationStatus::Running);
 
-        if let Ok(mut confs) = self.confirmations.write() {
-            confs.clear();
-        }
+        self.permission_sink.clear();
 
         if was_running {
             self.cancel_notify.notify_waiters();
@@ -565,9 +608,7 @@ impl IAgentTask for AionrsAgentManager {
                     None => std::future::pending::<()>().await,
                 }
             } => {
-                if let Ok(mut confirmations) = self.confirmations.write() {
-                    confirmations.clear();
-                }
+                self.permission_sink.clear();
                 info!(conversation_id = %self.runtime.conversation_id(), "Aionrs managed invocation cancelled by account lifecycle");
                 engine.abort_current_turn("Managed account invocation cancelled");
                 None
@@ -693,47 +734,27 @@ fn map_mcp_status(status: McpServerStatus) -> ConversationMcpRuntimeStatus {
 /// Aionrs-specific operations reached through `AgentInstance::Aionrs(..)`
 /// matches in the routes + services.
 impl AionrsAgentManager {
-    pub fn confirm(&self, _msg_id: &str, call_id: &str, data: Value, always_allow: bool) -> Result<(), AgentError> {
-        if let Ok(mut confs) = self.confirmations.write() {
-            confs.retain(|c| c.call_id != call_id);
-        }
-
-        let value = data.get("value").and_then(|v| v.as_str()).unwrap_or("cancel");
-
-        let is_cancel = value == "cancel";
-
-        debug!(
-            conversation_id = %self.runtime.conversation_id(),
-            call_id,
-            value,
-            always_allow,
-            "Aionrs confirm"
-        );
-
-        if is_cancel {
-            self.approval_manager.resolve(
-                call_id,
-                ToolApprovalResult::Denied {
-                    reason: "User denied the tool request".into(),
-                },
-            );
-        } else {
-            let scope = if always_allow {
-                ApprovalScope::Always
-            } else {
-                ApprovalScope::Once
-            };
-            self.approval_manager.approve(call_id, scope);
-        }
-        Ok(())
+    pub async fn confirm_and_wait(&self, msg_id: &str, call_id: &str, data: Value) -> Result<(), AgentError> {
+        self.permission_sink.confirm(msg_id, call_id, &data).await
     }
 
     pub fn get_confirmations(&self) -> Vec<Confirmation> {
-        self.confirmations.read().map(|c| c.clone()).unwrap_or_default()
+        self.permission_sink.confirmations()
     }
 
-    pub fn check_approval(&self, action: &str, _command_type: Option<&str>) -> bool {
+    pub fn check_approval(&self, action: &str, command_type: Option<&str>) -> bool {
+        let scope = match (action, command_type) {
+            ("read" | "Read" | "Glob" | "Grep" | "ViewImage", _) => Some(ApprovalScope::Category {
+                category: ApprovalCategory::Read,
+            }),
+            ("edit" | "Write" | "Edit", _) => Some(ApprovalScope::Category {
+                category: ApprovalCategory::Edit,
+            }),
+            ("exec" | "ExecCommand", Some(cmd)) => command_scope(cmd, None),
+            _ => None,
+        };
         self.approval_manager.is_auto_approved(action)
+            || scope.as_ref().is_some_and(|s| self.permission_sink.approved(s))
     }
 
     pub async fn mode(&self) -> Result<AgentModeResponse, AgentError> {

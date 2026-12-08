@@ -29,6 +29,7 @@ type PermissionRequestPanelProps = {
    *  non-command payload (e.g. a raw tool input dump) carry an accurate label. */
   detailLabelKey?: string;
   options: PermissionPanelOption[];
+  notice?: string;
   onConfirm: (optionValue: string) => Promise<void>;
 };
 
@@ -41,6 +42,7 @@ export const PermissionRequestPanel: React.FC<PermissionRequestPanelProps> = ({
   detail,
   detailLabelKey,
   options,
+  notice,
   onConfirm,
 }) => {
   const { t } = useTranslation();
@@ -127,6 +129,7 @@ export const PermissionRequestPanel: React.FC<PermissionRequestPanelProps> = ({
 
         {!hasResponded && (
           <>
+            {notice && <Text className={styles.description}>{t(notice, { defaultValue: notice })}</Text>}
             <fieldset className={styles.optionsFieldset} disabled={isResponding}>
               <legend id={optionsLabelId} className={styles.optionsLegend}>
                 {t('messages.chooseAction')}

@@ -40,10 +40,7 @@ pub async fn csrf_middleware(
     // via an explicit custom header (never ambient cookies) that browsers
     // cannot attach cross-site without a CORS preflight. The token itself is
     // still fully validated by the auth middleware behind this layer.
-    let is_runtime_token_request = request.headers().contains_key(crate::middleware::RUNTIME_TOKEN_HEADER)
-        || request
-            .headers()
-            .contains_key(crate::middleware::LEGACY_RUNTIME_TOKEN_HEADER);
+    let is_runtime_token_request = crate::middleware::uses_runtime_credential(&request);
     // agy's PreToolUse callback. A local `aioncore antigravity-hook` process
     // posts here for every tool the agent wants to run; it has no user session
     // and no CSRF token to present. The route is already deliberately outside

@@ -69,3 +69,10 @@ pub struct ExternalUserProjection {
     pub email: Option<String>,
     pub avatar_path: Option<String>,
 }
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct ApprovalRow {
+    pub id: String,
+    pub scope: String,
+    pub created_at: i64,
+}

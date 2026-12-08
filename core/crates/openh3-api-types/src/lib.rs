@@ -110,7 +110,10 @@ pub use cloud_account::{
     CloudMediaCapability, CloudMediaImageRequest, CloudMediaJob, CloudMediaJobRequest, CloudMediaKind, CloudMediaModel,
     CloudMediaModels, CloudMediaReference, CloudMediaSession, CloudMediaStatus, CloudMediaVideoRequest,
 };
-pub use confirmation::{ApprovalCheckQuery, ApprovalCheckResponse, ConfirmRequest, ConfirmationListResponse};
+pub use confirmation::{
+    APPROVAL_CHANGED_EVENT, ApprovalCheckQuery, ApprovalCheckResponse, ConfirmRequest, ConfirmationListResponse,
+    SavedApproval, SavedApprovalsResponse,
+};
 pub use connection_test::TestBedrockConnectionRequest;
 pub use conversation::{
     ActiveCountResponse, AssistantConversationOverridesRequest, AssistantConversationRequest,

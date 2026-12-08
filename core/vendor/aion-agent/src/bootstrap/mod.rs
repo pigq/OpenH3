@@ -48,6 +48,8 @@ pub struct BootstrapResult {
 
     // MCP runtime state discovered during bootstrap.
     pub mcp_managers: Vec<Arc<McpManager>>,
+    /// Display name to the server and original tool actually registered.
+    pub mcp_tool_origins: HashMap<String, (String, String)>,
     pub has_mcp: bool,
 }
 
@@ -88,6 +90,7 @@ struct BootstrapEnvironment {
 
 #[derive(Default)]
 struct McpBootstrap {
+    origins: HashMap<String, (String, String)>,
     // Active manager used for MCP-backed skills.
     manager: Option<Arc<McpManager>>,
 
@@ -188,6 +191,7 @@ impl AgentBootstrap {
             engine,
             provider,
             mcp_managers,
+            mcp_tool_origins: mcp.origins,
             has_mcp,
         })
     }
@@ -253,9 +257,10 @@ impl AgentBootstrap {
             }
         };
 
-        register_mcp_tools(registry, &manager, builtin_names, &server_configs);
+        let origins = register_mcp_tools(registry, &manager, builtin_names, &server_configs);
 
         McpBootstrap {
+            origins,
             manager: Some(Arc::clone(&manager)),
             managers: vec![manager],
         }

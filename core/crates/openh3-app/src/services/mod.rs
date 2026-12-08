@@ -63,6 +63,7 @@ impl UpdateActivityService {
 }
 
 pub struct AppServices {
+    pub approvals: Arc<openh3_ai_agent::approval::UserApprovalService>,
     pub cloud_account: Arc<openh3_system::provider::cloud_account::CloudAccountService>,
     pub cloud_account_config: crate::config::CloudAccountTransportConfig,
     pub cloud_account_limiter: Arc<openh3_auth::RateLimiter>,
@@ -404,7 +405,14 @@ impl AppServices {
             machine_id,
         ));
 
+        let approvals = Arc::new(
+            openh3_ai_agent::approval::UserApprovalService::new(Arc::new(
+                openh3_db::SqliteUserApprovalRepository::new(database.pool().clone()),
+            ))
+            .with_events(event_bus.clone()),
+        );
         let factory = build_agent_factory(AgentFactoryDeps {
+            approvals: Some(approvals.clone()),
             managed_credentials: Some(Arc::new(managed_account::AccountCredentials(cloud_account.clone()))),
             skill_manager: AcpSkillManager::new_with_repo(skill_paths.clone(), skill_repo.clone()),
             provider_repo,
@@ -472,6 +480,7 @@ impl AppServices {
             .with_turn_cancelled_hook(Arc::new(QueueClearingCancelHook::new(session_message_queue.clone())));
 
         Ok(Self {
+            approvals,
             cloud_account,
             cloud_account_config: config.cloud_account.clone(),
             cloud_account_limiter: Arc::new(openh3_auth::RateLimiter::authenticated_action()),

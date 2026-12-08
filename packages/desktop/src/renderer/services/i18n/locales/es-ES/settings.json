@@ -1756,5 +1756,13 @@
     "topUp": "Recargar",
     "recentActivity": "Actividad reciente",
     "viewAllActivity": "Ver toda la actividad"
+  },
+  "rememberedApprovals": {
+    "title": "Aprobaciones guardadas",
+    "description": "Estas aprobaciones se aplican a tus conversaciones entre sesiones. Elimínalas para volver a preguntar en la próxima acción.",
+    "remove": "Eliminar",
+    "empty": "No hay aprobaciones guardadas. Elige Permitir siempre en una solicitud para añadir una.",
+    "loadFailed": "No se pudieron cargar las aprobaciones guardadas.",
+    "removeFailed": "No se pudo eliminar esta aprobación. Inténtalo de nuevo."
   }
 }

@@ -423,6 +423,7 @@ struct RetryableAnswerBackend {
     fail: std::sync::atomic::AtomicBool,
     pending: std::sync::atomic::AtomicBool,
     ask: bool,
+    write_pause: Option<(tokio::sync::Notify, tokio::sync::Notify, std::sync::Mutex<Vec<u8>>)>,
 }
 
 #[async_trait::async_trait]
@@ -437,6 +438,12 @@ impl openh3_session::SessionBackend for RetryableAnswerBackend {
         ));
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(openh3_session::BackendError::Transport("answer write failed".into()));
+        }
+        if let Some((partial, resume, wire)) = &self.write_pause {
+            wire.lock().unwrap().extend_from_slice(b"{\"decision\":");
+            partial.notify_one();
+            resume.notified().await;
+            wire.lock().unwrap().extend_from_slice(b"\"accept\"}\n");
         }
         self.pending.store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(openh3_session::CommandReceipt {
@@ -475,6 +482,7 @@ async fn answer_failure_preserves_recovery_card(ask: bool) {
         fail: std::sync::atomic::AtomicBool::new(true),
         pending: std::sync::atomic::AtomicBool::new(true),
         ask,
+        write_pause: None,
     });
     let task = openh3_ai_agent::session_agent::SessionAgentTask::new(
         AgentType::Acp,
@@ -550,6 +558,70 @@ async fn answer_failure_preserves_recovery_card(ask: bool) {
 #[tokio::test]
 async fn permission_answer_failure_preserves_recovery_card() {
     answer_failure_preserves_recovery_card(false).await;
+}
+
+#[tokio::test]
+async fn disconnected_confirm_caller_cannot_truncate_the_wire_answer_or_leave_a_pending_card() {
+    let (repo, db) = setup_repo().await;
+    let bus = Arc::new(BroadcastEventBus::new(64));
+    let mut ws = bus.subscribe();
+    let backend = Arc::new(RetryableAnswerBackend {
+        fail: false.into(),
+        pending: true.into(),
+        ask: false,
+        write_pause: Some(Default::default()),
+    });
+    let agent = openh3_ai_agent::session_agent::SessionAgentTask::new(
+        AgentType::Acp,
+        "conv-1".into(),
+        "system_default_user".into(),
+        "/tmp".into(),
+        backend.clone(),
+        None,
+    );
+    let tasks: Arc<dyn IWorkerTaskManager> = Arc::new(ToolCallTaskManager {
+        agent: AgentInstance::Session(agent),
+    });
+    let service = ConversationService::new(
+        std::env::temp_dir(),
+        bus,
+        Arc::new(EmptySkillResolver),
+        tasks.clone(),
+        repo,
+        Arc::new(SqliteAgentMetadataRepository::new(db.pool().clone())),
+        Arc::new(SqliteAcpSessionRepository::new(db.pool().clone())),
+    );
+    let connection = tokio::spawn(async move {
+        service
+            .confirm(
+                "system_default_user",
+                "conv-1",
+                "approval-1",
+                openh3_api_types::ConfirmRequest {
+                    msg_id: "m".into(),
+                    data: json!("allow"),
+                    always_allow: false,
+                },
+                &tasks,
+            )
+            .await
+    });
+    let (partial, resume, wire) = backend.write_pause.as_ref().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), partial.notified())
+        .await
+        .unwrap();
+    connection.abort();
+    assert!(connection.await.unwrap_err().is_cancelled());
+    resume.notify_one();
+    let removed = tokio::time::timeout(std::time::Duration::from_secs(3), ws.recv())
+        .await
+        .expect("completion and removal must survive a dropped HTTP future")
+        .unwrap();
+    assert_eq!(wire.lock().unwrap().as_slice(), b"{\"decision\":\"accept\"}\n");
+    assert_eq!(removed.name, "confirmation.remove");
+    assert_eq!(removed.data["user_id"], "system_default_user");
+    assert_eq!(removed.data["id"], "approval-1");
+    assert!(!backend.pending.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[tokio::test]

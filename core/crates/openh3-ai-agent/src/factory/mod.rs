@@ -25,6 +25,7 @@ use crate::types::BuildTaskOptions;
 
 /// Dependencies needed by the agent factory to construct agents.
 pub struct AgentFactoryDeps {
+    pub approvals: Option<Arc<crate::approval::UserApprovalService>>,
     /// Trusted account-domain adapter assembled by AppServices. None fails closed for managed rows.
     pub managed_credentials: Option<Arc<dyn crate::services::managed::ManagedCredentialResolver>>,
     pub skill_manager: Arc<AcpSkillManager>,

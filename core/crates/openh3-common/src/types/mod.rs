@@ -1,3 +1,5 @@
+pub mod approval;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -70,6 +72,10 @@ pub struct Confirmation {
 /// A single option within a confirmation dialog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfirmationOption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::approval::ConfirmationOptionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_scope: Option<crate::approval::ApprovalScope>,
     pub label: String,
     pub value: serde_json::Value,
     pub params: Option<HashMap<String, String>>,
@@ -152,6 +158,8 @@ mod tests {
             command_type: Some("bash".into()),
             questions: None,
             options: vec![ConfirmationOption {
+                kind: None,
+                approval_scope: None,
                 label: "Allow".into(),
                 value: serde_json::json!(true),
                 params: None,

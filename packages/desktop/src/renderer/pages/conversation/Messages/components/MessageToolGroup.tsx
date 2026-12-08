@@ -5,6 +5,7 @@
  */
 
 import { ipcBridge } from '@/common';
+import { isAlwaysPermissionValue } from '@/common/chat/approval/approvalTypes';
 import type { IMessageToolGroup } from '@/common/chat/chatLib';
 import { iconColors } from '@/renderer/styles/colors';
 import { Alert, Button, Image, Message, Radio, Tag, Tooltip } from '@arco-design/web-react';
@@ -46,7 +47,7 @@ const useConfirmationButtons = (
   return useMemo(() => {
     if (!confirmationDetails) return {};
     let question: string;
-    const options: Array<{ label: string; value: ToolConfirmationOutcome }> = [];
+    const options: Array<{ label: string; value: string }> = [];
     switch (confirmationDetails.type) {
       case 'edit':
         {
@@ -126,7 +127,11 @@ const useConfirmationButtons = (
     }
     return {
       question,
-      options,
+      options:
+        confirmationDetails.options?.map((option) => ({
+          label: t(option.label, { ...option.params, defaultValue: option.label }),
+          value: option.value,
+        })) ?? options,
     };
   }, [confirmationDetails, t]);
 };
@@ -158,7 +163,7 @@ const EditConfirmationDiff: React.FC<{ diff: string; file_name: string; title: s
 
 const ConfirmationDetails: React.FC<{
   content: IMessageToolGroupProps['message']['content'][number];
-  onConfirm: (outcome: ToolConfirmationOutcome) => void;
+  onConfirm: (outcome: string) => void;
 }> = ({ content, onConfirm }) => {
   const { t } = useTranslation();
   const { confirmationDetails } = content;
@@ -185,7 +190,7 @@ const ConfirmationDetails: React.FC<{
 
   const { question = '', options = [] } = useConfirmationButtons(confirmationDetails, t);
 
-  const [selected, setSelected] = useState<ToolConfirmationOutcome | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const isConfirm = content.status === 'Confirming';
 
@@ -498,6 +503,11 @@ const MessageToolGroup: React.FC<IMessageToolGroupProps> = ({ message }) => {
                     msg_id: message.id,
                     call_id: call_id,
                     conversation_id: message.conversation_id,
+                    ...(isAlwaysPermissionValue(outcome) ||
+                    content.confirmationDetails?.options?.find((option) => option.value === outcome)?.kind ===
+                      'allow_always'
+                      ? { always_allow: true }
+                      : {}),
                   })
                   .then(() => {
                     // confirmation sent successfully

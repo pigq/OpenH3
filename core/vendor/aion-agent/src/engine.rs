@@ -127,6 +127,7 @@ pub struct AgentEngine {
     output: Arc<dyn OutputSink>,
     /// Optional host approval manager for JSON stream tool approvals.
     approval_manager: Option<Arc<ToolApprovalManager>>,
+    approval_lookup: Option<Arc<dyn crate::orchestration::ApprovalLookup>>,
     /// Optional protocol emitter used to send structured host events.
     protocol_writer: Option<Arc<dyn ProtocolEmitter>>,
 
@@ -226,6 +227,7 @@ impl AgentEngine {
             current_session: None,
             output,
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config,
             compact_state: CompactState::new(),
@@ -323,6 +325,7 @@ impl AgentEngine {
             current_session: Some(session),
             output,
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config,
             compact_state,
@@ -399,6 +402,10 @@ impl AgentEngine {
     /// Get a reference to the output sink
     pub fn output(&self) -> &dyn OutputSink {
         self.output.as_ref()
+    }
+
+    pub fn set_approval_lookup(&mut self, policy: Arc<dyn crate::orchestration::ApprovalLookup>) {
+        self.approval_lookup = Some(policy);
     }
 
     pub fn set_approval_manager(&mut self, mgr: Arc<ToolApprovalManager>) {
@@ -605,7 +612,7 @@ impl AgentEngine {
                 tool_call_malformed_fingerprint,
                 tool_call_failure_fingerprint,
                 all_tool_results_error,
-            } = self.execute_tool_round(&tool_calls).await?;
+            } = self.execute_tool_round(&tool_calls, guards.counted_turns()).await?;
 
             // Apply any context modifiers from skill executions before the next turn.
             self.apply_context_modifiers(&tool_modifiers);
@@ -708,7 +715,11 @@ impl AgentEngine {
     ///
     /// A `Quit` from tool execution is surfaced as `AgentError::UserAborted`
     /// after saving the session.
-    async fn execute_tool_round(&mut self, tool_calls: &[ContentBlock]) -> Result<ToolRoundOutput, AgentError> {
+    async fn execute_tool_round(
+        &mut self,
+        tool_calls: &[ContentBlock],
+        round: usize,
+    ) -> Result<ToolRoundOutput, AgentError> {
         let tool_call_malformed_reasons: Vec<_> = tool_calls
             .iter()
             .map(|call| {
@@ -753,12 +764,26 @@ impl AgentEngine {
                 .as_ref()
                 .expect("protocol writer required for approval");
             let auto_approve = self.confirmer.lock().unwrap().is_auto_approve();
+            // Persisted assistant timestamp and turn ID identify this saved round, even
+            // if a later run reuses the user message ID and provider tool call ID.
+            let assistant_time = self
+                .messages
+                .last()
+                .and_then(|m| m.timestamp.as_ref())
+                .map(|v| v.to_rfc3339())
+                .unwrap_or_default();
+            let round_id = format!(
+                "{}:{assistant_time}:{round}",
+                self.current_turn_id.as_deref().unwrap_or(&self.msg_id)
+            );
             match execute_tool_calls_with_approval(
                 &self.tools,
                 &executable_tool_calls,
                 approval_mgr,
+                self.approval_lookup.as_deref(),
                 writer,
                 &self.msg_id,
+                &round_id,
                 auto_approve,
                 &self.allow_list,
                 self.hooks.as_mut(),

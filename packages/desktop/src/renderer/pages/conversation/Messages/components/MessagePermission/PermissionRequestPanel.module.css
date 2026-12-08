@@ -54,13 +54,14 @@
   line-height: 1.4;
 }
 
-.description {
+.description:global(.arco-typography) {
   display: block;
   margin-top: 2px;
   overflow-wrap: anywhere;
   color: var(--color-text-2);
   font-size: 12px;
   line-height: 1.4;
+  white-space: pre-wrap;
 }
 
 .detailBlock {

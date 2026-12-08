@@ -76,9 +76,14 @@
     "allowMCPTool": "서버 \"{{serverName}}\"에서 MCP 도구 \"{{toolName}}\" 실행을 허용하시겠습니까?",
     "yesAllowOnce": "예, 한 번 허용",
     "yesAllowAlways": "예, 항상 허용",
-    "yesAlwaysAllowTool": "예, 서버 \"{{serverName}}\"의 도구 \"{{toolName}}\" 항상 허용",
-    "yesAlwaysAllowServer": "예, 서버 \"{{serverName}}\"의 모든 도구 항상 허용",
-    "no": "아니요 (esc)"
+    "yesAlwaysAllowTool": "예, {{serverName}} / {{toolName}} 항상 허용",
+    "yesAlwaysAllowServer": "예, {{serverName}}의 모든 도구 항상 허용",
+    "no": "아니요 (esc)",
+    "yesAlwaysAllowCommand": "예, {{command}} 실행 항상 허용",
+    "yesAlwaysAllowRead": "예, 파일 읽기 항상 허용",
+    "yesAlwaysAllowEdit": "예, 파일 편집 항상 허용",
+    "yesAlwaysAllowFetch": "예, 웹 콘텐츠 가져오기 항상 허용",
+    "yesAlwaysAllowBackendTool": "예, {{backend}} / {{toolName}} 항상 허용"
   },
   "fork": {
     "action": "여기서 분기",
@@ -97,5 +102,7 @@
   "requestDetails": "요청 내용:",
   "delivery": {
     "pending": "읽지 않음"
-  }
+  },
+  "permissionPersistenceUnavailable": "이 작업은 승인을 기억할 수 없습니다. 요청마다 확인이 필요합니다.",
+  "permissionRequiresCliInteraction": "이 작업에는 전용 상호작용 화면이 필요하므로 여기서 확인할 수 없습니다."
 }

@@ -1757,5 +1757,13 @@
     "topUp": "去充值",
     "recentActivity": "最近明细",
     "viewAllActivity": "查看全部明细"
+  },
+  "rememberedApprovals": {
+    "title": "已记住的授权",
+    "description": "这些授权在你的会话间持续生效。移除后，下次操作将再次询问。",
+    "remove": "移除",
+    "empty": "尚未记住任何授权。在权限请求中选择“始终允许”即可添加。",
+    "loadFailed": "无法读取已记住的授权。",
+    "removeFailed": "未能移除此授权，请重试。"
   }
 }

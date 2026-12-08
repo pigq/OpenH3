@@ -76,9 +76,14 @@
     "allowMCPTool": "Permitir execução da ferramenta MCP \"{{toolName}}\" do servidor \"{{serverName}}\"?",
     "yesAllowOnce": "Sim, permitir uma vez",
     "yesAllowAlways": "Sim, permitir sempre",
-    "yesAlwaysAllowTool": "Sim, sempre permitir a ferramenta \"{{toolName}}\" do servidor \"{{serverName}}\"",
-    "yesAlwaysAllowServer": "Sim, sempre permitir todas as ferramentas do servidor \"{{serverName}}\"",
-    "no": "Não (esc)"
+    "yesAlwaysAllowTool": "Sim, sempre permitir {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Sim, sempre permitir todas as ferramentas de {{serverName}}",
+    "no": "Não (esc)",
+    "yesAlwaysAllowCommand": "Sim, sempre permitir executar {{command}}",
+    "yesAlwaysAllowRead": "Sim, sempre permitir ler arquivos",
+    "yesAlwaysAllowEdit": "Sim, sempre permitir editar arquivos",
+    "yesAlwaysAllowFetch": "Sim, sempre permitir buscar conteúdo da web",
+    "yesAlwaysAllowBackendTool": "Sim, sempre permitir {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "Bifurcar a partir daqui",
@@ -97,5 +102,7 @@
   "requestDetails": "Detalhes da solicitação:",
   "delivery": {
     "pending": "Não lido"
-  }
+  },
+  "permissionPersistenceUnavailable": "Esta operação não pode lembrar aprovações. Cada solicitação precisa de confirmação.",
+  "permissionRequiresCliInteraction": "Esta operação exige uma tela de interação específica e não pode ser confirmada aqui."
 }

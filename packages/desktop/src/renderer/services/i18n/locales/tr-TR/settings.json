@@ -1756,5 +1756,13 @@
     "topUp": "Yükleme yap",
     "recentActivity": "Son hareketler",
     "viewAllActivity": "Tüm hareketleri gör"
+  },
+  "rememberedApprovals": {
+    "title": "Hatırlanan onaylar",
+    "description": "Bu onaylar görüşmeleriniz arasında geçerlidir. Kaldırırsanız sonraki işlemde yeniden sorulur.",
+    "remove": "Kaldır",
+    "empty": "Hatırlanan onay yok. Eklemek için bir izin isteğinde Her zaman izin ver seçeneğini kullanın.",
+    "loadFailed": "Hatırlanan onaylar yüklenemedi.",
+    "removeFailed": "Bu onay kaldırılamadı. Yeniden deneyin."
   }
 }

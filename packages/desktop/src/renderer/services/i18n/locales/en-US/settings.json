@@ -1756,5 +1756,13 @@
     "topUp": "Top up",
     "recentActivity": "Recent activity",
     "viewAllActivity": "View all activity"
+  },
+  "rememberedApprovals": {
+    "title": "Remembered approvals",
+    "description": "These approvals apply to your conversations across sessions. Remove one to ask again next time.",
+    "remove": "Remove",
+    "empty": "No approvals remembered. Choose an Always option on a permission request to add one.",
+    "loadFailed": "Could not load remembered approvals.",
+    "removeFailed": "Could not remove this approval. Try again."
   }
 }

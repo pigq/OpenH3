@@ -1758,5 +1758,13 @@
     "topUp": "チャージ",
     "recentActivity": "最近の明細",
     "viewAllActivity": "すべての明細を見る"
+  },
+  "rememberedApprovals": {
+    "title": "記憶した許可",
+    "description": "これらの許可は会話をまたいで適用されます。削除すると、次の操作で再確認します。",
+    "remove": "削除",
+    "empty": "記憶した許可はありません。権限の確認で「常に許可」を選ぶと追加されます。",
+    "loadFailed": "記憶した許可を読み込めませんでした。",
+    "removeFailed": "この許可を削除できませんでした。再試行してください。"
   }
 }

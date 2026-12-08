@@ -1759,5 +1759,13 @@
     "topUp": "Recarregar",
     "recentActivity": "Atividade recente",
     "viewAllActivity": "Ver toda a atividade"
+  },
+  "rememberedApprovals": {
+    "title": "Aprovações lembradas",
+    "description": "Estas aprovações valem para suas conversas entre sessões. Remova uma para perguntar novamente na próxima ação.",
+    "remove": "Remover",
+    "empty": "Nenhuma aprovação lembrada. Escolha Sempre permitir em uma solicitação para adicionar uma.",
+    "loadFailed": "Não foi possível carregar as aprovações.",
+    "removeFailed": "Não foi possível remover esta aprovação. Tente novamente."
   }
 }

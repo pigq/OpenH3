@@ -76,9 +76,14 @@
     "allowMCPTool": "Autoriser l'exécution de l'outil MCP \"{{toolName}}\" du serveur \"{{serverName}}\" ?",
     "yesAllowOnce": "Oui, autoriser une fois",
     "yesAllowAlways": "Oui, toujours autoriser",
-    "yesAlwaysAllowTool": "Oui, toujours autoriser l'outil \"{{toolName}}\" du serveur \"{{serverName}}\"",
-    "yesAlwaysAllowServer": "Oui, toujours autoriser tous les outils du serveur \"{{serverName}}\"",
-    "no": "Non (Échap)"
+    "yesAlwaysAllowTool": "Oui, toujours autoriser {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Oui, toujours autoriser tous les outils de {{serverName}}",
+    "no": "Non (Échap)",
+    "yesAlwaysAllowCommand": "Oui, toujours autoriser l’exécution de {{command}}",
+    "yesAlwaysAllowRead": "Oui, toujours autoriser la lecture des fichiers",
+    "yesAlwaysAllowEdit": "Oui, toujours autoriser la modification des fichiers",
+    "yesAlwaysAllowFetch": "Oui, toujours autoriser la récupération de contenu web",
+    "yesAlwaysAllowBackendTool": "Oui, toujours autoriser {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "Bifurquer à partir d'ici",
@@ -97,5 +102,7 @@
   "requestDetails": "Détails de la demande :",
   "delivery": {
     "pending": "Non lu"
-  }
+  },
+  "permissionPersistenceUnavailable": "Les autorisations de cette opération ne peuvent pas être mémorisées. Chaque demande doit être confirmée.",
+  "permissionRequiresCliInteraction": "Cette opération nécessite un écran d’interaction dédié et ne peut pas être confirmée ici."
 }

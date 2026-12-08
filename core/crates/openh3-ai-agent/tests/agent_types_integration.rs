@@ -125,10 +125,10 @@ async fn aionrs_agent_confirm_succeeds() {
     let agent = AionrsAgentManager::new("conv-1".into(), "/proj".into(), make_aionrs_config(), None)
         .await
         .unwrap();
-    // `confirm` is an inherent method on `AionrsAgentManager` (reached via
-    // `AgentInstance::Aionrs(..)` in production); the test calls it
+    // The native method is reached via
+    // `AgentInstance::Aionrs(..)` in production. This test calls it
     // directly on the concrete manager.
-    let result = agent.confirm("msg", "call", json!({}), false);
+    let result = agent.confirm_and_wait("msg", "call", json!({})).await;
     assert!(result.is_ok());
 }
 

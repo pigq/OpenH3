@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { PermissionRequestPanel } from './PermissionRequestPanel';
 import {
   classifyLegacyPermission,
+  classifyAcpPermission,
   normalizePermissionOperationKind,
   type PermissionPanelOption,
 } from './permissionOptions';
@@ -22,7 +23,7 @@ type MessagePermissionProps = {
 const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ message }) => {
   const { t } = useTranslation();
   const content = message.content || ({} as IMessagePermission['content']);
-  const { description, title, action, call_id, command_type } = content;
+  const { id: confirmationId, description, title, action, call_id, command_type } = content;
   const options = Array.isArray(content.options) ? content.options : [];
   const displayTitle = title || description || t('messages.permissionRequest');
 
@@ -36,7 +37,7 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
           id: `${value || fallbackId}:${index}`,
           value,
           label: t(label, { ...option?.params, defaultValue: label }),
-          intent: classifyLegacyPermission(value),
+          intent: option?.kind ? classifyAcpPermission(option.kind) : classifyLegacyPermission(value),
           testId: `message-permission-option-${value || fallbackId}`,
         };
       }),
@@ -49,22 +50,23 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
         conversation_id: message.conversation_id,
         call_id,
         msg_id: message.msg_id || '',
-        data: { value: selectedValue },
-        always_allow: selectedValue === 'proceed_always',
+        data: { value: selectedValue, ...(confirmationId ? { confirmation_id: confirmationId } : {}) },
+        always_allow: panelOptions.find((option) => option.value === selectedValue)?.intent === 'allow-always',
       });
     },
-    [call_id, message.conversation_id, message.msg_id]
+    [call_id, confirmationId, message.conversation_id, message.msg_id, panelOptions]
   );
 
   return (
     <PermissionRequestPanel
-      requestKey={`${message.id}:${call_id}`}
+      requestKey={`${message.id}:${call_id}:${confirmationId || ''}`}
       testIdPrefix='message-permission'
       title={displayTitle}
       description={description && description !== displayTitle ? description : undefined}
       operationKind={normalizePermissionOperationKind(action)}
       detail={command_type}
       options={panelOptions}
+      notice={options.find((option) => option?.params?.persistenceUnavailable)?.params?.persistenceUnavailable}
       onConfirm={handleConfirm}
     />
   );

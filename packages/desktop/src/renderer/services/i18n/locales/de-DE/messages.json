@@ -76,9 +76,14 @@
     "allowMCPTool": "Ausführung des MCP-Tools \"{{toolName}}\" vom Server \"{{serverName}}\" erlauben?",
     "yesAllowOnce": "Ja, einmal erlauben",
     "yesAllowAlways": "Ja, immer erlauben",
-    "yesAlwaysAllowTool": "Ja, Tool \"{{toolName}}\" vom Server \"{{serverName}}\" immer erlauben",
-    "yesAlwaysAllowServer": "Ja, alle Tools vom Server \"{{serverName}}\" immer erlauben",
-    "no": "Nein (Esc)"
+    "yesAlwaysAllowTool": "Ja, {{serverName}} / {{toolName}} immer erlauben",
+    "yesAlwaysAllowServer": "Ja, alle Tools von {{serverName}} immer erlauben",
+    "no": "Nein (Esc)",
+    "yesAlwaysAllowCommand": "Ja, {{command}} immer ausführen lassen",
+    "yesAlwaysAllowRead": "Ja, Dateien immer lesen lassen",
+    "yesAlwaysAllowEdit": "Ja, Dateien immer bearbeiten lassen",
+    "yesAlwaysAllowFetch": "Ja, Webinhalte immer abrufen lassen",
+    "yesAlwaysAllowBackendTool": "Ja, {{backend}} / {{toolName}} immer erlauben"
   },
   "fork": {
     "action": "Ab hier verzweigen",
@@ -97,5 +102,7 @@
   "requestDetails": "Anfragedetails:",
   "delivery": {
     "pending": "Ungelesen"
-  }
+  },
+  "permissionPersistenceUnavailable": "Für diesen Vorgang können Genehmigungen nicht gespeichert werden. Jede Anfrage muss bestätigt werden.",
+  "permissionRequiresCliInteraction": "Dieser Vorgang erfordert einen eigenen Interaktionsbildschirm und kann hier nicht bestätigt werden."
 }

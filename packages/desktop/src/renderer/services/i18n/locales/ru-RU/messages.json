@@ -74,9 +74,14 @@
     "allowMCPTool": "Разрешить выполнение MCP-инструмента \"{{toolName}}\" с сервера \"{{serverName}}\"?",
     "yesAllowOnce": "Да, разрешить один раз",
     "yesAllowAlways": "Да, разрешить всегда",
-    "yesAlwaysAllowTool": "Да, всегда разрешать инструмент \"{{toolName}}\" с сервера \"{{serverName}}\"",
-    "yesAlwaysAllowServer": "Да, разрешать все инструменты с сервера \"{{serverName}}\"",
-    "no": "Нет (esc)"
+    "yesAlwaysAllowTool": "Да, всегда разрешать {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Да, всегда разрешать все инструменты {{serverName}}",
+    "no": "Нет (esc)",
+    "yesAlwaysAllowCommand": "Да, всегда разрешать запуск {{command}}",
+    "yesAlwaysAllowRead": "Да, всегда разрешать чтение файлов",
+    "yesAlwaysAllowEdit": "Да, всегда разрешать изменение файлов",
+    "yesAlwaysAllowFetch": "Да, всегда разрешать загрузку веб-страниц",
+    "yesAlwaysAllowBackendTool": "Да, всегда разрешать {{backend}} / {{toolName}}"
   },
   "atFile.hint": "Введите текст для поиска файлов",
   "atFile.menuLabel": "Упоминания файлов",
@@ -101,5 +106,7 @@
   "requestDetails": "Детали запроса:",
   "delivery": {
     "pending": "Непрочитано"
-  }
+  },
+  "permissionPersistenceUnavailable": "Разрешение на эту операцию нельзя сохранить. Каждый запрос требует подтверждения.",
+  "permissionRequiresCliInteraction": "Для этой операции нужен специальный экран взаимодействия. Здесь её подтвердить нельзя."
 }

@@ -83,6 +83,38 @@ describe('ipcBridge conversation adapter', () => {
     continuationControl.mockReset();
   });
 
+  it('forwards an explicit Always intent without changing the provider option token', async () => {
+    const { conversation } = await import('@/common/adapter/ipcBridge');
+
+    await conversation.confirmMessage.invoke({
+      conversation_id: 'conversation-1',
+      msg_id: 'message-1',
+      call_id: 'call/1',
+      confirm_key: 'vendor-always-id',
+      always_allow: true,
+    });
+
+    expect(httpBridgeMocks.calls).toContainEqual({
+      method: 'POST',
+      path: '/api/conversations/conversation-1/confirmations/call%2F1/confirm',
+      body: { msg_id: 'message-1', data: 'vendor-always-id', always_allow: true },
+    });
+  });
+
+  it('uses user-scoped approval endpoints and encodes opaque deletion IDs', async () => {
+    const { approval } = await import('@/common/adapter/ipcBridge');
+
+    await approval.list.invoke();
+    await approval.remove.invoke({ id: 'opaque/id' });
+    await approval.clear.invoke();
+
+    expect(httpBridgeMocks.calls).toEqual([
+      { method: 'GET', path: '/api/approvals', body: undefined },
+      { method: 'DELETE', path: '/api/approvals/opaque%2Fid', body: undefined },
+      { method: 'DELETE', path: '/api/approvals', body: undefined },
+    ]);
+  });
+
   it('persists Stop before cancelling Core and still cancels when media is unavailable', async () => {
     const { conversation } = await import('@/common/adapter/ipcBridge');
     vi.stubGlobal('window', { electronAPI: { getMediaServiceUiToken: vi.fn() } });

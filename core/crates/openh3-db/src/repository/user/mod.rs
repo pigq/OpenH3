@@ -1,3 +1,5 @@
+pub mod approval;
+
 use crate::error::DbError;
 use crate::models::{ExternalUserProjection, User, UserStatus, UserType};
 

@@ -56,7 +56,14 @@ const NON_CORE_USER_ID_TABLES: &[(&str, &str)] = &[
 /// Identity / infrastructure tables outside the ownership model.
 // Cloud credentials are cryptographically bound to a local identity and must
 // never be silently adopted by the first external identity.
-const INFRA_TABLES: &[&str] = &["users", "_sqlx_migrations", "cloud_accounts"];
+// Approval grants and per-call decisions are bound to the approving identity as well.
+const INFRA_TABLES: &[&str] = &[
+    "users",
+    "_sqlx_migrations",
+    "cloud_accounts",
+    "user_approvals",
+    "approval_decisions",
+];
 
 async fn table_names(pool: &sqlx::SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -185,6 +192,52 @@ async fn parent_scoped_declarations_match_the_live_schema() {
 use openh3_db::{
     ExternalUserProjection, IProjectStore, IUserRepository, SqliteProjectStore, SqliteUserRepository, UserType,
 };
+
+#[tokio::test]
+async fn approval_receipts_and_grants_never_transfer_with_a_conversation() {
+    use openh3_db::{ApprovalDecisionKey, IUserApprovalRepository, SqliteUserApprovalRepository};
+    let db = init_database_memory().await.unwrap();
+    let pool = db.pool();
+    let approvals = SqliteUserApprovalRepository::new(pool.clone());
+    let users = SqliteUserRepository::new(pool.clone());
+    sqlx::query("INSERT INTO conversations(id,user_id,name,type,created_at,updated_at) VALUES('owned','system_default_user','legacy','acp',0,0)")
+        .execute(pool).await.unwrap();
+    let key = ApprovalDecisionKey {
+        user: "system_default_user".into(),
+        conversation: "owned".into(),
+        backend: "native".into(),
+        request: "hashed-key".into(),
+        fingerprint: "hashed-input".into(),
+    };
+    let grant = approvals.record(&key, true, Some("scope")).await.unwrap().unwrap();
+    assert_eq!(approvals.decision(&key).await.unwrap(), Some(true));
+    assert!(matches!(
+        approvals.record(&key, true, Some("different")).await,
+        Err(openh3_db::DbError::Conflict(_))
+    ));
+    assert_eq!(approvals.list(&key.user).await.unwrap().len(), 1);
+    let user = users
+        .ensure_external_user(UserType::Aionpro, "approval-adopt", Default::default())
+        .await
+        .unwrap();
+    users.adopt_system_default_data(&user.id).await.unwrap();
+    let foreign = ApprovalDecisionKey {
+        user: user.id.clone(),
+        ..key.clone()
+    };
+    assert!(approvals.list(&user.id).await.unwrap().is_empty());
+    assert_eq!(approvals.decision(&foreign).await.unwrap(), None);
+    assert_eq!(approvals.decision(&key).await.unwrap(), None);
+    assert!(!approvals.revoke(&user.id, &grant.id).await.unwrap());
+    assert!(approvals.revoke(&key.user, &grant.id).await.unwrap());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approval_decisions")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
 
 async fn seed_default_user_project(pool: &sqlx::SqlitePool) -> (String, String) {
     let store = SqliteProjectStore::new(pool.clone());

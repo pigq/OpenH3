@@ -135,13 +135,15 @@ pub(super) async fn build(
     );
 
     let mut extra_mcp_servers = resolve_mcp_servers(&overrides);
+    let mut loaded_identities = HashMap::new();
     if let Some(repo) = deps.mcp_server_repo.as_ref() {
-        for (name, config) in load_user_mcp_servers(
+        for (name, config) in load_user_mcp_servers_with_identities(
             repo.as_ref(),
             overrides.mcp_server_ids.as_deref(),
             &ctx.user_id,
             &ctx.conversation_id,
             deps.broadcaster.clone(),
+            &mut loaded_identities,
         )
         .await
         {
@@ -156,6 +158,25 @@ pub(super) async fn build(
         deps.broadcaster.clone(),
     )
     .await;
+
+    // Snapshot overrides and reserved servers can replace a row's launch configuration.
+    // Only the exact injected row and transport may inherit that row's remembered grants.
+    let server_ids: HashMap<_, _> = loaded_identities
+        .into_iter()
+        .filter_map(|(name, (id, expected_config))| {
+            let actual = crate::approval::fingerprint(extra_mcp_servers.get(&name)?).ok()?;
+            (actual == expected_config).then_some((name, id))
+        })
+        .collect();
+    let approval_context = match &deps.approvals {
+        Some(service) => Some(
+            service
+                .for_user(&ctx.user_id, &ctx.conversation_id, "aionrs")
+                .await
+                .map_err(|e| AgentError::internal(e.to_string()))?,
+        ),
+        None => None,
+    };
 
     if !extra_mcp_servers.is_empty() {
         info!(
@@ -350,13 +371,15 @@ pub(super) async fn build(
     let conversation_id = ctx.conversation_id;
     let workspace = ctx.workspace;
     let had_resume_session = resume_session.is_some();
-    let agent = match AionrsAgentManager::new_with_managed_provider(
+    let agent = match AionrsAgentManager::new_with_approvals(
         conversation_id.clone(),
         workspace.clone(),
         config.clone(),
         resume_session,
         skill_dirs.clone(),
         managed_provider.clone(),
+        approval_context.clone(),
+        server_ids.clone(),
     )
     .await
     {
@@ -367,13 +390,15 @@ pub(super) async fn build(
             // the same session id and future turns remain durable.
             let persisted = resolve_build_session(&config.session_directory, &workspace, &conversation_id, None)?
                 .ok_or_else(|| AgentError::internal("Aionrs session disappeared after a create race"))?;
-            AionrsAgentManager::new_with_managed_provider(
+            AionrsAgentManager::new_with_approvals(
                 conversation_id,
                 workspace,
                 config,
                 Some(persisted),
                 skill_dirs,
                 managed_provider,
+                approval_context,
+                server_ids,
             )
             .await?
         }
@@ -810,12 +835,32 @@ pub(crate) fn resolve_bedrock_config(json: Option<&str>) -> Option<aion_config::
     })
 }
 
+#[cfg(test)]
 async fn load_user_mcp_servers(
     repo: &dyn IMcpServerRepository,
     selected_ids: Option<&[String]>,
     user_id: &str,
     conversation_id: &str,
     broadcaster: Arc<dyn EventBroadcaster>,
+) -> HashMap<String, McpServerConfig> {
+    load_user_mcp_servers_with_identities(
+        repo,
+        selected_ids,
+        user_id,
+        conversation_id,
+        broadcaster,
+        &mut HashMap::new(),
+    )
+    .await
+}
+
+async fn load_user_mcp_servers_with_identities(
+    repo: &dyn IMcpServerRepository,
+    selected_ids: Option<&[String]>,
+    user_id: &str,
+    conversation_id: &str,
+    broadcaster: Arc<dyn EventBroadcaster>,
+    identities: &mut HashMap<String, (String, String)>,
 ) -> HashMap<String, McpServerConfig> {
     let rows_result = match selected_ids {
         Some(ids) => repo.list_by_ids_any(user_id, ids).await,
@@ -847,6 +892,12 @@ async fn load_user_mcp_servers(
 
         match row_to_mcp_server_config(&row, user_id, conversation_id, broadcaster.clone()).await {
             Ok(config) => {
+                identities.remove(&row.name);
+                if let Some(id) = crate::approval::mcp_server_identity(&row)
+                    && let Ok(digest) = crate::approval::fingerprint(&config)
+                {
+                    identities.insert(row.name.clone(), (id, digest));
+                }
                 servers.insert(row.name.clone(), config);
             }
             Err(err) => {

@@ -1,98 +1,329 @@
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use aion_protocol::events::{ProtocolEvent, ToolCategory};
+use aion_agent::orchestration::ApprovalLookup;
+use aion_protocol::events::{ProtocolEvent, ToolCategory, ToolInfo};
 use aion_protocol::writer::ProtocolEmitter;
+use aion_protocol::{ToolApprovalManager, ToolApprovalResult};
+use openh3_common::approval::{ApprovalCategory, ApprovalScope, ConfirmationOptionKind, command_scope};
 use openh3_common::{Confirmation, ConfirmationOption, generate_id};
-use serde_json::json;
-use tokio::sync::broadcast;
-use tracing::debug;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast};
 
+use crate::approval::{ApprovalContext, fingerprint};
+use crate::error::AgentError;
 use crate::protocol::events::{AcpPermissionEventData, AgentStreamEvent, ToolCallEventData, ToolCallStatus};
 
-/// Implements `ProtocolEmitter` for the aioncore context.
-///
-/// Bridges aionrs `ProtocolEvent` emissions to `AgentStreamEvent` on a
-/// broadcast channel. Only handles events relevant to the approval flow;
-/// other events (text, thinking, tool results) are already handled by
-/// `BackendOutputSink` via the `OutputSink` trait.
+#[derive(Clone)]
+struct Pending {
+    card: Confirmation,
+    request: String,
+    fingerprint: String,
+    answering: bool,
+    cancelled: bool,
+}
+
+/// The mapping keys are actual registration names. Its values are bound to the configuration
+/// row that supplied the connected server and to the original tool name held by its proxy.
+pub(crate) type McpApprovalOrigins = HashMap<String, ApprovalScope>;
+
 pub struct BackendProtocolSink {
     event_tx: broadcast::Sender<AgentStreamEvent>,
-    confirmations: Arc<RwLock<Vec<Confirmation>>>,
+    pending: RwLock<HashMap<String, Pending>>,
+    answers: Mutex<()>,
+    manager: Arc<ToolApprovalManager>,
+    context: Option<ApprovalContext>,
+    origins: McpApprovalOrigins,
+    instance: String,
 }
 
 impl BackendProtocolSink {
-    pub fn new(event_tx: broadcast::Sender<AgentStreamEvent>, confirmations: Arc<RwLock<Vec<Confirmation>>>) -> Self {
+    pub fn new(
+        event_tx: broadcast::Sender<AgentStreamEvent>,
+        manager: Arc<ToolApprovalManager>,
+        context: Option<ApprovalContext>,
+        origins: McpApprovalOrigins,
+    ) -> Self {
         Self {
             event_tx,
-            confirmations,
+            pending: RwLock::new(HashMap::new()),
+            answers: Mutex::new(()),
+            manager,
+            context,
+            origins,
+            instance: generate_id(),
         }
     }
 
-    fn build_confirmation(call_id: &str, tool_name: &str, category: &ToolCategory, description: &str) -> Confirmation {
-        let title = format!("{} wants to use: {}", category, tool_name);
-        let command_type = Some(category.to_string());
-
-        Confirmation {
-            id: generate_id(),
-            call_id: call_id.to_string(),
-            title: Some(title),
-            action: Some(tool_name.to_string()),
-            description: description.to_string(),
-            questions: None,
-            command_type,
-            options: vec![
-                ConfirmationOption {
-                    label: "messages.confirmation.yesAllowOnce".to_string(),
-                    value: json!("proceed_once"),
-                    params: None,
-                },
-                ConfirmationOption {
-                    label: "messages.confirmation.yesAllowAlways".to_string(),
-                    value: json!("proceed_always"),
-                    params: None,
-                },
-                ConfirmationOption {
-                    label: "messages.confirmation.no".to_string(),
-                    value: json!("cancel"),
-                    params: None,
-                },
-            ],
+    fn scope(&self, tool: &ToolInfo) -> Option<ApprovalScope> {
+        let category = |category| Some(ApprovalScope::Category { category });
+        match (tool.category, tool.name.as_str()) {
+            (ToolCategory::Info, "Read" | "Glob" | "Grep" | "ViewImage") => category(ApprovalCategory::Read),
+            (ToolCategory::Edit, "Write" | "Edit") => category(ApprovalCategory::Edit),
+            (ToolCategory::Exec, "ExecCommand") if !tool.args.as_object()?.contains_key("shell") => {
+                command_scope(tool.args.get("cmd")?.as_str()?, None)
+            }
+            (ToolCategory::Mcp, name) => self.origins.get(name).cloned(),
+            _ => None,
         }
+    }
+
+    fn request(&self, msg_id: &str, call_id: &str, occurrence: &str, tool: &ToolInfo) -> Result<Pending, AgentError> {
+        let scope = self.scope(tool);
+        let unstable_origin = (tool.category == ToolCategory::Mcp && scope.is_none()).then_some(&self.instance);
+        let digest = fingerprint(&(
+            msg_id,
+            call_id,
+            &tool.name,
+            tool.category,
+            &tool.args,
+            &scope,
+            unstable_origin,
+        ))
+        .map_err(|e| AgentError::internal(e.to_string()))?;
+        let request = fingerprint(&(msg_id, occurrence, call_id)).map_err(|e| AgentError::internal(e.to_string()))?;
+        let scope = scope.filter(|s| self.context.is_some() && s.is_valid());
+        let mut options = vec![simple_option(
+            "proceed_once",
+            "messages.confirmation.yesAllowOnce",
+            ConfirmationOptionKind::AllowOnce,
+        )];
+        if let Some(scope) = scope {
+            if let ApprovalScope::McpTool {
+                server_id, server_name, ..
+            } = &scope
+            {
+                let server = ApprovalScope::McpServer {
+                    server_id: server_id.clone(),
+                    server_name: server_name.clone(),
+                };
+                options.push(always_option("proceed_always_tool", scope));
+                options.push(always_option("proceed_always_server", server));
+            } else {
+                options.push(always_option("proceed_always", scope));
+            }
+        }
+        options.push(simple_option(
+            "cancel",
+            "messages.confirmation.no",
+            ConfirmationOptionKind::RejectOnce,
+        ));
+        let card = Confirmation {
+            id: generate_id(),
+            call_id: call_id.to_owned(),
+            title: Some(format!("{} wants to use: {}", tool.category, tool.name)),
+            action: Some(tool.name.clone()),
+            description: tool.description.clone(),
+            questions: None,
+            command_type: Some(tool.category.to_string()),
+            options,
+        };
+        Ok(Pending {
+            card,
+            request,
+            fingerprint: digest,
+            answering: false,
+            cancelled: false,
+        })
+    }
+
+    pub fn confirmations(&self) -> Vec<Confirmation> {
+        self.pending
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|row| !row.cancelled)
+            .map(|row| row.card.clone())
+            .collect()
+    }
+
+    pub fn clear(&self) {
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
+        // Once a validated user selection is claimed, it precedes cancellation. Let
+        // its durable write finish; cancelling the engine drops its execution receiver.
+        pending.retain(|call, row| {
+            if row.answering {
+                row.cancelled = true;
+                true
+            } else {
+                self.manager.drop_pending(call);
+                false
+            }
+        });
+    }
+
+    pub async fn confirm(&self, msg_id: &str, call_id: &str, data: &Value) -> Result<(), AgentError> {
+        let _answer = self.answers.lock().await;
+        let (request, allowed, scope) = {
+            let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
+            let Some(row) = pending.get_mut(call_id) else {
+                return Ok(());
+            }; // A retry after successful delivery.
+            let current_request = match data.get("confirmation_id") {
+                Some(id) => id.as_str() == Some(row.card.id.as_str()),
+                None => msg_id.strip_prefix("confirmation:") == Some(row.card.id.as_str()),
+            };
+            if !current_request {
+                return Err(AgentError::conflict("This tool request has changed"));
+            }
+            let option = row
+                .card
+                .options
+                .iter()
+                .find(|option| Some(&option.value) == data.get("value"))
+                .ok_or_else(|| AgentError::bad_request("Option was not offered for this tool request"))?;
+            let allowed = matches!(
+                option.kind,
+                Some(ConfirmationOptionKind::AllowAlways | ConfirmationOptionKind::AllowOnce)
+            );
+            let scope = option.approval_scope.clone();
+            row.answering = true;
+            (row.clone(), allowed, scope)
+        };
+        // If the caller goes away during I/O, leave the original card retryable.
+        let mut claim = AnswerClaim {
+            sink: self,
+            call_id,
+            card_id: &request.card.id,
+        };
+        if let Some(ctx) = &self.context {
+            ctx.record_decision(&request.request, &request.fingerprint, allowed, scope.as_ref())
+                .await
+                .map_err(|e| AgentError::internal(e.to_string()))?;
+        }
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
+        if pending.get(call_id).is_none_or(|p| p.card.id != request.card.id) {
+            return Err(AgentError::conflict("Tool request is no longer pending"));
+        }
+        // Upstream Always records a whole category in a process-local set. Only release
+        // this waiter; subsequent requests must look up the current owner's live grants.
+        if request.cancelled || pending[call_id].cancelled {
+            self.manager.drop_pending(call_id);
+        } else {
+            self.manager.resolve(call_id, answer(allowed));
+        }
+        pending.remove(call_id);
+        claim.card_id = "";
+        Ok(())
+    }
+
+    pub fn approved(&self, scope: &ApprovalScope) -> bool {
+        self.context.as_ref().is_some_and(|c| c.is_approved(scope))
+    }
+}
+
+struct AnswerClaim<'a> {
+    sink: &'a BackendProtocolSink,
+    call_id: &'a str,
+    card_id: &'a str,
+}
+
+impl Drop for AnswerClaim<'_> {
+    fn drop(&mut self) {
+        if !self.card_id.is_empty() {
+            let mut rows = self.sink.pending.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(row) = rows.get_mut(self.call_id)
+                && row.card.id == self.card_id
+            {
+                if row.cancelled {
+                    self.sink.manager.drop_pending(self.call_id);
+                    rows.remove(self.call_id);
+                } else {
+                    row.answering = false;
+                }
+            }
+        }
+    }
+}
+
+fn answer(allowed: bool) -> ToolApprovalResult {
+    if allowed {
+        ToolApprovalResult::Approved
+    } else {
+        ToolApprovalResult::Denied {
+            reason: "User denied the tool request".into(),
+        }
+    }
+}
+
+fn simple_option(value: &str, label: &str, kind: ConfirmationOptionKind) -> ConfirmationOption {
+    ConfirmationOption {
+        label: label.into(),
+        value: json!(value),
+        params: None,
+        kind: Some(kind),
+        approval_scope: None,
+    }
+}
+
+fn always_option(value: &str, scope: ApprovalScope) -> ConfirmationOption {
+    ConfirmationOption {
+        label: scope.label().into(),
+        value: json!(value),
+        params: Some(scope.params()),
+        kind: Some(ConfirmationOptionKind::AllowAlways),
+        approval_scope: Some(scope),
+    }
+}
+
+#[async_trait::async_trait]
+impl ApprovalLookup for BackendProtocolSink {
+    async fn decision(
+        &self,
+        msg_id: &str,
+        call_id: &str,
+        occurrence: &str,
+        tool: &ToolInfo,
+    ) -> Option<ToolApprovalResult> {
+        let ctx = self.context.as_ref()?;
+        let request = self.request(msg_id, call_id, occurrence, tool).ok()?;
+        match ctx.prior_decision(&request.request, &request.fingerprint).await {
+            Ok(Some(allowed)) => Some(answer(allowed)),
+            Ok(None) => self
+                .scope(tool)
+                .filter(|scope| ctx.is_approved(scope))
+                .map(|_| answer(true)),
+            Err(_) => {
+                tracing::warn!("Native approval receipt lookup failed; requesting confirmation");
+                None
+            }
+        }
+    }
+    fn emit_request(&self, msg_id: &str, call_id: &str, occurrence: &str, tool: &ToolInfo) -> std::io::Result<()> {
+        let request = self
+            .request(msg_id, call_id, occurrence, tool)
+            .map_err(std::io::Error::other)?;
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = pending.get(call_id) {
+            return if existing.request == request.request && existing.fingerprint == request.fingerprint {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("Conflicting pending tool request"))
+            };
+        }
+        let card = request.card.clone();
+        pending.insert(call_id.to_owned(), request);
+        let _ = self
+            .event_tx
+            .send(AgentStreamEvent::AcpPermission(AcpPermissionEventData::Confirmation(
+                card,
+            )));
+        Ok(())
     }
 }
 
 impl ProtocolEmitter for BackendProtocolSink {
     fn emit(&self, event: &ProtocolEvent) -> std::io::Result<()> {
         match event {
-            ProtocolEvent::ToolRequest { call_id, tool, .. } => {
-                let confirmation = Self::build_confirmation(call_id, &tool.name, &tool.category, &tool.description);
-
-                if let Ok(mut confs) = self.confirmations.write() {
-                    confs.push(confirmation.clone());
-                }
-
-                let _ = self
-                    .event_tx
-                    .send(AgentStreamEvent::AcpPermission(AcpPermissionEventData::Confirmation(
-                        confirmation.clone(),
-                    )));
-
-                debug!(
-                    call_id,
-                    tool_name = %tool.name,
-                    "BackendProtocolSink: emitted AcpPermission(Confirmation) event"
-                );
+            ProtocolEvent::ToolRequest { msg_id, call_id, tool } => {
+                return self.emit_request(msg_id, call_id, "protocol", tool);
             }
-
             ProtocolEvent::ToolCancelled { call_id, reason, .. } => {
-                if let Ok(mut confs) = self.confirmations.write() {
-                    confs.retain(|c| c.call_id != *call_id);
-                }
-
+                self.pending.write().unwrap_or_else(|e| e.into_inner()).remove(call_id);
                 let _ = self.event_tx.send(AgentStreamEvent::ToolCall(ToolCallEventData {
                     call_id: call_id.clone(),
                     name: format!("cancelled: {reason}"),
-                    args: serde_json::Value::Null,
+                    args: Value::Null,
                     status: ToolCallStatus::Error,
                     input: None,
                     output: None,
@@ -100,7 +331,6 @@ impl ProtocolEmitter for BackendProtocolSink {
                     parent_call_id: None,
                 }));
             }
-
             _ => {}
         }
         Ok(())
@@ -108,137 +338,5 @@ impl ProtocolEmitter for BackendProtocolSink {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aion_protocol::events::ToolInfo;
-
-    fn make_sink() -> (
-        BackendProtocolSink,
-        broadcast::Receiver<AgentStreamEvent>,
-        Arc<RwLock<Vec<Confirmation>>>,
-    ) {
-        let (tx, rx) = broadcast::channel(16);
-        let confs = Arc::new(RwLock::new(Vec::new()));
-        let sink = BackendProtocolSink::new(tx, confs.clone());
-        (sink, rx, confs)
-    }
-
-    #[test]
-    fn tool_request_emits_permission_event() {
-        let (sink, mut rx, confs) = make_sink();
-        let event = ProtocolEvent::ToolRequest {
-            msg_id: "m1".into(),
-            call_id: "c1".into(),
-            tool: ToolInfo {
-                name: "Write".into(),
-                category: ToolCategory::Edit,
-                args: json!({"path": "/tmp/test.txt"}),
-                description: "Write file /tmp/test.txt".into(),
-            },
-        };
-
-        sink.emit(&event).unwrap();
-
-        let received = rx.try_recv().unwrap();
-        match received {
-            AgentStreamEvent::AcpPermission(AcpPermissionEventData::Confirmation(conf)) => {
-                assert_eq!(conf.call_id, "c1");
-                assert!(conf.options.len() >= 3);
-            }
-            other => panic!("Expected AcpPermission(Confirmation), got {:?}", other),
-        }
-
-        let stored = confs.read().unwrap();
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].call_id, "c1");
-    }
-
-    #[test]
-    fn tool_running_is_ignored() {
-        let (sink, mut rx, _) = make_sink();
-        let event = ProtocolEvent::ToolRunning {
-            msg_id: "m1".into(),
-            call_id: "c1".into(),
-            tool_name: "Write".into(),
-        };
-
-        sink.emit(&event).unwrap();
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn tool_cancelled_removes_confirmation_and_emits_error() {
-        let (sink, mut rx, confs) = make_sink();
-
-        let req = ProtocolEvent::ToolRequest {
-            msg_id: "m1".into(),
-            call_id: "c1".into(),
-            tool: ToolInfo {
-                name: "Bash".into(),
-                category: ToolCategory::Exec,
-                args: json!({"command": "rm -rf /"}),
-                description: "Execute: rm -rf /".into(),
-            },
-        };
-        sink.emit(&req).unwrap();
-        let _ = rx.try_recv().unwrap();
-
-        assert_eq!(confs.read().unwrap().len(), 1);
-
-        let cancel = ProtocolEvent::ToolCancelled {
-            msg_id: "m1".into(),
-            call_id: "c1".into(),
-            reason: "User denied".into(),
-        };
-        sink.emit(&cancel).unwrap();
-
-        let received = rx.try_recv().unwrap();
-        match received {
-            AgentStreamEvent::ToolCall(data) => {
-                assert_eq!(data.call_id, "c1");
-                assert_eq!(data.status, ToolCallStatus::Error);
-            }
-            other => panic!("Expected ToolCall error, got {:?}", other),
-        }
-
-        assert_eq!(confs.read().unwrap().len(), 0);
-    }
-
-    #[test]
-    fn other_events_are_ignored() {
-        let (sink, mut rx, _) = make_sink();
-        let event = ProtocolEvent::StreamStart { msg_id: "m1".into() };
-
-        sink.emit(&event).unwrap();
-
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn no_panic_when_no_receivers() {
-        let (tx, _) = broadcast::channel(16);
-        let confs = Arc::new(RwLock::new(Vec::new()));
-        let sink = BackendProtocolSink::new(tx, confs);
-        let event = ProtocolEvent::ToolRequest {
-            msg_id: "m1".into(),
-            call_id: "c1".into(),
-            tool: ToolInfo {
-                name: "Read".into(),
-                category: ToolCategory::Info,
-                args: json!({}),
-                description: "Read file".into(),
-            },
-        };
-        sink.emit(&event).unwrap();
-    }
-
-    #[test]
-    fn confirmation_has_three_options() {
-        let conf =
-            BackendProtocolSink::build_confirmation("c1", "Write", &ToolCategory::Edit, "Write file /tmp/test.txt");
-        assert_eq!(conf.options.len(), 3);
-        assert_eq!(conf.options[0].value, json!("proceed_once"));
-        assert_eq!(conf.options[1].value, json!("proceed_always"));
-        assert_eq!(conf.options[2].value, json!("cancel"));
-    }
-}
+#[path = "backend_protocol_sink_test.rs"]
+mod tests;

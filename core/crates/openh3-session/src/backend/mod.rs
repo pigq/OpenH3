@@ -86,6 +86,34 @@ pub trait SessionBackend: Send + Sync {
     /// returns `BackendError::CommandNotSupported`.
     async fn dispatch(&self, command: Command) -> Result<CommandReceipt, BackendError>;
 
+    /// Check that the backend is still waiting for this specific request. Backends with
+    /// reusable wire ids compare the captured descriptor as well as the id.
+    fn permission_is_current(&self, event: &crate::SessionEvent) -> bool {
+        matches!(event, crate::SessionEvent::Permission {request_id,..} if
+            self.pending_permission_requests().iter().any(|p| &p.request_id == request_id))
+    }
+
+    /// Deliver a one-time answer to the frozen permission that the user actually saw.
+    async fn answer_current_permission(
+        &self,
+        event: &crate::SessionEvent,
+        decision: PermissionDecision,
+    ) -> Result<CommandReceipt, BackendError> {
+        let crate::SessionEvent::Permission { request_id, .. } = event else {
+            return Err(BackendError::Transport("not a permission".into()));
+        };
+        if !self.permission_is_current(event) {
+            return Err(BackendError::Transport("no matching pending permission".into()));
+        }
+        self.dispatch(Command::AnswerPermission {
+            request_id: request_id.clone(),
+            decision,
+            selected: None,
+            answers: Vec::new(),
+        })
+        .await
+    }
+
     /// The upward event stream, wrapped in `SessionEnvelope{session_id, turn_gen,
     /// event}`. A process crash flows OUT as `Detached{exit}` (no `wait_for_exit`
     /// on the trait). The orchestrator unwraps `.event` before `step()`.

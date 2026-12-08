@@ -3569,27 +3569,30 @@ impl ConversationService {
                 conversation_id: conversation_id.to_owned(),
             })?;
 
-        let confirmations = agent.get_confirmations();
-        let conf_id = confirmations
-            .iter()
-            .find(|c| c.call_id == call_id)
-            .map(|c| c.id.clone());
-
-        agent
-            .confirm_and_wait(&req.msg_id, call_id, req.data, req.always_allow)
-            .await?;
-
-        if let Some(conf_id) = conf_id {
-            let payload = serde_json::json!({
-                "user_id": user_id,
-                "conversation_id": conversation_id,
-                "id": conf_id,
-            });
-            let msg = WebSocketMessage::new("confirmation.remove", payload);
-            self.broadcaster.broadcast(msg);
-        }
-
-        Ok(())
+        let broadcaster = self.broadcaster.clone();
+        let (owner, conversation, call_id) = (user_id.to_owned(), conversation_id.to_owned(), call_id.to_owned());
+        // Ownership was checked above. Once accepted, finish the answer and its removal even
+        // if the HTTP client disconnects while the adapter is writing an NDJSON frame.
+        tokio::spawn(async move {
+            let confirmation = agent.get_confirmations().into_iter().find(|c| c.call_id == call_id);
+            agent
+                .confirm_and_wait(&req.msg_id, &call_id, req.data, req.always_allow)
+                .await?;
+            if let Some(confirmation) = confirmation {
+                broadcaster.broadcast(WebSocketMessage::new(
+                    "confirmation.remove",
+                    serde_json::json!({
+                        "user_id":owner, "conversation_id":conversation, "id":confirmation.id,
+                    }),
+                ));
+            }
+            Ok::<_, ConversationError>(())
+        })
+        .await
+        .map_err(|_| {
+            tracing::error!(conversation_id, "Permission answer task terminated");
+            ConversationError::internal("Permission answer task terminated")
+        })?
     }
 
     /// Answer a pending structured question (AskUserQuestion) over its

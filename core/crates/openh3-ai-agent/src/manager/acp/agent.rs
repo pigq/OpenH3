@@ -1719,6 +1719,18 @@ impl AcpAgentManager {
         self.permission_router
             .confirm(call_id, option_id, &self.params.conversation_id)
     }
+
+    pub(crate) fn attach_approvals(&self, context: crate::approval::ApprovalContext) {
+        self.permission_router.attach_approvals(context);
+    }
+
+    pub(crate) async fn confirm_and_wait(&self, call_id: &str, data: serde_json::Value) -> Result<(), AgentError> {
+        let id = confirm_option_id(&data)
+            .ok_or_else(|| AgentError::bad_request("ACP confirmation requires an option_id string"))?;
+        self.permission_router
+            .confirm_and_wait(call_id, id, &self.params.conversation_id)
+            .await
+    }
 }
 
 // `augment_with_stderr` and `build_close_reason_from_error` live in

@@ -92,6 +92,9 @@ vi.mock('@/renderer/services/clientBusinessSettings', () => ({
 vi.mock('@/common/adapter/ipcBridge', () => ({
   mcpService: {},
 }));
+vi.mock('@/renderer/pages/settings/ToolsSettings/RememberedApprovals', () => ({
+  default: () => <section data-testid='remembered-approvals'>Remembered approvals</section>,
+}));
 
 import ToolsModalContent from '@/renderer/components/settings/SettingsModal/contents/ToolsModalContent';
 
@@ -144,5 +147,16 @@ describe('ToolsModalContent image model guide', () => {
       (a) => a.textContent === 'settings.goToModelSettings'
     );
     expect(links).toHaveLength(0);
+  });
+
+  it('places remembered approvals between MCP management and image generation', () => {
+    const { container } = render(<ToolsModalContent />);
+    const approvals = screen.getByTestId('remembered-approvals');
+    const mcpHeader = screen.getByText('settings.mcpSettings');
+    const imageHeader = screen.getByText('settings.imageGeneration');
+
+    expect(mcpHeader.compareDocumentPosition(approvals) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(approvals.compareDocumentPosition(imageHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container).toContainElement(approvals);
   });
 });

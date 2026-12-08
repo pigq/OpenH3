@@ -1756,5 +1756,13 @@
     "topUp": "Aufladen",
     "recentActivity": "Letzte Aktivität",
     "viewAllActivity": "Alle Aktivitäten anzeigen"
+  },
+  "rememberedApprovals": {
+    "title": "Gespeicherte Genehmigungen",
+    "description": "Diese Genehmigungen gelten sitzungsübergreifend für Ihre Gespräche. Nach dem Entfernen wird beim nächsten Mal erneut gefragt.",
+    "remove": "Entfernen",
+    "empty": "Keine Genehmigungen gespeichert. Wählen Sie bei einer Anfrage Immer erlauben, um eine hinzuzufügen.",
+    "loadFailed": "Gespeicherte Genehmigungen konnten nicht geladen werden.",
+    "removeFailed": "Diese Genehmigung konnte nicht entfernt werden. Versuchen Sie es erneut."
   }
 }
