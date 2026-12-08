@@ -26,7 +26,7 @@ impl TeamSessionService {
     ) -> Result<openh3_api_types::TeamAgentResponse, TeamError> {
         let icon = self.resolve_agent_icon(user_id, agent).await?;
         let mut response = agent.to_response_with_icon(icon);
-        response.pending_confirmations = self.pending_confirmation_count(&agent.conversation_id);
+        response.pending_confirmations = self.pending_confirmation_count(user_id, &agent.conversation_id);
         response.context_reset = self.context_reset_capability(user_id, team_id, agent).await?;
         Ok(response)
     }
@@ -98,9 +98,9 @@ impl TeamSessionService {
         })
     }
 
-    fn pending_confirmation_count(&self, conversation_id: &str) -> usize {
+    fn pending_confirmation_count(&self, user_id: &str, conversation_id: &str) -> usize {
         self.task_manager
-            .get_task(conversation_id)
+            .get_task_for_user(user_id, conversation_id)
             .map(|agent| agent.get_confirmations().len())
             .unwrap_or(0)
     }

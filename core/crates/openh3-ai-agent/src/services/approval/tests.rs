@@ -89,11 +89,21 @@ async fn disk_reopen_preserves_exact_scopes_and_decisions_and_never_adopts_conse
     users.adopt_system_default_data(&external.id).await.unwrap();
     let adopted = service.for_user(&external.id, "c", "native").await.unwrap();
     assert_eq!(adopted.prior_decision("once", &request).await.unwrap(), None);
-    assert_eq!(
-        ctx.prior_decision("once", &request).await.unwrap(),
-        None,
-        "conversation moved away from approving user"
-    );
+    // A still-live manager for the former owner must not treat a transfer as
+    // a missing receipt and then fall back to that owner's remembered command.
+    for call in ["once", "permanent", "brand-new-call"] {
+        assert!(matches!(
+            ctx.prior_decision(call, &request).await,
+            Err(ApprovalError::Storage(DbError::NotFound(_)))
+        ));
+    }
+    // A separate conversation created by the local account after adoption still
+    // has access to that account's grants, without inheriting another call receipt.
+    sqlx::query("INSERT INTO conversations(id,user_id,name,type,created_at,updated_at) VALUES('still-local',?,'test','acp',1,1)")
+        .bind(USER).execute(db.pool()).await.unwrap();
+    let still_local = service.for_user(USER, "still-local", "native").await.unwrap();
+    assert_eq!(still_local.prior_decision("permanent", &request).await.unwrap(), None);
+    assert!(still_local.is_approved(&git));
     assert!(service.list(&external.id).await.unwrap().is_empty());
     assert!(!adopted.is_approved(&git));
     assert_eq!(service.list(USER).await.unwrap().len(), 3);
@@ -201,8 +211,12 @@ async fn receipts_follow_the_call_and_grants_follow_the_owner() {
     assert!(other_conversation.is_approved(&scope));
     assert!(!other_user.is_approved(&scope));
     assert_eq!(current.prior_decision("call", &request).await.unwrap(), Some(true));
-    for other in [other_backend, other_conversation, other_user] {
-        assert_eq!(other.prior_decision("call", &request).await.unwrap(), None);
+    assert_eq!(other_backend.prior_decision("call", &request).await.unwrap(), None);
+    for unowned_or_missing in [other_user, other_conversation] {
+        assert!(matches!(
+            unowned_or_missing.prior_decision("call", &request).await,
+            Err(ApprovalError::Storage(DbError::NotFound(_)))
+        ));
     }
     assert_eq!(current.prior_decision("call", &changed).await.unwrap(), None);
     assert!(matches!(

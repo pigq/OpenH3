@@ -393,3 +393,71 @@ async fn cancelled_native_request_cannot_create_a_grant() {
         category: ApprovalCategory::Edit
     }));
 }
+
+#[tokio::test]
+async fn native_stale_handle_denies_after_its_conversation_is_adopted() {
+    use openh3_db::{IUserRepository, SqliteUserRepository, UserType};
+    let db = openh3_db::init_database_memory().await.unwrap();
+    let owner = "system_default_user";
+    let conv = "native-adoption";
+    sqlx::query(
+        "INSERT INTO conversations(id,user_id,name,type,created_at,updated_at) VALUES(?,?,'legacy','aionrs',0,0)",
+    )
+    .bind(conv)
+    .bind(owner)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let service = Arc::new(crate::approval::UserApprovalService::new(Arc::new(
+        openh3_db::SqliteUserApprovalRepository::new(db.pool().clone()),
+    )));
+    let context = service.for_user(owner, conv, "aionrs").await.unwrap();
+    context
+        .remember(&ApprovalScope::Category {
+            category: ApprovalCategory::Edit,
+        })
+        .await
+        .unwrap();
+    let (tx, _) = broadcast::channel(4);
+    let sink = BackendProtocolSink::new(tx, Arc::new(ToolApprovalManager::new()), Some(context), HashMap::new());
+    let write = ToolInfo {
+        name: "Write".into(),
+        category: ToolCategory::Edit,
+        args: json!({"file_path":"test"}),
+        description: "Write".into(),
+    };
+    let shell = ToolInfo {
+        name: "ExecCommand".into(),
+        category: ToolCategory::Exec,
+        args: json!({"cmd":"git status"}),
+        description: "Inspect git".into(),
+    };
+    assert!(matches!(
+        sink.decision("m", "write", "round", &write).await,
+        Some(ToolApprovalResult::Approved)
+    ));
+    let mut waiter = sink.manager.request_approval("shell", &ToolCategory::Exec);
+    sink.emit_request("m", "shell", "round", &shell).unwrap();
+    let card = sink.confirmations()[0].id.clone();
+    let users = SqliteUserRepository::new(db.pool().clone());
+    let adopter = users
+        .ensure_external_user(UserType::Aionpro, "adopter", Default::default())
+        .await
+        .unwrap();
+    assert!(users.adopt_system_default_data(&adopter.id).await.unwrap() > 0);
+    assert!(matches!(
+        sink.decision("m", "write", "new-round", &write).await,
+        Some(ToolApprovalResult::Denied { .. })
+    ));
+    assert!(
+        sink.confirm("m", "shell", &json!({"value":"proceed_always","confirmation_id":card}))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        waiter.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    assert_eq!(service.list(owner).await.unwrap().len(), 1);
+    assert!(service.list(&adopter.id).await.unwrap().is_empty());
+}

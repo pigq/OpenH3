@@ -94,6 +94,56 @@ async fn receive(policy: &SessionPermissions, backend: &Backend, event: &Session
 }
 
 #[tokio::test]
+async fn transferred_conversation_cannot_use_former_owners_grant_without_a_replayable_call_id() {
+    use crate::approval::UserApprovalService;
+    use openh3_common::approval::ApprovalCategory;
+    use openh3_db::{
+        ExternalUserProjection, IUserRepository, SqliteUserApprovalRepository, SqliteUserRepository, UserType,
+    };
+
+    let db = openh3_db::init_database_memory().await.unwrap();
+    sqlx::query("INSERT INTO conversations(id,user_id,name,type,created_at,updated_at) VALUES('conv','system_default_user','test','acp',0,0)")
+        .execute(db.pool()).await.unwrap();
+    let service = Arc::new(UserApprovalService::new(Arc::new(SqliteUserApprovalRepository::new(
+        db.pool().clone(),
+    ))));
+    let previous = service.for_user("system_default_user", "conv", "codex").await.unwrap();
+    let edit = ApprovalScope::Category {
+        category: ApprovalCategory::Edit,
+    };
+    previous.remember(&edit).await.unwrap();
+    let users = SqliteUserRepository::new(db.pool().clone());
+    let owner = users
+        .ensure_external_user(UserType::Aionpro, "cli-owner", ExternalUserProjection::default())
+        .await
+        .unwrap();
+    users.adopt_system_default_data(&owner.id).await.unwrap();
+    let current = service.for_user(&owner.id, "conv", "codex").await.unwrap();
+    assert!(!current.is_approved(&edit));
+    let backend = Backend::default();
+    // A file change with no turn/item metadata offers no stable replay key. That
+    // cannot exempt a cached user grant from checking who owns this conversation.
+    let event = SessionEvent::Permission {
+        request_id: "17".into(),
+        kind: PermissionKind::Tool,
+        metadata: None,
+        tool_name: Some("FileChange".into()),
+        input: Some(json!({})),
+    };
+    for context in [previous, current] {
+        let policy = SessionPermissions::new(
+            Some(context),
+            ScopeResolver {
+                backend: "codex".into(),
+                ..Default::default()
+            },
+        );
+        assert!(receive(&policy, &backend, &event).await.is_some());
+    }
+    assert!(backend.answers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn recovery_cannot_show_a_grant_match_while_its_wire_answer_is_pending() {
     let service = crate::approval::test_service("conv").await;
     let context = service.for_user("system_default_user", "conv", "claude").await.unwrap();

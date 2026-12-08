@@ -7,7 +7,8 @@ use futures_util::future::{BoxFuture, join_all};
 use openh3_common::{
     AgentKillReason, AgentType, ConversationStatus, ErrorChain, OnConversationDelete, TimestampMs, now_ms,
 };
-use tokio::sync::OnceCell;
+use openh3_db::IConversationRepository;
+use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, info, warn};
 
 use crate::active_lease::ActiveLeaseRegistry;
@@ -36,6 +37,12 @@ pub trait IWorkerTaskManager: Send + Sync {
     /// Get an existing task by conversation ID.
     fn get_task(&self, conversation_id: &str) -> Option<AgentInstance>;
 
+    /// Look up only an instance bound to the caller's principal. Single-user test
+    /// managers may delegate to their fixed fixture; production checks the binding.
+    fn get_task_for_user(&self, _user_id: &str, conversation_id: &str) -> Option<AgentInstance> {
+        self.get_task(conversation_id)
+    }
+
     /// Get an existing task or build a new one if none exists.
     ///
     /// Concurrent callers with the same `conversation_id` block on a shared
@@ -58,6 +65,16 @@ pub trait IWorkerTaskManager: Send + Sync {
         conversation_id: &str,
         reason: Option<AgentKillReason>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+    /// A delayed user operation must never retire a different owner's replacement.
+    fn kill_and_wait_for_user(
+        &self,
+        _user_id: &str,
+        conversation_id: &str,
+        reason: Option<AgentKillReason>,
+    ) -> BoxFuture<'static, ()> {
+        self.kill_and_wait(conversation_id, reason)
+    }
 
     /// Kill, remove, and wait for all active tasks to stop.
     async fn clear(&self);
@@ -88,6 +105,7 @@ pub trait IWorkerTaskManager: Send + Sync {
 
 #[derive(Clone)]
 struct ManagedAgentTask {
+    user_id: String,
     agent: AgentInstance,
     runtime_capabilities: RuntimeCapabilities,
     skills: Vec<String>,
@@ -99,6 +117,22 @@ struct ManagedAgentTask {
 /// may retry; the slot itself is only removed on `kill` / `clear`.
 type TaskSlot = Arc<OnceCell<ManagedAgentTask>>;
 
+/// Serialize builds and ownership transfers per conversation. A completed build
+/// removes the gate when no waiting request still references it.
+struct BuildGate<'a> {
+    registry: &'a DashMap<String, Arc<Mutex<()>>>,
+    key: &'a str,
+    lock: Arc<Mutex<()>>,
+}
+
+impl Drop for BuildGate<'_> {
+    fn drop(&mut self) {
+        self.registry.remove_if(self.key, |_, value| {
+            Arc::ptr_eq(value, &self.lock) && Arc::strong_count(value) == 2
+        });
+    }
+}
+
 struct BuildActivity<'a>(&'a AtomicUsize);
 impl Drop for BuildActivity<'_> {
     fn drop(&mut self) {
@@ -109,6 +143,8 @@ impl Drop for BuildActivity<'_> {
 /// Default implementation of [`IWorkerTaskManager`] using a concurrent hash map.
 pub struct WorkerTaskManagerImpl {
     tasks: DashMap<String, TaskSlot>,
+    build_gates: DashMap<String, Arc<Mutex<()>>>,
+    conversation_repo: Option<Arc<dyn IConversationRepository>>,
     factory: AgentFactory,
     active_leases: Arc<ActiveLeaseRegistry>,
     runtime_token_service: Option<Arc<RuntimeTokenService>>,
@@ -123,6 +159,8 @@ impl WorkerTaskManagerImpl {
     pub fn new_with_active_leases(factory: AgentFactory, active_leases: Arc<ActiveLeaseRegistry>) -> Self {
         Self {
             tasks: DashMap::new(),
+            build_gates: DashMap::new(),
+            conversation_repo: None,
             factory,
             active_leases,
             runtime_token_service: None,
@@ -133,6 +171,24 @@ impl WorkerTaskManagerImpl {
     pub fn with_runtime_token_service(mut self, runtime_token_service: Arc<RuntimeTokenService>) -> Self {
         self.runtime_token_service = Some(runtime_token_service);
         self
+    }
+
+    pub fn with_conversation_repository(mut self, repo: Arc<dyn IConversationRepository>) -> Self {
+        self.conversation_repo = Some(repo);
+        self
+    }
+
+    async fn verify_owner(&self, user_id: &str, conversation_id: &str) -> Result<(), AgentError> {
+        if let Some(repo) = &self.conversation_repo {
+            let owner = repo
+                .owner_user_id(conversation_id)
+                .await
+                .map_err(|e| AgentError::internal(e.to_string()))?;
+            if owner.as_deref() != Some(user_id) {
+                return Err(AgentError::not_found("Conversation is unavailable"));
+            }
+        }
+        Ok(())
     }
 
     /// Look up a fully-initialised instance by conversation id.
@@ -177,6 +233,14 @@ impl IWorkerTaskManager for WorkerTaskManagerImpl {
         self.initialised_instance(conversation_id)
     }
 
+    fn get_task_for_user(&self, user_id: &str, conversation_id: &str) -> Option<AgentInstance> {
+        self.tasks.get(conversation_id).and_then(|slot| {
+            slot.get()
+                .filter(|managed| managed.user_id == user_id)
+                .map(|managed| managed.agent.clone())
+        })
+    }
+
     async fn get_or_build_task(
         &self,
         conversation_id: &str,
@@ -184,20 +248,37 @@ impl IWorkerTaskManager for WorkerTaskManagerImpl {
     ) -> Result<AgentInstance, AgentError> {
         self.building.fetch_add(1, Ordering::SeqCst);
         let _activity = BuildActivity(&self.building);
-        if let Some(existing) = self.initialised_managed_task(conversation_id)
-            && (!existing.runtime_capabilities.satisfies(&options.runtime_capabilities)
-                || existing.skills != options.context.skills)
-        {
-            if existing.agent.status() == Some(ConversationStatus::Running) {
-                // A skill snapshot is applied at the next idle turn. Never
-                // cancel an in-flight request merely because settings changed.
+        if options.conversation_id() != conversation_id {
+            return Err(AgentError::bad_request("Mismatched conversation build identity"));
+        }
+        let user_id = options.context.conversation.user_id.clone();
+        let gate = BuildGate {
+            registry: &self.build_gates,
+            key: conversation_id,
+            lock: self
+                .build_gates
+                .entry(conversation_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone(),
+        };
+        let _guard = gate.lock.lock().await;
+        self.verify_owner(&user_id, conversation_id).await?;
+        if let Some(existing) = self.initialised_managed_task(conversation_id) {
+            let changed_owner = existing.user_id != user_id;
+            if !changed_owner
+                && (existing.agent.status() == Some(ConversationStatus::Running)
+                    || (existing.runtime_capabilities.satisfies(&options.runtime_capabilities)
+                        && existing.skills == options.context.skills))
+            {
                 return Ok(existing.agent);
             }
-            info!(
-                conversation_id,
-                "Rebuilding agent task because runtime capabilities changed"
-            );
-            self.kill(conversation_id, Some(AgentKillReason::RuntimeCapabilityChanged))?;
+            let reason = if changed_owner {
+                AgentKillReason::SessionRevoked
+            } else {
+                AgentKillReason::RuntimeCapabilityChanged
+            };
+            info!(conversation_id, ?reason, "Rebuilding agent task");
+            self.kill_and_wait(conversation_id, Some(reason)).await;
             self.refresh_runtime_token_for_new_task(&mut options);
         }
 
@@ -221,7 +302,17 @@ impl IWorkerTaskManager for WorkerTaskManagerImpl {
         let managed = slot
             .get_or_try_init(|| async move {
                 let agent = factory(options).await?;
+                // Ownership can transfer while a native engine or CLI starts. Never
+                // publish an old owner's credentials, prompts or cached grants.
+                if let Err(error) = self.verify_owner(&user_id, conversation_id).await {
+                    if let Some(tokens) = &self.runtime_token_service {
+                        tokens.invalidate_conversation(&user_id, conversation_id);
+                    }
+                    agent.kill_and_wait(Some(AgentKillReason::SessionRevoked)).await;
+                    return Err(error);
+                }
                 Ok::<ManagedAgentTask, AgentError>(ManagedAgentTask {
+                    user_id,
                     agent,
                     runtime_capabilities,
                     skills,
@@ -289,6 +380,26 @@ impl IWorkerTaskManager for WorkerTaskManagerImpl {
                     }
                 }
             });
+        }
+        Box::pin(std::future::ready(()))
+    }
+
+    fn kill_and_wait_for_user(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        reason: Option<AgentKillReason>,
+    ) -> BoxFuture<'static, ()> {
+        let removed = self.tasks.remove_if(conversation_id, |_, slot| {
+            slot.get().is_some_and(|task| task.user_id == user_id)
+        });
+        if let Some((_, slot)) = removed
+            && let Some(managed) = slot.get()
+        {
+            if let Some(tokens) = &self.runtime_token_service {
+                tokens.invalidate_conversation(user_id, conversation_id);
+            }
+            return managed.agent.kill_and_wait(reason);
         }
         Box::pin(std::future::ready(()))
     }
@@ -457,6 +568,7 @@ mod tests {
             let task = MockAgent::new("conversation", status).with_live_background_tasks(background);
             assert!(
                 slot.set(ManagedAgentTask {
+                    user_id: "user-1".into(),
                     agent: AgentInstance::Mock(Arc::new(task)),
                     runtime_capabilities: RuntimeCapabilities::default(),
                     skills: Vec::new(),
@@ -658,6 +770,7 @@ mod tests {
 
     fn managed_instance(agent: AgentInstance) -> ManagedAgentTask {
         ManagedAgentTask {
+            user_id: "user-1".into(),
             agent,
             runtime_capabilities: RuntimeCapabilities::default(),
             skills: Vec::new(),
@@ -1234,5 +1347,117 @@ mod tests {
         let mgr = make_manager();
         let idle = mgr.collect_idle(300_000);
         assert!(idle.is_empty());
+    }
+
+    #[tokio::test]
+    async fn adopted_conversation_rebuilds_running_cached_agent_with_unchanged_options() {
+        let builds = Arc::new(AtomicUsize::new(0));
+        let kills = Arc::new(AtomicUsize::new(0));
+        let factory: AgentFactory = Arc::new({
+            let builds = builds.clone();
+            let kills = kills.clone();
+            move |opts| {
+                builds.fetch_add(1, Ordering::SeqCst);
+                let mut agent = MockAgent::new(opts.conversation_id(), Some(ConversationStatus::Running))
+                    .with_kill_counter(kills.clone());
+                agent.workspace = opts.context.conversation.user_id;
+                async move { Ok(mock_instance(agent)) }.boxed()
+            }
+        });
+        let manager = WorkerTaskManagerImpl::new(factory);
+        let mut options = make_options("adopted");
+        options.context.conversation.user_id = "system_default_user".into();
+        let first = manager.get_or_build_task("adopted", options.clone()).await.unwrap();
+        assert_eq!(first.workspace(), "system_default_user");
+        options.context.conversation.user_id = "external".into();
+        let second = manager.get_or_build_task("adopted", options).await.unwrap();
+        assert_eq!(
+            second.workspace(),
+            "external",
+            "the adopter must receive an agent bound to its credentials and approvals"
+        );
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        assert_eq!(kills.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn adoption_during_build_revokes_slow_old_owner_before_returning_new_owner() {
+        use openh3_db::{IUserRepository, SqliteConversationRepository, SqliteUserRepository, UserType};
+        let db = openh3_db::init_database_memory().await.unwrap();
+        sqlx::query("INSERT INTO conversations(id,user_id,name,type,created_at,updated_at) VALUES('adopted','system_default_user','legacy','aionrs',0,0)").execute(db.pool()).await.unwrap();
+        let users = SqliteUserRepository::new(db.pool().clone());
+        let owner = users
+            .ensure_external_user(UserType::Aionpro, "test-adopter", Default::default())
+            .await
+            .unwrap();
+        let enter = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let killed = Arc::new(AtomicUsize::new(0));
+        let factory: AgentFactory = Arc::new({
+            let enter = enter.clone();
+            let release = release.clone();
+            let killed = killed.clone();
+            move |opts| {
+                let enter = enter.clone();
+                let release = release.clone();
+                let killed = killed.clone();
+                async move {
+                    let mut agent = MockAgent::new(opts.conversation_id(), Some(ConversationStatus::Running))
+                        .with_kill_counter(killed);
+                    agent.workspace = opts.context.conversation.user_id;
+                    if agent.workspace == "system_default_user" {
+                        enter.notify_one();
+                        release.notified().await;
+                    }
+                    Ok(mock_instance(agent))
+                }
+                .boxed()
+            }
+        });
+        let manager = Arc::new(
+            WorkerTaskManagerImpl::new(factory)
+                .with_conversation_repository(Arc::new(SqliteConversationRepository::new(db.pool().clone()))),
+        );
+        let mut local = make_options("adopted");
+        local.context.conversation.user_id = "system_default_user".into();
+        let mut external = local.clone();
+        external.context.conversation.user_id = owner.id.clone();
+        let slow = tokio::spawn({
+            let manager = manager.clone();
+            let local = local.clone();
+            async move { manager.get_or_build_task("adopted", local).await }
+        });
+        enter.notified().await;
+        assert!(users.adopt_system_default_data(&owner.id).await.unwrap() > 0);
+        let new = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.get_or_build_task("adopted", external).await }
+        });
+        release.notify_one();
+        assert!(matches!(slow.await.unwrap(), Err(AgentError::NotFound(_))));
+        let new = new.await.unwrap().unwrap();
+        assert_eq!(new.workspace(), owner.id);
+        manager
+            .kill_and_wait_for_user(
+                "system_default_user",
+                "adopted",
+                Some(AgentKillReason::AgentErrorRecovery),
+            )
+            .await;
+        assert_eq!(killed.load(Ordering::SeqCst), 1);
+        assert!(manager.get_task_for_user("system_default_user", "adopted").is_none());
+        assert!(same_mock(
+            &new,
+            &manager.get_task_for_user(&owner.id, "adopted").unwrap()
+        ));
+        assert!(matches!(
+            manager.get_or_build_task("adopted", local).await,
+            Err(AgentError::NotFound(_))
+        ));
+        assert_eq!(
+            killed.load(Ordering::SeqCst),
+            1,
+            "a delayed request from the old owner cannot evict the adopter's instance"
+        );
     }
 }

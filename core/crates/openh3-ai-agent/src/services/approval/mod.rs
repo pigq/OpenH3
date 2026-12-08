@@ -252,6 +252,7 @@ impl ApprovalContext {
         })
     }
 
+    /// Only an owned conversation can receive an empty receipt or fall back to its user's grants.
     pub async fn prior_decision(&self, request: &str, fingerprint: &str) -> Result<Option<bool>, ApprovalError> {
         let key = self.decision_key(request, fingerprint)?;
         let _write = self.policy.mutation.lock().await;

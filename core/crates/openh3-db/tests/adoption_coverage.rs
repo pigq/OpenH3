@@ -227,7 +227,10 @@ async fn approval_receipts_and_grants_never_transfer_with_a_conversation() {
     };
     assert!(approvals.list(&user.id).await.unwrap().is_empty());
     assert_eq!(approvals.decision(&foreign).await.unwrap(), None);
-    assert_eq!(approvals.decision(&key).await.unwrap(), None);
+    assert!(matches!(
+        approvals.decision(&key).await,
+        Err(openh3_db::DbError::NotFound(_))
+    ));
     assert!(!approvals.revoke(&user.id, &grant.id).await.unwrap());
     assert!(approvals.revoke(&key.user, &grant.id).await.unwrap());
     assert_eq!(

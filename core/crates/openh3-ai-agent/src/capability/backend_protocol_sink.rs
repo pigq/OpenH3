@@ -283,6 +283,12 @@ impl ApprovalLookup for BackendProtocolSink {
                 .scope(tool)
                 .filter(|scope| ctx.is_approved(scope))
                 .map(|_| answer(true)),
+            Err(crate::approval::ApprovalError::Storage(openh3_db::DbError::NotFound(_))) => {
+                tracing::info!("Native permission denied after conversation ownership changed");
+                Some(ToolApprovalResult::Denied {
+                    reason: "Conversation is no longer available to this account".into(),
+                })
+            }
             Err(_) => {
                 tracing::warn!("Native approval receipt lookup failed; requesting confirmation");
                 None

@@ -267,17 +267,22 @@ impl SessionPermissions {
             .unwrap()
             .insert(request_id.clone(), Arc::clone(&pending));
         if let Some(context) = &self.context {
-            let prior = if pending.replayable {
-                context.prior_decision(&pending.key, &pending.fingerprint).await
-            } else {
-                Ok(None)
-            };
-            let eligible = pending.scope.as_ref().is_some_and(|scope| context.is_approved(scope));
-            let answer = match prior {
-                Ok(Some(allowed)) => Some(allowed),
-                Ok(None) if eligible => Some(true),
-                _ => None,
-            };
+            // This lookup also checks that the live context still owns the conversation.
+            // Even a request without a durable correlation id needs that check before
+            // consulting a cached tool grant.
+            let answer = context
+                .prior_decision(&pending.key, &pending.fingerprint)
+                .await
+                .ok()
+                .and_then(|prior| {
+                    prior.filter(|_| pending.replayable).or_else(|| {
+                        pending
+                            .scope
+                            .as_ref()
+                            .filter(|scope| context.is_approved(scope))
+                            .map(|_| true)
+                    })
+                });
             if let Some(allowed) = answer
                 && (!allowed
                     || pending

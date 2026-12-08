@@ -300,7 +300,7 @@ impl ConversationService {
             "ACP task marked unhealthy after terminal error; evicting task"
         );
         task_manager
-            .kill_and_wait(conversation_id, Some(AgentKillReason::AgentErrorRecovery))
+            .kill_and_wait_for_user(user_id, conversation_id, Some(AgentKillReason::AgentErrorRecovery))
             .await;
         self.clear_persisted_acp_session_after_disown(user_id, conversation_id, error_code)
             .await;

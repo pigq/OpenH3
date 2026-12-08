@@ -82,20 +82,23 @@ impl IUserApprovalRepository for SqliteUserApprovalRepository {
     }
 
     async fn decision(&self, key: &ApprovalDecisionKey) -> Result<Option<bool>, DbError> {
-        let decision = sqlx::query_scalar(
-            "SELECT d.allowed FROM approval_decisions d
-             JOIN conversations c ON c.id = d.conversation_id AND c.user_id = d.principal_id
-             WHERE d.principal_id = ? AND d.conversation_id = ? AND d.backend = ?
-               AND d.request_key = ? AND d.fingerprint = ?",
+        // A missing receipt may fall back to the caller's user-wide grants. A
+        // missing or transferred conversation must never enter that fallback.
+        let decision = sqlx::query_scalar::<_, Option<bool>>(
+            "SELECT d.allowed FROM conversations c
+             LEFT JOIN approval_decisions d
+               ON d.conversation_id = c.id AND d.principal_id = c.user_id
+              AND d.backend = ? AND d.request_key = ? AND d.fingerprint = ?
+             WHERE c.id = ? AND c.user_id = ?",
         )
-        .bind(&key.user)
-        .bind(&key.conversation)
         .bind(&key.backend)
         .bind(&key.request)
         .bind(&key.fingerprint)
+        .bind(&key.conversation)
+        .bind(&key.user)
         .fetch_optional(&self.0)
         .await?;
-        Ok(decision)
+        decision.ok_or_else(|| DbError::NotFound("conversation".into()))
     }
 
     async fn record(
