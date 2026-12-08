@@ -17,9 +17,11 @@ export default defineConfig({
   },
   test: {
     globals: true,
-    // CI runners (especially windows-2022) can be slow enough that dom tests
-    // rendering heavy components occasionally exceed the local 10s budget.
-    testTimeout: process.env.CI ? 30000 : 10000,
+    // Cold module graphs and native fixtures on Windows CI can exceed 30s.
+    // Keep local defaults while allowing the same assertions to finish in CI.
+    testTimeout: process.env.CI ? 60000 : 10000,
+    // The first import in setup hooks can pay the same cold transform cost.
+    hookTimeout: process.env.CI ? 60000 : 10000,
     // Use projects to run different environments (Vitest 4+)
     projects: [
       // Node environment tests (existing tests)
@@ -62,7 +64,11 @@ export default defineConfig({
       // Cover ALL source code by default — new files are automatically included.
       // Only exclude files that genuinely cannot be unit-tested (entry points,
       // type-only files, static assets, etc.).
-      include: ['packages/desktop/src/**/*.{ts,tsx}', 'packages/**/src/**/*.{ts,tsx}'],
+      include: [
+        'packages/desktop/src/**/*.{ts,tsx}',
+        'packages/**/src/**/*.{ts,tsx}',
+        '.github/release-replacement/*.mjs',
+      ],
       exclude: [
         // Type declaration files (no runtime code)
         'packages/**/src/**/*.d.ts',

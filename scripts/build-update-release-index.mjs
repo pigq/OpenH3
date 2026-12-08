@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isManualMacPreviewAsset } from '../.github/release-replacement/assetNames.mjs';
 
 const INSTALLER_EXTENSIONS = new Set(['.exe', '.msi', '.dmg', '.zip', '.deb', '.rpm']);
 const SHA256_PATTERN = /^sha256:([a-f0-9]{64})$/;
@@ -51,10 +52,9 @@ export const buildUpdateReleaseIndex = (release) => {
 
   const assets = [];
   const names = new Set();
-  const manualMacPreviews = new Set(['arm64', 'x64'].map((arch) => `OpenH3-${version}-mac-${arch}-preview.dmg`));
   for (const asset of release.assets) {
     assert(isRecord(asset), 'Release asset must be an object');
-    if (typeof asset.name !== 'string' || manualMacPreviews.has(asset.name)) continue;
+    if (typeof asset.name !== 'string' || isManualMacPreviewAsset(asset.name, version)) continue;
     const extension = asset.name.slice(asset.name.lastIndexOf('.')).toLowerCase();
     if (!INSTALLER_EXTENSIONS.has(extension)) continue;
 

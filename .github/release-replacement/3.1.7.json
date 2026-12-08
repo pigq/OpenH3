@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "version": "3.1.7",
+  "priorSourceCommit": "047f8beeee348d16845d55387dd4d2430ff26dbb",
+  "priorReleaseId": 472458305,
+  "priorPublishedAt": "2026-12-08T05:46:27Z",
+  "preservedObjects": [
+    {
+      "name": "OpenH3-3.1.7-win-x64.exe",
+      "sha256": "f36d63a5909258b7418c7606dce0a95dbafe42a32d3976096b22295af0cb4f02",
+      "size": 425480680,
+      "crc64ecma": "5857092136341150459",
+      "cacheControl": "public, max-age=31536000, immutable",
+      "contentType": "application/vnd.microsoft.portable-executable",
+      "contentDisposition": "attachment; filename=\"OpenH3-3.1.7-win-x64.exe\""
+    }
+  ]
+}

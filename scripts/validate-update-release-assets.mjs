@@ -158,7 +158,17 @@ const validateManifest = (directory, version, manifestName, installerNames) => {
     // The release-script smoke fixture preserves historical Linux names.
     const legacyLinux =
       target.platform === 'linux' ? `OpenH3-${version}${target.arch === 'arm64' ? '-arm64' : ''}.deb` : null;
-    if (!target.extensions.some((extension) => name === `${canonical}${extension}`) && name !== legacyLinux) {
+    let matchesTarget = target.extensions.some((extension) => name === `${canonical}${extension}`);
+    if (!matchesTarget && name.startsWith(`${canonical}-fixed-`)) {
+      const sha256 = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(path.join(directory, name)))
+        .digest('hex');
+      matchesTarget = target.extensions.some(
+        (extension) => name === `${canonical}-fixed-${sha256.slice(0, 12)}${extension}`
+      );
+    }
+    if (!matchesTarget && name !== legacyLinux) {
       fail(`${manifestName} references the wrong platform or architecture: ${name}`);
     }
   }

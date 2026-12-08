@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -13,10 +14,11 @@ const shellPath = (value) =>
 const workflow = yaml.load(fs.readFileSync('.github/workflows/release-distribute.yml', 'utf8'));
 const publishStep = workflow.jobs['distribute-oss'].steps.find((step) => step.name.startsWith('Upload verified'));
 const releaseWorkflow = yaml.load(fs.readFileSync('.github/workflows/build-and-release.yml', 'utf8'));
-const signingRequired = (expression, value, ref = 'refs/tags/v3.1.4') =>
+const signingRequired = (expression, value, ref = 'refs/tags/v3.1.4', replacementInputs = {}) =>
   runInNewContext(expression.replace(/^\s*\$\{\{|\}\}\s*$/g, ''), {
     github: { ref },
     vars: { OPENH3_REQUIRE_WINDOWS_SIGNING: value },
+    inputs: replacementInputs,
     startsWith: (text, prefix) => text.startsWith(prefix),
   });
 const powershell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
@@ -56,6 +58,20 @@ const verificationFixture = (script, setup = '') => {
 };
 
 describe('explicit Windows release signing policy', () => {
+  it('verifies reviewed replacement inputs before obtaining OSS write credentials', () => {
+    const job = workflow.jobs['distribute-oss'];
+    const download = job.steps.find((step) => step.name === 'Download and validate release assets');
+    expect(workflow.on.workflow_dispatch.inputs.replacement_manifest_sha256.required).toBe(false);
+    expect(workflow.on.workflow_dispatch.inputs.replacement_source_commit.required).toBe(false);
+    expect(download.env.REPLACEMENT_EVENT_NAME).toBe('${{ github.event_name }}');
+    expect(download.env.WORKFLOW_SOURCE_COMMIT).toBe('${{ github.sha }}');
+    expect(download.run).toContain('.github/release-replacement/verifyManifest.mjs');
+    expect(download.run).toContain('git/ref/tags/$TAG');
+    expect(download.run).toContain('node .github/release-replacement/assetNames.mjs dist "$VERSION"');
+    expect(job.steps.indexOf(download)).toBeLessThan(job.steps.findIndex((step) => step.id === 'aliyun'));
+    expect(job.steps.find((step) => step.id === 'aliyun').with['role-session-expiration']).toBe(3600);
+    expect(publishStep.run).toContain('--parallel 12');
+  });
   it.each([
     [undefined, true],
     ['', true],
@@ -94,6 +110,40 @@ describe('explicit Windows release signing policy', () => {
     const clean = releaseWorkflow.jobs['verify-release-windows'];
     expect(clean.if).not.toContain('OPENH3_REQUIRE_WINDOWS_SIGNING');
     expect(clean.steps.find((step) => step.run).run).toContain('Missing installer');
+  });
+
+  it.each([
+    { replacement_manifest_sha256: 'a'.repeat(64) },
+    { replacement_source_commit: 'b'.repeat(40) },
+    { replacement_manifest_sha256: 'invalid' },
+    { replacement_source_commit: 'invalid' },
+  ])('forces signatures for replacement input despite the legacy unsigned setting: %j', (inputs) => {
+    const step = workflow.jobs['verify-oss-windows-signatures'].steps.find((item) => item.id === 'verify');
+    expect(signingRequired(step.env.REQUIRE_WINDOWS_SIGNING, 'false', 'refs/tags/v3.1.7', inputs)).toBe('1');
+  });
+
+  it.skipIf(!hasPowerShell)('rejects an unsigned replacement before recording its digest', () => {
+    const step = workflow.jobs['verify-oss-windows-signatures'].steps.find((item) => item.id === 'verify');
+    const digest = crypto.createHash('sha256').update('unsigned fixture').digest('hex');
+    const name = `OpenH3-3.1.4-win-x64-fixed-${digest.slice(0, 12)}.exe`;
+    const f = verificationFixture(
+      step.run,
+      `
+function gh {
+  $global:LASTEXITCODE = 0
+  if ($args[1] -eq 'view') { return '{"assets":[{"name":"${name}"}]}' }
+  New-Item -ItemType Directory -Path dist -Force | Out-Null
+  [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/${name}'), 'unsigned fixture')
+}
+`
+    );
+    const required = signingRequired(step.env.REQUIRE_WINDOWS_SIGNING, 'false', 'refs/tags/v3.1.7', {
+      replacement_manifest_sha256: 'invalid-is-still-a-replacement-request',
+    });
+    const rejected = f.run(required);
+    expect(rejected.status).not.toBe(0);
+    expect(rejected.stderr).toContain('requires a valid embedded Authenticode signature');
+    expect(fs.existsSync(path.join(f.root, 'outputs.txt'))).toBe(false);
   });
 
   it.skipIf(!hasPowerShell)('checks both installer architectures even for the explicit unsigned release', () => {
@@ -150,6 +200,7 @@ const fixture = () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openh3-oss-publish-'));
   roots.add(root);
   for (const name of ['dist', 'bin', 'remote', 'temp']) fs.mkdirSync(path.join(root, name));
+  fs.writeFileSync(path.join(root, 'temp/oss-preserved-objects.tsv'), '');
   const artifact = 'OpenH3-3.0.8-win-x64.exe';
   const bytes = Buffer.from('same verified release bytes');
   fs.writeFileSync(path.join(root, 'dist', artifact), bytes);
@@ -275,6 +326,35 @@ if [[ -f "$target" ]]; then cp "$target" "$output"; printf 200; else printf 404;
     artifact,
     bytes,
     run,
+    preserveOriginal: () => {
+      const original = path.join(root, 'remote/updates/stable/3.0.8', artifact);
+      const crc = spawnSync(bash, ['--noprofile', '--norc', '-c', 'cksum < "$1"', 'fixture', shellPath(original)], {
+        encoding: 'utf8',
+      });
+      expect(crc.status, crc.stderr).toBe(0);
+      const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+      fs.writeFileSync(
+        path.join(root, 'temp/oss-preserved-objects.tsv'),
+        [
+          artifact,
+          digest,
+          bytes.length,
+          crc.stdout.trim().split(/\s+/)[0],
+          'public, max-age=31536000, immutable',
+          'application/vnd.microsoft.portable-executable',
+          `attachment; filename="${artifact}"`,
+        ].join('\t') + '\n'
+      );
+      const nextBytes = Buffer.from('different verified replacement bytes');
+      const nextDigest = crypto.createHash('sha256').update(nextBytes).digest('hex');
+      const next = artifact.replace('.exe', `-fixed-${nextDigest.slice(0, 12)}.exe`);
+      fs.renameSync(path.join(root, 'dist', artifact), path.join(root, 'dist', next));
+      fs.writeFileSync(path.join(root, 'dist', next), nextBytes);
+      fs.renameSync(path.join(root, 'dist', `${artifact}.blockmap`), path.join(root, 'dist', `${next}.blockmap`));
+      // The historical map is independently preserved only when explicitly listed.
+      fs.rmSync(path.join(root, 'remote/updates/stable/3.0.8', `${artifact}.blockmap`));
+      return { original, next };
+    },
     properties: (name) => fs.readFileSync(path.join(root, 'remote/updates/stable/3.0.8', `${name}.headers`), 'utf8'),
     metadataUpdates: () =>
       fs.existsSync(path.join(root, 'metadata.log'))
@@ -293,6 +373,54 @@ afterEach(() => {
 });
 
 describe.skipIf(!bash)('OSS publication using isolated local command fixtures', () => {
+  it('preserves only approved historical bytes and properties while uploading a unique replacement', () => {
+    const f = fixture();
+    expect(f.run().status).toBe(0);
+    const { original, next } = f.preserveOriginal();
+    const before = {
+      bytes: fs.readFileSync(original),
+      headers: fs.readFileSync(`${original}.headers`),
+      digest: fs.readFileSync(`${original}.digest`),
+      uploads: f.uploads().length,
+    };
+    const result = f.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(fs.readFileSync(original)).toEqual(before.bytes);
+    expect(fs.readFileSync(`${original}.headers`)).toEqual(before.headers);
+    expect(fs.readFileSync(`${original}.digest`)).toEqual(before.digest);
+    expect(f.metadataUpdates()).toEqual([]);
+    expect(f.uploads().slice(before.uploads).sort()).toEqual(
+      [
+        `updates/stable/3.0.8/${next}`,
+        `updates/stable/3.0.8/${next}.blockmap`,
+        'updates/stable/latest.yml',
+        'updates/stable/releases.json',
+      ].sort()
+    );
+    expect(f.uploads().slice(-2)).toEqual(['updates/stable/latest.yml', 'updates/stable/releases.json']);
+  });
+
+  it.each(['bytes', 'digest', 'cache policy', 'attachment', 'content type', 'missing object', 'unknown object'])(
+    'blocks pointer publication when preserved historical %s differ',
+    (problem) => {
+      const f = fixture();
+      expect(f.run().status).toBe(0);
+      const { original } = f.preserveOriginal();
+      if (problem === 'bytes') fs.writeFileSync(original, Buffer.alloc(f.bytes.length, 'X'));
+      if (problem === 'digest') fs.writeFileSync(`${original}.digest`, 'f'.repeat(64));
+      if (problem === 'cache policy') fs.appendFileSync(`${original}.headers`, '\nCache-Control: no-store\n');
+      if (problem === 'attachment')
+        fs.appendFileSync(`${original}.headers`, '\nContent-Disposition: attachment; filename="other.exe"\n');
+      if (problem === 'content type') fs.appendFileSync(`${original}.headers`, '\nContent-Type: text/plain\n');
+      if (problem === 'missing object') fs.rmSync(original);
+      if (problem === 'unknown object') fs.writeFileSync(path.join(path.dirname(original), 'unknown.exe'), 'unknown');
+      const before = f.uploads().length;
+      expect(f.run().status).not.toBe(0);
+      expect(f.uploads().slice(before)).toEqual([]);
+      expect(f.metadataUpdates()).toEqual([]);
+    }
+  );
+
   it('sets explicit download types and attachment filenames for immutable assets', () => {
     const f = fixture();
     const types = {

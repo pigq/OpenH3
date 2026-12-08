@@ -27,6 +27,14 @@ on:
         description: 'Existing release tag to redistribute (e.g. v1.9.21)'
         required: true
         type: string
+      replacement_manifest_sha256:
+        description: 'Optional SHA-256 of the reviewed .github/release-replacement/VERSION.json'
+        required: false
+        type: string
+      replacement_source_commit:
+        description: 'Exact reviewed commit; must match this workflow ref and the release tag'
+        required: false
+        type: string
 
 permissions:
   id-token: write # required for OIDC token
@@ -206,7 +214,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           SIGNER_THUMBPRINT: ${{ vars.OPENH3_WINDOWS_CERT_SHA1 }}
-          REQUIRE_WINDOWS_SIGNING: ${{ vars.OPENH3_REQUIRE_WINDOWS_SIGNING != 'false' && '1' || '0' }}
+          REQUIRE_WINDOWS_SIGNING: ${{ (inputs.replacement_manifest_sha256 || inputs.replacement_source_commit || vars.OPENH3_REQUIRE_WINDOWS_SIGNING != 'false') && '1' || '0' }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
@@ -289,6 +297,10 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
           VERIFIED_WINDOWS_SHA256: ${{ needs.verify-oss-windows-signatures.outputs.sha256 }}
+          REPLACEMENT_MANIFEST_SHA256: ${{ inputs.replacement_manifest_sha256 }}
+          REPLACEMENT_SOURCE_COMMIT: ${{ inputs.replacement_source_commit }}
+          REPLACEMENT_EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_SOURCE_COMMIT: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -305,7 +317,7 @@ jobs:
             --pattern "*.blockmap" \
             --pattern "latest*.yml"
           # Preview DMGs are manual GitHub downloads without an updater channel.
-          rm -f -- "dist/OpenH3-${VERSION}-mac-arm64-preview.dmg" "dist/OpenH3-${VERSION}-mac-x64-preview.dmg"
+          node .github/release-replacement/assetNames.mjs dist "$VERSION"
           VERIFIED="$(printf '%s\n' "$VERIFIED_WINDOWS_SHA256" | LC_ALL=C sort)"
           DOWNLOADED="$(find dist -maxdepth 1 -type f \( -iname '*.exe' -o -iname '*.msi' \) -exec sha256sum {} + | LC_ALL=C sort)"
           if [[ "$VERIFIED" != "$DOWNLOADED" ]]; then
@@ -315,6 +327,12 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > dist/release-api.json
           node scripts/build-update-release-index.mjs dist/release-api.json dist/releases.json
           node scripts/validate-update-release-assets.mjs dist "$VERSION"
+          if [[ -n "$REPLACEMENT_MANIFEST_SHA256" || -n "$REPLACEMENT_SOURCE_COMMIT" ]]; then
+            RELEASE_SOURCE_COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" \
+              --jq 'if .object.type == "commit" then .object.sha else error("Replacement requires a direct commit tag") end')"
+            export RELEASE_SOURCE_COMMIT
+          fi
+          node .github/release-replacement/verifyManifest.mjs "$VERSION" dist "$RUNNER_TEMP/oss-preserved-objects.tsv"
 
       - name: Install pinned ossutil and verify its checksum
         shell: bash
@@ -389,6 +407,23 @@ jobs:
 
           declare -A expected_sha256=()
           declare -A present=()
+          declare -A preserved_sha256=() preserved_size=() preserved_crc=() preserved_cache=()
+          declare -A preserved_type=() preserved_disposition=() preserved_seen=()
+          # Only the source-bound manual verifier above can populate this file.
+          # Release events produce an empty allowlist and retain the original guard.
+          if [[ ! -f "$RUNNER_TEMP/oss-preserved-objects.tsv" ]]; then
+            echo "::error::Reviewed immutable-object verification did not run."
+            exit 1
+          fi
+          while IFS=$'\t' read -r name digest size crc cache mime disposition; do
+            [[ -n "$name" ]] || continue
+            preserved_sha256["$name"]="$digest"
+            preserved_size["$name"]="$size"
+            preserved_crc["$name"]="$crc"
+            preserved_cache["$name"]="$cache"
+            preserved_type["$name"]="$mime"
+            preserved_disposition["$name"]="$disposition"
+          done < "$RUNNER_TEMP/oss-preserved-objects.tsv"
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
             case "$name" in
@@ -408,8 +443,23 @@ jobs:
             [[ "$object_key" == "$VERSION_PREFIX/"* ]] || continue
             name="${object_key#"$VERSION_PREFIX/"}"
             if [[ -z "${expected_sha256[$name]+present}" ]]; then
-              echo "::error::Unexpected object already exists in the immutable release prefix: $object_key"
-              exit 1
+              if [[ -z "${preserved_sha256[$name]+present}" ]]; then
+                echo "::error::Unexpected object already exists in the immutable release prefix: $object_key"
+                exit 1
+              fi
+              remote_headers="$(curl --fail --silent --show-error --head "$PUBLIC_BASE/$object_key")"
+              if [[ "$(read_header x-oss-meta-sha256 <<< "$remote_headers")" != "${preserved_sha256[$name]}" || \
+                    "$(read_header content-length <<< "$remote_headers")" != "${preserved_size[$name]}" || \
+                    "$(read_header x-oss-hash-crc64ecma <<< "$remote_headers")" != "${preserved_crc[$name]}" || \
+                    "$(read_header cache-control <<< "$remote_headers")" != "${preserved_cache[$name]}" || \
+                    "$(read_header content-type <<< "$remote_headers")" != "${preserved_type[$name]}" || \
+                    "$(read_header content-disposition <<< "$remote_headers")" != "${preserved_disposition[$name]}" ]]; then
+                echo "::error::Historical immutable object differs from its reviewed manifest: $object_key"
+                exit 1
+              fi
+              preserved_seen["$name"]=1
+              echo "Preserved reviewed immutable object $object_key"
+              continue
             fi
             remote_headers="$(curl --fail --silent --show-error --head "$PUBLIC_BASE/$object_key")"
             remote_digest="$(read_header x-oss-meta-sha256 <<< "$remote_headers")"
@@ -419,6 +469,13 @@ jobs:
             fi
             present["$name"]="$remote_headers"
           done <<< "$remote_listing"
+
+          for name in "${!preserved_sha256[@]}"; do
+            if [[ -z "${preserved_seen[$name]+present}" ]]; then
+              echo "::error::Reviewed historical immutable object is missing or reused as a replacement: $VERSION_PREFIX/$name"
+              exit 1
+            fi
+          done
 
           for name in "${!expected_sha256[@]}"; do
             file="dist/$name"
