@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import type { IConfirmation } from '@/common/chat/chatLib';
+import { submitPetConfirmationResponse } from './petConfirmationResponse';
 import { ipcBridge } from '@/common';
 import i18n from '@process/services/i18n';
 import { getCachedTheme, onThemeChanged } from '@process/bridge/themeBridge';
@@ -74,10 +75,21 @@ export function unhookPetConfirm(): void {
 function translateConfirmation<T>(
   confirmation: IConfirmation<T> & { conversation_id: string }
 ): IConfirmation<T> & { conversation_id: string } {
+  const noticeParams = confirmation.options.find((option) => option.params?.persistenceUnavailable)?.params;
+  const noticeKey = noticeParams?.persistenceUnavailable;
+  const presentation = confirmation.presentation;
+  const description =
+    presentation?.detail ?? i18n.t(confirmation.description, { defaultValue: confirmation.description });
   return {
     ...confirmation,
-    title: confirmation.title ? i18n.t(confirmation.title, { defaultValue: confirmation.title }) : confirmation.title,
-    description: i18n.t(confirmation.description, { defaultValue: confirmation.description }),
+    title: presentation
+      ? i18n.t(presentation.title_key, { ...presentation.title_params, defaultValue: confirmation.title })
+      : confirmation.title
+        ? i18n.t(confirmation.title, { defaultValue: confirmation.title })
+        : confirmation.title,
+    description: noticeKey
+      ? `${description}\n\n${i18n.t(noticeKey, { ...noticeParams, defaultValue: noticeKey })}`
+      : description,
     options: confirmation.options.map((opt) => ({
       ...opt,
       label: i18n.t(opt.label, { ...opt.params, defaultValue: opt.label }),
@@ -270,6 +282,9 @@ function updateConfirmation(confirmation: IConfirmation<any> & { conversation_id
  */
 function removeConfirmation(data: { conversation_id: string; id: string }): void {
   currentConfirmations.delete(data.id);
+  pendingConfirmations = pendingConfirmations.filter(
+    (confirmation) => confirmation.id !== data.id || confirmation.conversation_id !== data.conversation_id
+  );
 
   if (confirmWindow && !confirmWindow.isDestroyed()) {
     confirmWindow.webContents.send('pet:confirm-remove', data);
@@ -330,41 +345,23 @@ function registerIpcHandlers(): void {
     (_event, data: { conversation_id: string; msg_id: string; call_id: string; data: any }) => {
       console.log('[PetConfirm] Received response:', JSON.stringify(data));
 
-      // Remove from local tracking
-      const confirmation = Array.from(currentConfirmations.values()).find(
-        (c) => c.call_id === data.call_id && c.conversation_id === data.conversation_id
-      );
-
-      if (confirmation) {
-        currentConfirmations.delete(confirmation.id);
-
-        // Announce removal on the WS channel so any renderer confirmation UI
-        // can drop the entry. NOTE: with the HTTP/WS adapter, emit() is a
-        // no-op in the main process (see httpBridge.ts wsEmitter); the
-        // authoritative remove event is broadcast by the backend itself when
-        // /confirmations/{call_id}/confirm is accepted.
-        ipcBridge.conversation.confirmation.remove.emit({
-          conversation_id: data.conversation_id,
-          id: confirmation.id,
-        });
-      }
-
-      // Forward response to backend via HTTP (aionui-conversation route)
-      ipcBridge.conversation.confirmation.confirm
-        .invoke({
-          conversation_id: data.conversation_id,
-          msg_id: data.msg_id,
-          call_id: data.call_id,
-          data: data.data,
-        })
-        .catch((error: unknown) => {
+      void submitPetConfirmationResponse(data, {
+        pending: currentConfirmations,
+        invoke: (request) => ipcBridge.conversation.confirmation.confirm.invoke(request),
+        accepted: (target) => {
+          removeConfirmation(target);
+        },
+        failed: (confirmation, error) => {
           console.error('[PetConfirm] confirmation.confirm.invoke failed:', error);
-        });
-
-      // Close window if no confirmations left
-      if (currentConfirmations.size === 0) {
-        destroyConfirmWindow();
-      }
+          if (confirmWindow && !confirmWindow.isDestroyed()) {
+            const translated = translateConfirmation(confirmation);
+            confirmWindow.webContents.send('pet:confirm-update', {
+              ...translated,
+              description: `${translated.description}\n\n${i18n.t('messages.permissionResponseFailed')}`,
+            });
+          }
+        },
+      });
     }
   );
 }

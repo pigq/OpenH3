@@ -76,9 +76,14 @@
     "allowMCPTool": "サーバー \"{{serverName}}\" の MCP ツール \"{{toolName}}\" の実行を許可しますか？",
     "yesAllowOnce": "はい、一度だけ許可",
     "yesAllowAlways": "はい、常に許可",
-    "yesAlwaysAllowTool": "はい、サーバー \"{{serverName}}\" のツール \"{{toolName}}\" を常に許可",
-    "yesAlwaysAllowServer": "はい、サーバー \"{{serverName}}\" のすべてのツールを常に許可",
-    "no": "いいえ (esc)"
+    "yesAlwaysAllowTool": "はい、{{serverName}} / {{toolName}} を常に許可",
+    "yesAlwaysAllowServer": "はい、{{serverName}} の全ツールを常に許可",
+    "no": "いいえ (esc)",
+    "yesAlwaysAllowCommand": "はい、{{command}} の実行を常に許可",
+    "yesAlwaysAllowRead": "はい、ファイルの読み取りを常に許可",
+    "yesAlwaysAllowEdit": "はい、ファイルの編集を常に許可",
+    "yesAlwaysAllowFetch": "はい、ウェブ内容の取得を常に許可",
+    "yesAlwaysAllowBackendTool": "はい、{{backend}} / {{toolName}} を常に許可"
   },
   "fork": {
     "action": "ここから分岐",
@@ -97,5 +102,25 @@
   "requestDetails": "リクエスト内容:",
   "delivery": {
     "pending": "未読"
-  }
+  },
+  "permissionPersistenceUnavailable": "この操作はまだ「常に許可」に対応していません。毎回確認が必要です。",
+  "permissionRequiresCliInteraction": "この操作には専用の対話画面が必要なため、ここでは確認できません。",
+  "permissionTitle": {
+    "run": "{{target}} を実行",
+    "read": "{{target}} を読み取り",
+    "edit": "{{target}} を編集",
+    "image": "画像 {{target}} を表示",
+    "glob": "ファイルを検索：{{target}}",
+    "grep": "ファイル内を検索：{{target}}",
+    "fetch": "ウェブコンテンツを取得",
+    "tool": "{{target}} を呼び出し"
+  },
+  "permissionOperation": {
+    "execute": "コマンド",
+    "read": "読み取り",
+    "edit": "編集",
+    "fetch": "ネットワーク",
+    "tool": "ツール"
+  },
+  "permissionRequiresNamedCliInteraction": "この操作は {{agentName}} で確認する必要があります。ここでは拒否のみ可能です。"
 }

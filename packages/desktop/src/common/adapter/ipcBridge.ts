@@ -13,6 +13,7 @@
  */
 
 import type { IConfirmation } from '@/common/chat/chatLib';
+import type { RememberedApproval } from '@/common/chat/approval/approvalTypes';
 import { comfyApi } from '@/common/chat/document/creation/comfyApi';
 export { contentCatalog } from '../contentCatalog/bridge';
 import type { AcpSlashCommandApiItem } from '@/common/chat/slash/types';
@@ -451,7 +452,11 @@ export const conversation = {
   ),
   confirmMessage: httpPost<void, IConfirmMessageParams>(
     (p) => `/api/conversations/${p.conversation_id}/confirmations/${encodeURIComponent(p.call_id)}/confirm`,
-    (p) => ({ msg_id: p.msg_id, data: p.confirm_key })
+    (p) => ({
+      msg_id: p.msg_id,
+      data: p.confirm_key,
+      ...(p.always_allow !== undefined ? { always_allow: p.always_allow } : {}),
+    })
   ),
   // Dedicated answer channel for the structured question card (AskUserQuestion)
   // — question answers must not ride the permission confirm endpoint
@@ -589,6 +594,13 @@ export const conversation = {
 
 export const runtime = {
   statusChanged: wsEmitter<IRuntimeStatusEvent>('runtime.statusChanged'),
+};
+
+export const approval = {
+  list: httpGet<{ items: RememberedApproval[] }>('/api/approvals'),
+  remove: httpDelete<void, { id: string }>((p) => `/api/approvals/${encodeURIComponent(p.id)}`),
+  clear: httpDelete<void>('/api/approvals'),
+  changed: wsEmitter<{ user_id: string }>('approval.changed'),
 };
 
 // ---------------------------------------------------------------------------
@@ -1869,6 +1881,7 @@ export interface IConfirmMessageParams {
   msg_id: string;
   conversation_id: string;
   call_id: string;
+  always_allow?: boolean;
 }
 
 export interface ICreateConversationParams {

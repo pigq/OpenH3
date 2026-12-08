@@ -2,6 +2,7 @@
 
 //! AI agent lifecycle, worker task dispatch, and skill management.
 pub mod active_lease;
+pub use services::approval;
 pub(crate) mod agent_runtime;
 pub mod agent_task;
 pub mod antigravity_hook;

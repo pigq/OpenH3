@@ -30,10 +30,11 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
       options.map((option, index) => {
         const fallbackId = `option_${index}`;
         const value = option?.option_id || fallbackId;
+        const label = option?.label || option?.name;
         return {
           id: `${value}:${index}`,
           value,
-          label: option?.name || `${t('messages.option')} ${index + 1}`,
+          label: label ? t(label, { ...option?.params, defaultValue: label }) : `${t('messages.option')} ${index + 1}`,
           intent: classifyAcpPermission(option?.kind || ''),
           testId: `message-acp-permission-option-${value}`,
         };
@@ -48,17 +49,20 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
         msg_id: message.id,
         conversation_id: message.conversation_id,
         call_id: toolCallId || message.id,
+        ...(panelOptions.find((option) => option.value === selectedValue)?.intent === 'allow-always'
+          ? { always_allow: true }
+          : {}),
       });
     },
-    [message.conversation_id, message.id, toolCallId]
+    [message.conversation_id, message.id, toolCallId, panelOptions]
   );
 
   if (!tool_call) {
     return null;
   }
 
-  const title = tool_call.title || tool_call.raw_input?.description || t('messages.permissionRequest');
-  const description = tool_call.raw_input?.description;
+  const description = tool_call.description || tool_call.raw_input?.description;
+  const title = tool_call.title || description || t('messages.permissionRequest');
   // Fallback A (2026-08-04 spec): when raw_input carries no `command`, render the
   // raw_input itself as readable JSON instead of echoing the title (the old echo
   // produced cards like「命令: AskUserQuestion」with the actual question text —
@@ -80,6 +84,7 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
     }
   }
   const detail = command ?? rawDump;
+  const noticeParams = options.find((option) => option?.params?.persistenceUnavailable)?.params;
 
   return (
     <PermissionRequestPanel
@@ -91,6 +96,8 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
       detail={detail}
       detailLabelKey={command ? undefined : 'messages.requestDetails'}
       options={panelOptions}
+      notice={noticeParams?.persistenceUnavailable}
+      noticeParams={noticeParams}
       onConfirm={handleConfirm}
     />
   );

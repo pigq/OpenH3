@@ -271,6 +271,9 @@ export interface AcpPermissionOption {
   option_id: string;
   name: string;
   kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
+  label?: string;
+  params?: Record<string, string>;
+  approval_scope?: import('../../chat/approval/approvalTypes').ApprovalScope;
 }
 
 export interface AcpPermissionRequest {
@@ -285,6 +288,7 @@ export interface AcpPermissionRequest {
     };
     status?: string;
     title?: string;
+    description?: string;
     kind?: string;
     content?: ToolCallContentItem[];
     locations?: ToolCallLocationItem[];

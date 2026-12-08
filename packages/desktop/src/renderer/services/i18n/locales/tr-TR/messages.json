@@ -76,9 +76,14 @@
     "allowMCPTool": "\"{{serverName}}\" sunucusundan \"{{toolName}}\" MCP aracının çalıştırılmasına izin ver?",
     "yesAllowOnce": "Evet, bir kez izin ver",
     "yesAllowAlways": "Evet, her zaman izin ver",
-    "yesAlwaysAllowTool": "Evet, \"{{serverName}}\" sunucusundan \"{{toolName}}\" aracına her zaman izin ver",
-    "yesAlwaysAllowServer": "Evet, \"{{serverName}}\" sunucusundaki tüm araçlara her zaman izin ver",
-    "no": "Hayır (esc)"
+    "yesAlwaysAllowTool": "Evet, {{serverName}} / {{toolName}} için her zaman izin ver",
+    "yesAlwaysAllowServer": "Evet, tüm {{serverName}} araçlarına her zaman izin ver",
+    "no": "Hayır (esc)",
+    "yesAlwaysAllowCommand": "Evet, {{command}} çalıştırmaya her zaman izin ver",
+    "yesAlwaysAllowRead": "Evet, dosya okumaya her zaman izin ver",
+    "yesAlwaysAllowEdit": "Evet, dosya düzenlemeye her zaman izin ver",
+    "yesAlwaysAllowFetch": "Evet, web içeriği almaya her zaman izin ver",
+    "yesAlwaysAllowBackendTool": "Evet, {{backend}} / {{toolName}} için her zaman izin ver"
   },
   "fork": {
     "action": "Buradan çatalla",
@@ -97,5 +102,25 @@
   "requestDetails": "İstek ayrıntıları:",
   "delivery": {
     "pending": "Okunmadı"
-  }
+  },
+  "permissionPersistenceUnavailable": "Bu işlem henüz “Her zaman izin ver” seçeneğini desteklemiyor. Her seferinde onay gerekir.",
+  "permissionRequiresCliInteraction": "Bu işlem özel bir etkileşim ekranı gerektirir ve burada onaylanamaz.",
+  "permissionTitle": {
+    "run": "{{target}} çalıştır",
+    "read": "{{target}} oku",
+    "edit": "{{target}} düzenle",
+    "image": "{{target}} görselini görüntüle",
+    "glob": "Dosya bul: {{target}}",
+    "grep": "Dosya içeriğinde ara: {{target}}",
+    "fetch": "Web içeriği getir",
+    "tool": "{{target}} çağır"
+  },
+  "permissionOperation": {
+    "execute": "Komut",
+    "read": "Okuma",
+    "edit": "Düzenleme",
+    "fetch": "Ağ",
+    "tool": "Araç"
+  },
+  "permissionRequiresNamedCliInteraction": "Bu işlemi {{agentName}} içinde onaylayın. Burada yalnızca reddedebilirsiniz."
 }

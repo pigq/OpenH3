@@ -1756,5 +1756,22 @@
     "topUp": "Yükleme yap",
     "recentActivity": "Son hareketler",
     "viewAllActivity": "Tüm hareketleri gör"
+  },
+  "rememberedApprovals": {
+    "title": "Hatırlanan onaylar",
+    "description": "Bir izin isteğinde “Her zaman izin ver” seçildiğinde izin buraya kaydedilir ve tüm konuşmalarda geçerli olur. Kaldırma hemen etkili olur; sonraki istekte yeniden sorulur.",
+    "remove": "Kaldır",
+    "empty": "Henüz kaydedilmiş izin yok. Bir izin isteğinde “Her zaman izin ver” seçildiğinde burada görünür.",
+    "loadFailed": "Hatırlanan onaylar yüklenemedi.",
+    "removeFailed": "Bu onay kaldırılamadı. Yeniden deneyin.",
+    "scope": {
+      "command": "{{command}} çalıştırma",
+      "read": "Dosya okuma",
+      "edit": "Dosya düzenleme",
+      "fetch": "Web içeriği getirme",
+      "mcpTool": "MCP aracı: {{serverName}} / {{toolName}}",
+      "mcpServer": "MCP sunucusu: {{serverName}} üzerindeki tüm araçlar",
+      "tool": "Araç: {{backend}} / {{toolName}}"
+    }
   }
 }

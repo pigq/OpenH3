@@ -876,7 +876,7 @@ pub struct CodexSessionBackend {
     /// the sync `pending_permission_requests()` trait method reads it without await —
     /// mirrors claude's `pending_perms`. Behind an Arc so the reader (cloned into
     /// every post-wake reader via `reader_state`) shares the one registry.
-    pending_tool_approvals: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    pending_tool_approvals: Arc<std::sync::Mutex<HashMap<String, PendingApproval>>>,
     /// GAP-A: rpc-id → [`PendingSend`] correlation for in-flight `turn/start`
     /// (and review/compact/logout) requests. codex IS a bidirectional JSON-RPC
     /// client: `turn/start` gets a synchronous response
@@ -1007,7 +1007,7 @@ struct CodexReaderState {
     thread_binding: Arc<Mutex<Option<String>>>,
     active_turn_id: Arc<Mutex<Option<String>>>,
     pending_auth_id: Arc<Mutex<Option<Value>>>,
-    pending_tool_approvals: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    pending_tool_approvals: Arc<std::sync::Mutex<HashMap<String, PendingApproval>>>,
     pending_sends: Arc<Mutex<HashMap<u64, PendingSend>>>,
     pending_discovery: Arc<Mutex<HashMap<u64, DiscoveryKind>>>,
     pending_set: Arc<Mutex<HashMap<u64, String>>>,
@@ -1072,6 +1072,74 @@ fn idle_check_interval_ms(idle_ttl_ms: Option<i64>) -> u64 {
 }
 
 impl CodexSessionBackend {
+    async fn write_permission_answer(
+        &self,
+        request_id: String,
+        decision: super::types::PermissionDecision,
+        expected: Option<&SessionEvent>,
+    ) -> Result<CommandReceipt, BackendError> {
+        let approved = matches!(
+            decision,
+            super::types::PermissionDecision::Approved | super::types::PermissionDecision::AllowAlways
+        );
+        // codex CommandExecution/FileChangeApprovalDecision: accept (one-time)
+        // / acceptForSession (allow-always, no re-prompt) / decline. Map
+        // AllowAlways → acceptForSession so "don't ask again" persists for the
+        // session (was collapsed to a one-time accept → codex re-prompted every
+        // matching command). Schema: CommandExecutionRequestApprovalResponse.
+        let decision_str = match decision {
+            super::types::PermissionDecision::AllowAlways => "acceptForSession",
+            super::types::PermissionDecision::Approved => "accept",
+            super::types::PermissionDecision::Denied => "decline",
+        };
+        // An elicitation request (ELICIT_PREFIX) needs `{action, content}`;
+        // a command/file approval needs `{decision}`. Both keyed by the same
+        // wire id we surfaced as Permission.request_id (prefix stripped for
+        // elicitation). The reducer never read the request_id, so the prefix
+        // is purely a dispatch-side wire-shape selector.
+        let frame = if let Some(raw_id) = request_id.strip_prefix(ELICIT_PREFIX) {
+            let id: Value = serde_json::from_str(raw_id).unwrap_or(Value::String(raw_id.to_string()));
+            // Elicitation has only accept/decline (no per-session variant);
+            // accept executes the tool / submits the form; decline cancels.
+            // We have no form values to fill (the conversation layer would
+            // supply them when a real form UI exists), so content is empty.
+            json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": { "action": if approved { "accept" } else { "decline" }, "content": {} }
+            })
+        } else {
+            let id: Value = serde_json::from_str(&request_id).unwrap_or(Value::String(request_id.clone()));
+            json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": { "decision": decision_str }
+            })
+        };
+        let mut writer = self.stdin.lock().await;
+        let pending = self
+            .pending_tool_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&request_id)
+            .cloned();
+        if pending.as_ref().is_none_or(|p| expected.is_some_and(|e| !p.matches(e))) {
+            return Err(BackendError::Transport("no pending permission".into()));
+        }
+        Self::write_locked(&mut writer, frame).await?;
+        // We answered it → drop from the REST-recovery registry so a
+        // subsequent GET /confirmations no longer resurfaces a card the user
+        // already resolved. `request_id` is the exact stored key (raw for
+        // tool/file, ELICIT_PREFIX-tagged for elicitation).
+        let mut open = self.pending_tool_approvals.lock().unwrap_or_else(|e| e.into_inner());
+        if open.get(&request_id) == pending.as_ref() {
+            open.remove(&request_id);
+        }
+        Ok(CommandReceipt {
+            accepted: true,
+            admission: Admission::NoTurn,
+            turn_gen: self.turn_gen.load(Ordering::SeqCst),
+        })
+    }
+
     /// Tell the user once per conversation when the installed codex is not the
     /// release AionUi verified.
     ///
@@ -1356,7 +1424,11 @@ impl CodexSessionBackend {
     /// Write one JSON-RPC frame (request or response) to stdin as a single line.
     async fn write_frame(&self, frame: Value) -> Result<(), BackendError> {
         let mut guard = self.stdin.lock().await;
-        let stdin = guard
+        Self::write_locked(&mut guard, frame).await
+    }
+
+    async fn write_locked(writer: &mut Option<openh3_process::BoxedStdin>, frame: Value) -> Result<(), BackendError> {
+        let stdin = writer
             .as_mut()
             .ok_or_else(|| BackendError::Transport("codex stdin unavailable".into()))?;
         let mut line = serde_json::to_vec(&frame).map_err(|e| BackendError::Transport(e.to_string()))?;
@@ -1595,7 +1667,7 @@ async fn reader_task(
     thread_binding: Arc<Mutex<Option<String>>>,
     active_turn_id: Arc<Mutex<Option<String>>>,
     pending_auth_id: Arc<Mutex<Option<Value>>>,
-    pending_tool_approvals: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    pending_tool_approvals: Arc<std::sync::Mutex<HashMap<String, PendingApproval>>>,
     pending_sends: Arc<Mutex<HashMap<u64, PendingSend>>>,
     pending_discovery: Arc<Mutex<HashMap<u64, DiscoveryKind>>>,
     pending_set: Arc<Mutex<HashMap<u64, String>>>,
@@ -2564,12 +2636,25 @@ fn rollback_to_turn(result: &Value) -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct PendingApproval {
+    title: String,
+    input: Option<Value>,
+}
+
+impl PendingApproval {
+    fn matches(&self, event: &SessionEvent) -> bool {
+        matches!(event, SessionEvent::Permission {tool_name,input,..} if input == &self.input
+            && (tool_name.as_ref() == Some(&self.title) || (self.title == "Elicitation" && tool_name.is_none())))
+    }
+}
+
 /// Remove a resolved/answered approval from the recovery registry. `serverRequest/
 /// resolved` carries the RAW wire id, but an elicitation was stored under the
 /// `ELICIT_PREFIX`-tagged key — so try the raw id first, then the prefixed form, so
 /// a resolved notification clears either entry shape. `dispatch(AnswerPermission)`
 /// passes the exact stored key (raw or prefixed), which the first lookup catches.
-fn remove_pending_tool_approval(pending: &Arc<std::sync::Mutex<HashMap<String, String>>>, request_id: &str) {
+fn remove_pending_tool_approval(pending: &Arc<std::sync::Mutex<HashMap<String, PendingApproval>>>, request_id: &str) {
     let mut map = pending.lock().unwrap_or_else(|e| e.into_inner());
     if map.remove(request_id).is_none() {
         map.remove(&format!("{ELICIT_PREFIX}{request_id}"));
@@ -2595,7 +2680,7 @@ async fn handle_reverse_rpc(
     turn_gen: &Arc<AtomicU64>,
     event_tx: &broadcast::Sender<SessionEnvelope>,
     pending_auth_id: &Arc<Mutex<Option<Value>>>,
-    pending_tool_approvals: &Arc<std::sync::Mutex<HashMap<String, String>>>,
+    pending_tool_approvals: &Arc<std::sync::Mutex<HashMap<String, PendingApproval>>>,
     stdin: &Arc<Mutex<Option<openh3_process::BoxedStdin>>>,
 ) {
     let cur = turn_gen.load(Ordering::SeqCst);
@@ -2666,10 +2751,13 @@ async fn handle_reverse_rpc(
             } else {
                 "CommandExecution"
             };
-            pending_tool_approvals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(request_id.clone(), title.to_string());
+            pending_tool_approvals.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                request_id.clone(),
+                PendingApproval {
+                    title: title.into(),
+                    input: frame.get("params").cloned(),
+                },
+            );
             emit(
                 event_tx,
                 session_id,
@@ -2715,10 +2803,13 @@ async fn handle_reverse_rpc(
             // Register for REST recovery, keyed by the ELICIT_PREFIX-tagged request_id
             // (the same id we surface + dispatch(AnswerPermission) answers). Title is
             // the safe approval class, not the elicitation message body (TIO-13).
-            pending_tool_approvals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(request_id.clone(), "Elicitation".to_string());
+            pending_tool_approvals.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                request_id.clone(),
+                PendingApproval {
+                    title: "Elicitation".into(),
+                    input: Some(input.clone()),
+                },
+            );
             emit(
                 event_tx,
                 session_id,
@@ -3886,6 +3977,28 @@ fn extract_http_status_from_message(message: &str) -> Option<u64> {
 
 #[async_trait::async_trait]
 impl SessionBackend for CodexSessionBackend {
+    fn permission_is_current(&self, event: &SessionEvent) -> bool {
+        let SessionEvent::Permission { request_id, .. } = event else {
+            return false;
+        };
+        self.pending_tool_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(request_id)
+            .is_some_and(|p| p.matches(event))
+    }
+
+    async fn answer_current_permission(
+        &self,
+        event: &SessionEvent,
+        decision: super::types::PermissionDecision,
+    ) -> Result<CommandReceipt, BackendError> {
+        let SessionEvent::Permission { request_id, .. } = event else {
+            return Err(BackendError::Transport("not a permission".into()));
+        };
+        self.write_permission_answer(request_id.clone(), decision, Some(event))
+            .await
+    }
     /// Force-kill path (`UserCancelTimeout`): delegate to the suspend
     /// controller's unconditional teardown (abort reader → group-kill the codex
     /// CLI process tree), so the process dies even while an orchestrator still
@@ -4419,59 +4532,8 @@ impl SessionBackend for CodexSessionBackend {
                 })
             }
             Command::AnswerPermission {
-                request_id,
-                decision,
-                selected: _, // codex approval is accept/decline; no pick-one label
-                answers: _,  // codex has no AskUserQuestion; per-question answers N/A
-            } => {
-                let approved = matches!(
-                    decision,
-                    super::types::PermissionDecision::Approved | super::types::PermissionDecision::AllowAlways
-                );
-                // codex CommandExecution/FileChangeApprovalDecision: accept (one-time)
-                // / acceptForSession (allow-always, no re-prompt) / decline. Map
-                // AllowAlways → acceptForSession so "don't ask again" persists for the
-                // session (was collapsed to a one-time accept → codex re-prompted every
-                // matching command). Schema: CommandExecutionRequestApprovalResponse.
-                let decision_str = match decision {
-                    super::types::PermissionDecision::AllowAlways => "acceptForSession",
-                    super::types::PermissionDecision::Approved => "accept",
-                    super::types::PermissionDecision::Denied => "decline",
-                };
-                // An elicitation request (ELICIT_PREFIX) needs `{action, content}`;
-                // a command/file approval needs `{decision}`. Both keyed by the same
-                // wire id we surfaced as Permission.request_id (prefix stripped for
-                // elicitation). The reducer never read the request_id, so the prefix
-                // is purely a dispatch-side wire-shape selector.
-                let frame = if let Some(raw_id) = request_id.strip_prefix(ELICIT_PREFIX) {
-                    let id: Value = serde_json::from_str(raw_id).unwrap_or(Value::String(raw_id.to_string()));
-                    // Elicitation has only accept/decline (no per-session variant);
-                    // accept executes the tool / submits the form; decline cancels.
-                    // We have no form values to fill (the conversation layer would
-                    // supply them when a real form UI exists), so content is empty.
-                    json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": { "action": if approved { "accept" } else { "decline" }, "content": {} }
-                    })
-                } else {
-                    let id: Value = serde_json::from_str(&request_id).unwrap_or(Value::String(request_id.clone()));
-                    json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": { "decision": decision_str }
-                    })
-                };
-                self.write_frame(frame).await?;
-                // We answered it → drop from the REST-recovery registry so a
-                // subsequent GET /confirmations no longer resurfaces a card the user
-                // already resolved. `request_id` is the exact stored key (raw for
-                // tool/file, ELICIT_PREFIX-tagged for elicitation).
-                remove_pending_tool_approval(&self.pending_tool_approvals, &request_id);
-                Ok(CommandReceipt {
-                    accepted: true,
-                    admission: Admission::NoTurn,
-                    turn_gen: self.turn_gen.load(Ordering::SeqCst),
-                })
-            }
+                request_id, decision, ..
+            } => self.write_permission_answer(request_id, decision, None).await,
             Command::Acknowledge { .. } => {
                 // User-ack of a completed turn (done-unseen → seen). NO wire frame —
                 // codex has no "acknowledge" concept; this folds at the
@@ -4607,7 +4669,7 @@ impl SessionBackend for CodexSessionBackend {
             .iter()
             .map(|(request_id, title)| PendingPermissionView {
                 request_id: request_id.clone(),
-                tool_name: title.clone(),
+                tool_name: title.title.clone(),
                 questions: None,
             })
             .collect()
@@ -5654,6 +5716,13 @@ mod tests {
             let fake = fake_with_binding("th-1", None);
             let captured = fake.captured_stdin();
             let backend = CodexSessionBackend::build_with_io("codex-1", Box::new(fake)).await;
+            backend.pending_tool_approvals.lock().unwrap().insert(
+                "11".into(),
+                PendingApproval {
+                    title: "CommandExecution".into(),
+                    input: None,
+                },
+            );
             backend
                 .dispatch(Command::AnswerPermission {
                     request_id: "11".into(),
@@ -6413,6 +6482,13 @@ mod tests {
         let fake = fake_with_binding("th-1", None);
         let captured = fake.captured_stdin();
         let backend = CodexSessionBackend::build_with_io("codex-1", Box::new(fake)).await;
+        backend.pending_tool_approvals.lock().unwrap().insert(
+            format!("{ELICIT_PREFIX}5"),
+            PendingApproval {
+                title: "Elicitation".into(),
+                input: None,
+            },
+        );
         backend
             .dispatch(Command::AnswerPermission {
                 request_id: format!("{ELICIT_PREFIX}5"),

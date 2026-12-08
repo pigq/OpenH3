@@ -144,6 +144,7 @@ pub(super) async fn build(
 
     let instance = crate::session_agent::build_antigravity_instance(
         crate::session_agent::SessionBuildInputs {
+            approvals: deps.approvals.as_ref(),
             conversation_id: ctx.conversation_id.clone(),
             user_id: ctx.user_id.clone(),
             workspace: ctx.workspace.clone(),

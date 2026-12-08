@@ -76,9 +76,14 @@
     "allowMCPTool": "允许执行来自服务器 \"{{serverName}}\" 的 MCP 工具 \"{{toolName}}\"？",
     "yesAllowOnce": "是，允许一次",
     "yesAllowAlways": "是，始终允许",
-    "yesAlwaysAllowTool": "是，始终允许来自服务器 \"{{serverName}}\" 的工具 \"{{toolName}}\"",
-    "yesAlwaysAllowServer": "是，始终允许来自服务器 \"{{serverName}}\" 的所有工具",
-    "no": "否 (esc)"
+    "yesAlwaysAllowTool": "是，始终允许 {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "是，始终允许 {{serverName}} 的所有工具",
+    "no": "否 (esc)",
+    "yesAlwaysAllowCommand": "是，始终允许运行 {{command}}",
+    "yesAlwaysAllowRead": "是，始终允许读取文件",
+    "yesAlwaysAllowEdit": "是，始终允许编辑文件",
+    "yesAlwaysAllowFetch": "是，始终允许获取网页内容",
+    "yesAlwaysAllowBackendTool": "是，始终允许 {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "从此处分叉",
@@ -97,5 +102,25 @@
   "requestDetails": "请求内容：",
   "delivery": {
     "pending": "未读"
-  }
+  },
+  "permissionPersistenceUnavailable": "这类操作暂不支持「始终允许」，每次都需要确认。",
+  "permissionRequiresCliInteraction": "此次操作需要专用交互界面，当前无法在此确认。",
+  "permissionTitle": {
+    "run": "运行 {{target}}",
+    "read": "读取 {{target}}",
+    "edit": "编辑 {{target}}",
+    "image": "查看图片 {{target}}",
+    "glob": "查找文件 {{target}}",
+    "grep": "搜索文件内容 {{target}}",
+    "fetch": "获取网页内容",
+    "tool": "调用 {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "命令",
+    "read": "读取",
+    "edit": "编辑",
+    "fetch": "网络",
+    "tool": "工具"
+  },
+  "permissionRequiresNamedCliInteraction": "此操作需要在 {{agentName}} 中确认，这里只能拒绝。"
 }

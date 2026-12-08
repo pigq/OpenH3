@@ -99,6 +99,7 @@ fn make_factory_in_dir(
         openh3_process::local_machine_id(tmp.path()),
     ));
     build_agent_factory(AgentFactoryDeps {
+        approvals: None,
         managed_credentials,
         skill_manager: AcpSkillManager::new(skill_paths),
         provider_repo,

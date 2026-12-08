@@ -76,9 +76,14 @@
     "allowMCPTool": "¿Permitir la ejecución de la herramienta MCP \"{{toolName}}\" del servidor \"{{serverName}}\"?",
     "yesAllowOnce": "Sí, permitir una vez",
     "yesAllowAlways": "Sí, permitir siempre",
-    "yesAlwaysAllowTool": "Sí, permitir siempre la herramienta \"{{toolName}}\" del servidor \"{{serverName}}\"",
-    "yesAlwaysAllowServer": "Sí, permitir siempre todas las herramientas del servidor \"{{serverName}}\"",
-    "no": "No (esc)"
+    "yesAlwaysAllowTool": "Sí, permitir siempre {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Sí, permitir siempre todas las herramientas de {{serverName}}",
+    "no": "No (esc)",
+    "yesAlwaysAllowCommand": "Sí, permitir siempre ejecutar {{command}}",
+    "yesAlwaysAllowRead": "Sí, permitir siempre leer archivos",
+    "yesAlwaysAllowEdit": "Sí, permitir siempre editar archivos",
+    "yesAlwaysAllowFetch": "Sí, permitir siempre obtener contenido web",
+    "yesAlwaysAllowBackendTool": "Sí, permitir siempre {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "Bifurcar desde aquí",
@@ -97,5 +102,25 @@
   "requestDetails": "Detalles de la solicitud:",
   "delivery": {
     "pending": "No leído"
-  }
+  },
+  "permissionPersistenceUnavailable": "Esta operación aún no admite «Permitir siempre». Es necesario confirmarla cada vez.",
+  "permissionRequiresCliInteraction": "Esta operación requiere una pantalla de interacción específica y no se puede confirmar aquí.",
+  "permissionTitle": {
+    "run": "Ejecutar {{target}}",
+    "read": "Leer {{target}}",
+    "edit": "Editar {{target}}",
+    "image": "Ver imagen {{target}}",
+    "glob": "Buscar archivos {{target}}",
+    "grep": "Buscar en archivos {{target}}",
+    "fetch": "Obtener contenido web",
+    "tool": "Llamar a {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Comando",
+    "read": "Lectura",
+    "edit": "Edición",
+    "fetch": "Red",
+    "tool": "Herramienta"
+  },
+  "permissionRequiresNamedCliInteraction": "Confirma esta operación en {{agentName}}. Aquí solo puedes rechazarla."
 }

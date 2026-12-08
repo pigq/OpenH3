@@ -4256,6 +4256,7 @@ async fn midturn_send_during_pending_confirmation_stays_409() {
         .expect("claim the active turn");
     let agent = Arc::new(MidturnMockAgent::new(&conv.id));
     *agent.confirmations.lock().unwrap() = vec![Confirmation {
+        presentation: None,
         id: "c1".into(),
         call_id: "call-1".into(),
         title: Some("Allow file edit".into()),
@@ -7660,6 +7661,7 @@ async fn warmup_keeps_generic_error_for_non_openclaw_gateway_signature() {
 fn make_test_confirmations() -> Vec<Confirmation> {
     vec![
         Confirmation {
+            presentation: None,
             id: "c1".into(),
             call_id: "call-1".into(),
             title: Some("Allow file edit".into()),
@@ -7670,6 +7672,7 @@ fn make_test_confirmations() -> Vec<Confirmation> {
             options: vec![],
         },
         Confirmation {
+            presentation: None,
             id: "c2".into(),
             call_id: "call-2".into(),
             title: Some("Read file".into()),
@@ -10376,4 +10379,75 @@ mod session_mentions_integration {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn adopted_conversation_hides_previous_owners_pending_card_and_rebuilds_at_ensure() {
+    use openh3_ai_agent::task_manager::{AgentFactory, WorkerTaskManagerImpl};
+    let repo = Arc::new(MockRepo::new());
+    let factory: AgentFactory = Arc::new(|opts| {
+        Box::pin(async move {
+            let cards = if opts.context.conversation.user_id == "system_default_user" {
+                make_test_confirmations()
+            } else {
+                vec![]
+            };
+            Ok(AgentInstance::Mock(Arc::new(MockAgent::with_confirmations(
+                opts.conversation_id(),
+                cards,
+            ))))
+        })
+    });
+    let manager: Arc<dyn IWorkerTaskManager> =
+        Arc::new(WorkerTaskManagerImpl::new(factory).with_conversation_repository(repo.clone()));
+    let svc = ConversationService::new(
+        std::env::temp_dir(),
+        Arc::new(MockBroadcaster::new()),
+        Arc::new(FixedSkillResolver { names: vec![] }),
+        manager.clone(),
+        repo.clone(),
+        Arc::new(StubAgentMetadataRepo),
+        Arc::new(StubAcpSessionRepo::default()),
+    );
+    let conv = svc.create("system_default_user", make_create_req()).await.unwrap();
+    svc.ensure_runtime("system_default_user", &conv.id, &manager)
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.list_confirmations("system_default_user", &conv.id, &manager)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    repo.rows
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r.id == conv.id)
+        .unwrap()
+        .user_id = "external".into();
+    assert!(
+        svc.list_confirmations("external", &conv.id, &manager)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let confirm = openh3_api_types::ConfirmRequest {
+        msg_id: "m".into(),
+        data: json!({"value":"allow"}),
+        always_allow: true,
+    };
+    assert!(matches!(
+        svc.confirm("external", &conv.id, "call-1", confirm, &manager).await,
+        Err(ConversationError::ActiveAgentNotFound { .. })
+    ));
+    let fresh = svc.ensure_runtime("external", &conv.id, &manager).await.unwrap();
+    assert!(fresh.recovered);
+    assert!(
+        svc.list_confirmations("external", &conv.id, &manager)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

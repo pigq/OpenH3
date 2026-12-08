@@ -1,3 +1,5 @@
+pub mod approval;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -50,6 +52,8 @@ pub struct ProviderWithModel {
 /// A pending tool-call confirmation item.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Confirmation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::approval::ConfirmationPresentation>,
     pub id: String,
     pub call_id: String,
     pub title: Option<String>,
@@ -70,6 +74,10 @@ pub struct Confirmation {
 /// A single option within a confirmation dialog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfirmationOption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::approval::ConfirmationOptionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_scope: Option<crate::approval::ApprovalScope>,
     pub label: String,
     pub value: serde_json::Value,
     pub params: Option<HashMap<String, String>>,
@@ -144,6 +152,7 @@ mod tests {
     #[test]
     fn test_confirmation_serde() {
         let c = Confirmation {
+            presentation: None,
             id: "c1".into(),
             call_id: "call1".into(),
             title: Some("Run command?".into()),
@@ -152,6 +161,8 @@ mod tests {
             command_type: Some("bash".into()),
             questions: None,
             options: vec![ConfirmationOption {
+                kind: None,
+                approval_scope: None,
                 label: "Allow".into(),
                 value: serde_json::json!(true),
                 params: None,

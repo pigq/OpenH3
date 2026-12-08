@@ -15,6 +15,18 @@ const confirmation: IConfirmation<string> = {
   options: [{ label: 'Allow', value: 'allow_once' }],
 };
 
+const acpPermission: TMessage = {
+  id: 'live-acp-permission',
+  conversation_id: 'conv-1',
+  type: 'acp_permission',
+  position: 'left',
+  content: {
+    session_id: 'session-1',
+    tool_call: { tool_call_id: 'tool-1', kind: 'read', title: 'Read file' },
+    options: [{ option_id: 'allow_always', name: 'Allow reading files always', kind: 'allow_always' }],
+  },
+};
+
 describe('pending confirmations recovery', () => {
   it('builds a permission message with stable msg_id from confirmation id', () => {
     const message = buildPendingConfirmationMessage('conv-1', confirmation);
@@ -30,6 +42,34 @@ describe('pending confirmations recovery', () => {
 
     expect(hasPermissionMessageForCallId(list, 'tool-1')).toBe(true);
     expect(hasPermissionMessageForCallId(list, 'tool-2')).toBe(false);
+  });
+
+  it('recognizes a live ACP card so recovery does not add a duplicate generic card', () => {
+    expect(hasPermissionMessageForCallId([acpPermission], 'tool-1')).toBe(true);
+    expect(hasPermissionMessageForCallId([acpPermission], 'tool-2')).toBe(false);
+  });
+
+  it('removes the live ACP card when its pending confirmation is resolved', () => {
+    expect(removePermissionMessage([acpPermission], { id: 'tool-1', call_id: 'tool-1' })).toEqual([]);
+  });
+
+  it('preserves canonical scoped labels and interpolation params in recovered options', () => {
+    const scopedConfirmation: IConfirmation<string> = {
+      ...confirmation,
+      action: 'execute',
+      command_type: 'git',
+      options: [
+        {
+          label: 'messages.confirmation.yesAlwaysAllowCommand',
+          params: { command: 'git' },
+          value: 'allow_always',
+        },
+      ],
+    };
+    const message = buildPendingConfirmationMessage('conv-1', scopedConfirmation);
+
+    expect(message.type).toBe('permission');
+    expect(message.content).toEqual(scopedConfirmation);
   });
 
   it('removes recovered permission messages by confirmation id or call_id', () => {

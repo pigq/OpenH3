@@ -76,9 +76,14 @@
     "allowMCPTool": "Allow execution of MCP tool \"{{toolName}}\" from server \"{{serverName}}\"?",
     "yesAllowOnce": "Yes, allow once",
     "yesAllowAlways": "Yes, allow always",
-    "yesAlwaysAllowTool": "Yes, always allow tool \"{{toolName}}\" from server \"{{serverName}}\"",
-    "yesAlwaysAllowServer": "Yes, always allow all tools from server \"{{serverName}}\"",
-    "no": "No (esc)"
+    "yesAlwaysAllowTool": "Yes, always allow {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Yes, always allow all {{serverName}} tools",
+    "no": "No (esc)",
+    "yesAlwaysAllowCommand": "Yes, always allow running {{command}}",
+    "yesAlwaysAllowRead": "Yes, always allow reading files",
+    "yesAlwaysAllowEdit": "Yes, always allow editing files",
+    "yesAlwaysAllowFetch": "Yes, always allow fetching web content",
+    "yesAlwaysAllowBackendTool": "Yes, always allow {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "Fork from here",
@@ -97,5 +102,25 @@
   "requestDetails": "Request details:",
   "delivery": {
     "pending": "Unread"
-  }
+  },
+  "permissionPersistenceUnavailable": "This operation does not support “Always allow” yet. Confirmation is required every time.",
+  "permissionRequiresCliInteraction": "This operation requires a dedicated interaction screen and cannot be confirmed here.",
+  "permissionTitle": {
+    "run": "Run {{target}}",
+    "read": "Read {{target}}",
+    "edit": "Edit {{target}}",
+    "image": "View image {{target}}",
+    "glob": "Find files {{target}}",
+    "grep": "Search file contents {{target}}",
+    "fetch": "Fetch web content",
+    "tool": "Call {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Command",
+    "read": "Read",
+    "edit": "Edit",
+    "fetch": "Network",
+    "tool": "Tool"
+  },
+  "permissionRequiresNamedCliInteraction": "Confirm this operation in {{agentName}}. You can only reject it here."
 }

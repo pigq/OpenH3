@@ -123,6 +123,7 @@ pub(super) async fn build(
         let instance = crate::session_agent::build_session_instance(
             backend_label,
             crate::session_agent::SessionBuildInputs {
+                approvals: deps.approvals.as_ref(),
                 conversation_id: ctx.conversation_id.clone(),
                 user_id: ctx.user_id.clone(),
                 workspace: ctx.workspace.clone(),
@@ -287,9 +288,19 @@ pub(super) async fn build(
     let skill_mgr = deps.skill_manager.clone();
     let catalog_tx = deps.agent_registry.catalog_sender();
 
+    let approval_backend = format!("acp:{}", params.metadata.id);
     let (agent, domain_rx, notification_rx) = AcpAgentManager::build(params, skill_mgr, &catalog_tx).await?;
 
     let arc = Arc::new(agent);
+    if let Some(service) = &deps.approvals {
+        match service
+            .for_user(&ctx.user_id, &ctx.conversation_id, &approval_backend)
+            .await
+        {
+            Ok(context) => arc.attach_approvals(context),
+            Err(_) => tracing::warn!(conversation_id = %ctx.conversation_id, "ACP decision recovery unavailable"),
+        }
+    }
     arc.start_permission_handler();
     arc.start_session_event_tracker(notification_rx);
     CatalogForwarder::spawn(

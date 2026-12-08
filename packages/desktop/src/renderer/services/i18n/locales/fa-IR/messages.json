@@ -76,9 +76,14 @@
     "allowMCPTool": "آیا اجازه اجرای ابزار MCP «{{toolName}}» از سرور «{{serverName}}» داده شود؟",
     "yesAllowOnce": "بله، یک‌بار اجازه بده",
     "yesAllowAlways": "بله، همیشه اجازه بده",
-    "yesAlwaysAllowTool": "بله، همیشه اجازه ابزار «{{toolName}}» از سرور «{{serverName}}» بده",
-    "yesAlwaysAllowServer": "بله، همیشه اجازه تمام ابزارها از سرور «{{serverName}}» بده",
-    "no": "خیر (esc)"
+    "yesAlwaysAllowTool": "بله، {{serverName}} / {{toolName}} همیشه مجاز باشد",
+    "yesAlwaysAllowServer": "بله، همه ابزارهای {{serverName}} همیشه مجاز باشند",
+    "no": "خیر (esc)",
+    "yesAlwaysAllowCommand": "بله، اجرای {{command}} همیشه مجاز باشد",
+    "yesAlwaysAllowRead": "بله، خواندن فایل‌ها همیشه مجاز باشد",
+    "yesAlwaysAllowEdit": "بله، ویرایش فایل‌ها همیشه مجاز باشد",
+    "yesAlwaysAllowFetch": "بله، دریافت محتوای وب همیشه مجاز باشد",
+    "yesAlwaysAllowBackendTool": "بله، {{backend}} / {{toolName}} همیشه مجاز باشد"
   },
   "fork": {
     "action": "انشعاب از اینجا",
@@ -97,5 +102,25 @@
   "requestDetails": "جزئیات درخواست:",
   "delivery": {
     "pending": "خوانده‌نشده"
-  }
+  },
+  "permissionPersistenceUnavailable": "این عملیات هنوز از «همیشه اجازه بده» پشتیبانی نمی‌کند. هر بار باید تأیید شود.",
+  "permissionRequiresCliInteraction": "این عملیات به صفحه تعامل اختصاصی نیاز دارد و در اینجا قابل تأیید نیست.",
+  "permissionTitle": {
+    "run": "اجرای {{target}}",
+    "read": "خواندن {{target}}",
+    "edit": "ویرایش {{target}}",
+    "image": "نمایش تصویر {{target}}",
+    "glob": "یافتن فایل‌ها: {{target}}",
+    "grep": "جستجو در محتوای فایل‌ها: {{target}}",
+    "fetch": "دریافت محتوای وب",
+    "tool": "فراخوانی {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "فرمان",
+    "read": "خواندن",
+    "edit": "ویرایش",
+    "fetch": "شبکه",
+    "tool": "ابزار"
+  },
+  "permissionRequiresNamedCliInteraction": "این عملیات باید در {{agentName}} تأیید شود. اینجا فقط می‌توانید آن را رد کنید."
 }

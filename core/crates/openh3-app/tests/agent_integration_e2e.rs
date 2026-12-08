@@ -4,6 +4,8 @@
 //! with a mock IWorkerTaskManager that provides in-memory agents.
 
 mod common;
+#[path = "common/user_approvals.rs"]
+mod user_approvals;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -528,6 +530,7 @@ async fn confirm_and_check_approval() {
 
     // Pre-populate a pending confirmation so the confirm endpoint can find it
     agent.confirmations.lock().unwrap().push(Confirmation {
+        presentation: None,
         questions: None,
         id: "conf-1".into(),
         call_id: "call-42".into(),

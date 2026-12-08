@@ -704,3 +704,134 @@ async fn runtime_can_emit_error_and_finish() {
         other => panic!("Expected Finish, got {:?}", other),
     }
 }
+
+mod approval_integration {
+    use super::*;
+
+    async fn write_turn(manager: &AionrsAgentManager, msg: &str, answers: &[&str]) {
+        let mut rx = manager.subscribe();
+        let work = manager.send_message(SendMessageData {
+            content: format!("write {msg}"),
+            msg_id: msg.into(),
+            turn_id: Some(msg.into()),
+            files: vec![],
+            inject_skills: vec![],
+        });
+        tokio::pin!(work);
+        let mut received = Vec::new();
+        timeout(Duration::from_secs(15),async {
+        loop {
+            tokio::select! {
+                result=&mut work => {result.unwrap();break;}
+                item=rx.recv() => if let AgentStreamEvent::AcpPermission(request)=item.unwrap() {
+                    let card=request.as_confirmation().unwrap();
+                    let choice=answers.get(received.len()).expect("remembered native Write prompted again after rebuild");
+                    assert!(!received.contains(&card.id),"duplicate prompt for the same call occurrence");
+                    if !received.is_empty() {
+                        assert!(manager.confirm_and_wait(msg,&card.call_id,serde_json::json!({"value":"proceed_once"})).await.is_err());
+                        assert!(manager.confirm_and_wait(msg,&card.call_id,serde_json::json!({"value":"proceed_once","confirmation_id":received[0]})).await.is_err());
+                    }
+                    received.push(card.id.clone());
+                    manager.confirm_and_wait(msg,&card.call_id,serde_json::json!({"value":choice,"confirmation_id":card.id})).await.unwrap();
+                }
+            }
+        }
+    }).await.expect("native approval turn did not finish");
+        assert_eq!(received.len(), answers.len());
+    }
+
+    #[tokio::test]
+    async fn native_tool_permissions_survive_rebuild_and_revoke() {
+        use aion_agent::session::SessionManager;
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().to_string_lossy().into_owned();
+        let workspace_for_server = workspace.clone();
+        let repeated_rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>| {
+        let messages=body["messages"].as_array().unwrap();
+        let last=messages.last().unwrap();
+        let user_index=messages.iter().rposition(|m|m["role"]=="user").unwrap();
+        let user=&messages[user_index];
+        let text=user["content"].as_str().or_else(||user["content"][0]["text"].as_str()).unwrap();
+        let msg=text.strip_prefix("write ").unwrap();
+        // Two real calls deliberately carry identical provider IDs and arguments.
+        // Drive the provider by round, independently of deduplicated wire history.
+        let send_tool=if msg=="reused" { repeated_rounds.fetch_add(1,Ordering::SeqCst)<2 } else { last["role"]=="user" };
+        let (delta,finish)=if send_tool {
+            let file=PathBuf::from(&workspace_for_server).join(format!("{msg}.txt"));
+            (json!({"tool_calls":[{"index":0,"id":format!("write-{msg}"),"type":"function","function":{"name":"Write","arguments":json!({"file_path":file,"content":msg}).to_string()}}]}),"tool_calls")
+        } else { (json!({"content":"done"}),"stop") };
+        async move {([("content-type","text/event-stream")],format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":delta,"finish_reason":null}]}),json!({"choices":[{"delta":{},"finish_reason":finish}]})))}
+    }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = make_test_config();
+        config.provider = "openai".into();
+        config.model = "fixture".into();
+        config.base_url = Some(format!("http://{addr}/v1"));
+        config.compat_overrides.openai_api_mode = Some(aion_config::compat::OpenAiApiMode::ChatCompletions);
+        config.session_directory = temp.path().join("sessions");
+        let path = temp.path().join("approvals.sqlite");
+        let db = openh3_db::init_database(&path).await.unwrap();
+        for conv in ["original", "another"] {
+            sqlx::query("INSERT INTO conversations(id,user_id,name,type,created_at,updated_at) VALUES(?,'system_default_user','test','aionrs',0,0)")
+            .bind(conv).execute(db.pool()).await.unwrap();
+        }
+        let service = |pool: sqlx::SqlitePool| {
+            Arc::new(crate::approval::UserApprovalService::new(Arc::new(
+                openh3_db::SqliteUserApprovalRepository::new(pool),
+            )))
+        };
+        let live = service(db.pool().clone());
+        let make = |service: Arc<crate::approval::UserApprovalService>,
+                    conv: &'static str,
+                    resume: Option<aion_agent::session::Session>| {
+            let config = config.clone();
+            let workspace = workspace.clone();
+            async move {
+                let ctx = service.for_user("system_default_user", conv, "aionrs").await.unwrap();
+                AionrsAgentManager::new_with_approvals(
+                    conv.into(),
+                    workspace,
+                    config,
+                    resume,
+                    vec![],
+                    None,
+                    Some(ctx),
+                    HashMap::new(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let original = make(live.clone(), "original", None).await;
+        write_turn(&original, "first", &["proceed_always"]).await;
+        assert_eq!(fs::read_to_string(temp.path().join("first.txt")).unwrap(), "first");
+        write_turn(&original, "warm", &[]).await;
+        drop(original);
+        drop(live);
+        db.close().await;
+        let db = openh3_db::init_database(&path).await.unwrap();
+        let reopened = service(db.pool().clone());
+        let saved = SessionManager::new(config.session_directory.clone(), 100)
+            .load("original")
+            .unwrap();
+        let original = make(reopened.clone(), "original", Some(saved)).await;
+        write_turn(&original, "resumed", &[]).await;
+        assert_eq!(fs::read_to_string(temp.path().join("resumed.txt")).unwrap(), "resumed");
+        let another = make(reopened.clone(), "another", None).await;
+        write_turn(&another, "new", &[]).await;
+        let row = reopened.list("system_default_user").await.unwrap().pop().unwrap();
+        assert!(reopened.revoke("system_default_user", &row.id).await.unwrap());
+        write_turn(&another, "once", &["proceed_once"]).await;
+        write_turn(&original, "denied", &["cancel"]).await;
+        assert!(temp.path().join("once.txt").exists());
+        assert!(!temp.path().join("denied.txt").exists());
+        write_turn(&another, "reused", &["proceed_once", "cancel"]).await;
+        server.abort();
+    }
+}

@@ -37,7 +37,7 @@ impl ConversationService {
         self.ensure_owned_conversation(user_id, conversation_id).await?;
         Ok(self
             .task_manager()
-            .get_task(conversation_id)
+            .get_task_for_user(user_id, conversation_id)
             .map(|task| task.mcp_statuses())
             .unwrap_or_default())
     }
@@ -55,7 +55,7 @@ impl ConversationService {
                 conversation_id: conversation_id.to_owned(),
             });
         }
-        self.task(conversation_id)?
+        self.task(user_id, conversation_id)?
             .get_config_options()
             .await
             .map_err(ConversationError::from)
@@ -187,7 +187,7 @@ impl ConversationService {
                 conversation_id: conversation_id.to_owned(),
             });
         }
-        let agent = self.task(conversation_id)?;
+        let agent = self.task(user_id, conversation_id)?;
         let response = match agent.set_config_option(option_id, &req.value).await {
             Ok(response) => response,
             Err(err @ AgentError::Acp(AcpError::NotConnected)) => {
@@ -199,7 +199,7 @@ impl ConversationService {
                     "ACP config option failed because protocol is disconnected; evicting task"
                 );
                 self.task_manager()
-                    .kill_and_wait(conversation_id, Some(AgentKillReason::AgentErrorRecovery))
+                    .kill_and_wait_for_user(user_id, conversation_id, Some(AgentKillReason::AgentErrorRecovery))
                     .await;
                 return Err(ConversationError::from(err));
             }
@@ -288,7 +288,7 @@ impl ConversationService {
         // — `SessionAgentTask::get_usage` reads it from there too. Requiring a
         // live task here made the figure vanish exactly when the user returned
         // to an idle conversation.
-        if let Ok(task) = self.task(conversation_id) {
+        if let Ok(task) = self.task(user_id, conversation_id) {
             return task.get_usage().await.map_err(ConversationError::from);
         }
         let state = self
@@ -307,7 +307,7 @@ impl ConversationService {
         conversation_id: &str,
     ) -> Result<Vec<SlashCommandItem>, ConversationError> {
         self.ensure_owned_conversation(user_id, conversation_id).await?;
-        self.task(conversation_id)?
+        self.task(user_id, conversation_id)?
             .get_slash_commands()
             .await
             .map_err(ConversationError::from)
@@ -324,7 +324,7 @@ impl ConversationService {
         self.ensure_owned_conversation(user_id, conversation_id).await?;
         // `AgentInstance::handle_side_question` already validates that the
         // question is non-empty; no need to duplicate the check here.
-        self.task(conversation_id)?
+        self.task(user_id, conversation_id)?
             .handle_side_question(req)
             .await
             .map_err(ConversationError::from)

@@ -1758,5 +1758,22 @@
     "topUp": "前往儲值",
     "recentActivity": "最近明細",
     "viewAllActivity": "查看全部明細"
+  },
+  "rememberedApprovals": {
+    "title": "已記住的授權",
+    "description": "在授權提示中選擇「始終允許」後會記在這裡，對所有對話生效。移除後立即失效，下次會重新詢問。",
+    "remove": "移除",
+    "empty": "尚未記住任何授權。在授權提示中選擇「始終允許」後會顯示在這裡。",
+    "loadFailed": "無法讀取已記住的授權。",
+    "removeFailed": "無法移除此授權，請重試。",
+    "scope": {
+      "command": "執行 {{command}}",
+      "read": "讀取檔案",
+      "edit": "編輯檔案",
+      "fetch": "取得網頁內容",
+      "mcpTool": "MCP 工具：{{serverName}} / {{toolName}}",
+      "mcpServer": "MCP 伺服器：{{serverName}} 的所有工具",
+      "tool": "工具：{{backend}} / {{toolName}}"
+    }
   }
 }

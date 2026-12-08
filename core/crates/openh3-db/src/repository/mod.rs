@@ -1,5 +1,6 @@
 pub mod acp_session;
 pub mod agent_metadata;
+pub use user::approval;
 pub mod assistant;
 pub mod channel;
 mod client_preference;

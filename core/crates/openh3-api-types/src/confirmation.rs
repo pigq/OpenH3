@@ -1,6 +1,23 @@
 use openh3_common::Confirmation;
 use serde::{Deserialize, Serialize};
 
+/// Emitted to the authenticated owner's connections after a durable grant mutation.
+pub const APPROVAL_CHANGED_EVENT: &str = "approval.changed";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedApproval {
+    pub id: String,
+    pub scope: openh3_common::approval::ApprovalScope,
+    pub label: String,
+    pub params: std::collections::HashMap<String, String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavedApprovalsResponse {
+    pub items: Vec<SavedApproval>,
+}
+
 // ── Request types ──────────────────────────────────────────────────
 
 /// Body for `POST /api/conversations/:id/confirmations/:callId/confirm`.
@@ -111,6 +128,7 @@ mod tests {
     #[test]
     fn confirmation_list_response_is_vec() {
         let list: ConfirmationListResponse = vec![Confirmation {
+            presentation: None,
             questions: None,
             id: "c1".into(),
             call_id: "call-1".into(),
@@ -119,6 +137,8 @@ mod tests {
             description: "Edit main.rs".into(),
             command_type: None,
             options: vec![ConfirmationOption {
+                kind: None,
+                approval_scope: None,
                 label: "Allow".into(),
                 value: json!("allow"),
                 params: None,

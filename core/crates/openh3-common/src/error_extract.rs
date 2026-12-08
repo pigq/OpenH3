@@ -51,7 +51,7 @@ const MAX_MESSAGE_CHARS: usize = 240;
 /// Minimal implementation — handles the SGR (`m`) terminator that `tracing`'s
 /// ANSI subscriber uses. Other CSI commands (cursor moves etc.) are stripped
 /// the same way as long as they end in `[A-Za-z]`.
-fn strip_ansi(s: &str) -> String {
+pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut iter = s.chars().peekable();
     while let Some(c) = iter.next() {

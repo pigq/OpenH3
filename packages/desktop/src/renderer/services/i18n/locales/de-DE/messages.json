@@ -76,9 +76,14 @@
     "allowMCPTool": "Ausführung des MCP-Tools \"{{toolName}}\" vom Server \"{{serverName}}\" erlauben?",
     "yesAllowOnce": "Ja, einmal erlauben",
     "yesAllowAlways": "Ja, immer erlauben",
-    "yesAlwaysAllowTool": "Ja, Tool \"{{toolName}}\" vom Server \"{{serverName}}\" immer erlauben",
-    "yesAlwaysAllowServer": "Ja, alle Tools vom Server \"{{serverName}}\" immer erlauben",
-    "no": "Nein (Esc)"
+    "yesAlwaysAllowTool": "Ja, {{serverName}} / {{toolName}} immer erlauben",
+    "yesAlwaysAllowServer": "Ja, alle Tools von {{serverName}} immer erlauben",
+    "no": "Nein (Esc)",
+    "yesAlwaysAllowCommand": "Ja, {{command}} immer ausführen lassen",
+    "yesAlwaysAllowRead": "Ja, Dateien immer lesen lassen",
+    "yesAlwaysAllowEdit": "Ja, Dateien immer bearbeiten lassen",
+    "yesAlwaysAllowFetch": "Ja, Webinhalte immer abrufen lassen",
+    "yesAlwaysAllowBackendTool": "Ja, {{backend}} / {{toolName}} immer erlauben"
   },
   "fork": {
     "action": "Ab hier verzweigen",
@@ -97,5 +102,25 @@
   "requestDetails": "Anfragedetails:",
   "delivery": {
     "pending": "Ungelesen"
-  }
+  },
+  "permissionPersistenceUnavailable": "Dieser Vorgang unterstützt „Immer erlauben“ noch nicht. Eine Bestätigung ist jedes Mal erforderlich.",
+  "permissionRequiresCliInteraction": "Dieser Vorgang erfordert einen eigenen Interaktionsbildschirm und kann hier nicht bestätigt werden.",
+  "permissionTitle": {
+    "run": "{{target}} ausführen",
+    "read": "{{target}} lesen",
+    "edit": "{{target}} bearbeiten",
+    "image": "Bild {{target}} ansehen",
+    "glob": "Dateien suchen: {{target}}",
+    "grep": "Dateiinhalte durchsuchen: {{target}}",
+    "fetch": "Webinhalte abrufen",
+    "tool": "{{target}} aufrufen"
+  },
+  "permissionOperation": {
+    "execute": "Befehl",
+    "read": "Lesen",
+    "edit": "Bearbeiten",
+    "fetch": "Netzwerk",
+    "tool": "Werkzeug"
+  },
+  "permissionRequiresNamedCliInteraction": "Bestätigen Sie diesen Vorgang in {{agentName}}. Hier können Sie ihn nur ablehnen."
 }

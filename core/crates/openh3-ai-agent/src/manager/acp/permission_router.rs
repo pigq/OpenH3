@@ -1,6 +1,8 @@
 use crate::agent_runtime::AgentRuntime;
+use crate::approval::{ApprovalContext, fingerprint};
 use crate::error::AgentError;
 use crate::protocol::acp::{PermissionDecision, PermissionRequest};
+use crate::protocol::events::permission::{AcpPermissionEventData, AcpPermissionOptionData, AcpPermissionOptionKind};
 use crate::protocol::events::{AgentStreamEvent, permission_request_to_event_data};
 use agent_client_protocol::schema::v1::PermissionOptionKind as SdkPermissionOptionKind;
 use openh3_api_types::TEAM_MCP_SERVER_NAME;
@@ -15,8 +17,54 @@ use tracing::{debug, info};
 const AUTO_APPROVE_MCP_SERVERS: &[&str] = &[TEAM_MCP_SERVER_NAME];
 
 struct PendingPermission {
+    wire_id: String,
     responder: oneshot::Sender<PermissionDecision>,
     confirmation: Confirmation,
+    receipt: Option<Receipt>,
+    delivered: Option<oneshot::Receiver<bool>>,
+}
+
+#[derive(Clone)]
+struct Receipt {
+    key: String,
+    fingerprint: String,
+    allow_once: String,
+    reject_once: String,
+}
+
+impl Receipt {
+    fn for_request(request: &agent_client_protocol::schema::v1::RequestPermissionRequest, epoch: &str) -> Option<Self> {
+        // A bool can replay only a binary permission. Questions, approvals with multiple
+        // one-shot choices, and session-wide rejections retain their original option IDs.
+        let one = |kind| {
+            let mut offered = request.options.iter().filter(|o| o.kind == kind);
+            let option = offered.next()?;
+            offered.next().is_none().then(|| option.option_id.to_string())
+        };
+        if request
+            .tool_call
+            .fields
+            .raw_input
+            .as_ref()
+            .and_then(|i| i.get("questions"))
+            .is_some()
+        {
+            return None;
+        }
+        // agent-client-protocol-schema 1.5.0 v1/tool_call.rs:401: tool IDs are unique within a session.
+        let key = fingerprint(&(
+            epoch,
+            request.session_id.to_string(),
+            request.tool_call.tool_call_id.to_string(),
+        ))
+        .ok()?;
+        Some(Self {
+            key,
+            fingerprint: fingerprint(request).ok()?,
+            allow_once: one(SdkPermissionOptionKind::AllowOnce)?,
+            reject_once: one(SdkPermissionOptionKind::RejectOnce)?,
+        })
+    }
 }
 
 /// Routes ACP permission requests from the protocol layer to the user
@@ -25,6 +73,12 @@ struct PendingPermission {
 /// `closing` flag that prevents new requests from being routed after a
 /// graceful shutdown has started.
 pub struct PermissionRouter {
+    approvals: std::sync::OnceLock<ApprovalContext>,
+    answer_lock: Mutex<()>,
+    // A custom CLI can restart its own session and tool counters. Opaque ids are
+    // stable for recovery within this SDK connection; a new process is a new namespace.
+    epoch: String,
+    answered: StdMutex<std::collections::VecDeque<(String, String)>>,
     /// Receiver for permission requests from the protocol layer.
     permission_rx: Mutex<mpsc::Receiver<PermissionRequest>>,
     /// Pending ACP permission responders and recovery data keyed by tool call ID.
@@ -37,10 +91,18 @@ impl PermissionRouter {
     /// Create a new permission router.
     pub fn new(permission_rx: mpsc::Receiver<PermissionRequest>) -> Self {
         Self {
+            approvals: Default::default(),
+            answer_lock: Mutex::new(()),
+            epoch: uuid::Uuid::new_v4().to_string(),
+            answered: Default::default(),
             permission_rx: Mutex::new(permission_rx),
             pending_permissions: StdMutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn attach_approvals(&self, context: ApprovalContext) {
+        let _ = self.approvals.set(context);
     }
 
     /// Start the permission handler loop.
@@ -61,7 +123,8 @@ impl PermissionRouter {
             while let Some(perm_req) = rx.recv().await {
                 runtime.bump_activity();
 
-                let call_id = perm_req.request.tool_call.tool_call_id.to_string();
+                let wire_id = perm_req.request.tool_call.tool_call_id.to_string();
+                let mut call_id = wire_id.clone();
 
                 // Auto-approve team MCP tools without user interaction.
                 if let Some(option_id) = auto_approve_option_id(&perm_req.request) {
@@ -76,17 +139,75 @@ impl PermissionRouter {
                     continue;
                 }
 
-                let permission_event = permission_request_to_event_data(&perm_req.request);
+                let _decision = this.answer_lock.lock().await;
+                let receipt = this
+                    .approvals
+                    .get()
+                    .and_then(|_| Receipt::for_request(&perm_req.request, &this.epoch));
+                if let (Some(ctx), Some(row)) = (this.approvals.get(), receipt.as_ref())
+                    && let Ok(Some(allow)) = ctx.prior_decision(&row.key, &row.fingerprint).await
+                {
+                    let option_id = if allow {
+                        row.allow_once.clone()
+                    } else {
+                        row.reject_once.clone()
+                    };
+                    let _ = perm_req.response_tx.send(PermissionDecision::Selected { option_id });
+                    continue;
+                }
+                let mut permission_event = permission_request_to_event_data(&perm_req.request);
+                if this.approvals.get().is_some()
+                    && let AcpPermissionEventData::Request(card) = &mut permission_event
+                {
+                    // A replacement request can reuse the CLI's call id while carrying a different operation.
+                    // Never authorize it from a stale display of the original card.
+                    if let Ok(id) = fingerprint(&(&this.epoch, &perm_req.request)) {
+                        call_id = id;
+                        card.tool_call.tool_call_id.clone_from(&call_id);
+                    }
+                }
+                // ACP v1 provides display labels and a remember hint, but no typed authorization
+                // target. Keep genuine one-shot and rejection options without granting vendor-owned
+                // permissions that this Core user's Settings cannot revoke.
+                if let AcpPermissionEventData::Request(card) = &mut permission_event
+                    && card
+                        .options
+                        .iter()
+                        .any(|o| matches!(o.kind, AcpPermissionOptionKind::AllowAlways))
+                {
+                    card.options
+                        .retain(|o| !matches!(o.kind, AcpPermissionOptionKind::AllowAlways));
+                    if card.options.is_empty() {
+                        card.options.push(AcpPermissionOptionData {
+                            option_id: "openh3_cancel".to_owned(),
+                            name: "common.cancel".into(),
+                            kind: AcpPermissionOptionKind::RejectOnce,
+                            meta: None,
+                            params: None,
+                            approval_scope: None,
+                        });
+                    }
+                    let index = card
+                        .options
+                        .iter()
+                        .position(|o| matches!(o.kind, AcpPermissionOptionKind::AllowOnce))
+                        .unwrap_or(0);
+                    card.options[index].persistence_unavailable();
+                }
                 let confirmation = permission_event
                     .as_confirmation()
                     .expect("ACP permission events must be recoverable as confirmations");
 
                 let mut pending = this.pending_permissions.lock().unwrap();
+                pending.retain(|public_id, entry| public_id == &call_id || entry.wire_id != wire_id);
                 if let Some(previous) = pending.insert(
                     call_id.clone(),
                     PendingPermission {
+                        wire_id,
                         responder: perm_req.response_tx,
                         confirmation,
+                        receipt,
+                        delivered: perm_req.delivered,
                     },
                 ) {
                     let _ = previous.responder.send(PermissionDecision::Cancelled);
@@ -121,17 +242,93 @@ impl PermissionRouter {
     }
 
     /// Resolve a pending permission request with the user's selected option.
-    pub fn confirm(&self, call_id: &str, option_id: String, conversation_id: &str) -> Result<(), AgentError> {
-        let pending = self
+    pub async fn confirm_and_wait(&self, id: &str, option_id: String, conversation_id: &str) -> Result<(), AgentError> {
+        let _decision = self.answer_lock.lock().await;
+        if self
+            .answered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(call, option)| call == id && option == &option_id)
+        {
+            return Ok(());
+        }
+        let receipt = {
+            let pending = self.pending_permissions.lock().unwrap();
+            let entry = pending
+                .get(id)
+                .ok_or_else(|| AgentError::bad_request(format!("Pending ACP permission not found: {id}")))?;
+            if entry.responder.is_closed()
+                || !entry
+                    .confirmation
+                    .options
+                    .iter()
+                    .any(|o| o.value.as_str() == Some(&option_id))
+            {
+                return Err(AgentError::bad_request(
+                    "ACP permission expired or option was not offered",
+                ));
+            }
+            entry.receipt.clone()
+        };
+        if let (Some(ctx), Some(row)) = (self.approvals.get(), receipt)
+            && (option_id == row.allow_once || option_id == row.reject_once)
+        {
+            ctx.record_decision(&row.key, &row.fingerprint, option_id == row.allow_once, None)
+                .await
+                .map_err(|_| AgentError::internal("Could not save the permission decision"))?;
+        }
+        let delivered = self
             .pending_permissions
             .lock()
             .unwrap()
-            .remove(call_id)
+            .get_mut(id)
+            .and_then(|entry| entry.delivered.take());
+        self.confirm(id, option_id.clone(), conversation_id)?;
+        if let Some(delivered) = delivered
+            && !delivered.await.unwrap_or(false)
+        {
+            return Err(AgentError::bad_gateway(
+                "ACP responder did not accept the permission answer",
+            ));
+        }
+        let mut answered = self.answered.lock().unwrap();
+        if answered.len() == 128 {
+            answered.pop_front();
+        }
+        answered.push_back((id.to_owned(), option_id));
+        Ok(())
+    }
+
+    pub fn confirm(&self, call_id: &str, option_id: String, conversation_id: &str) -> Result<(), AgentError> {
+        let mut entries = self.pending_permissions.lock().unwrap();
+        let entry = entries
+            .get(call_id)
             .ok_or_else(|| AgentError::bad_request(format!("Pending ACP permission not found: {call_id}")))?;
+        if !entry
+            .confirmation
+            .options
+            .iter()
+            .any(|option| option.value.as_str() == Some(option_id.as_str()))
+        {
+            return Err(AgentError::bad_request(
+                "Option was not offered for this ACP permission",
+            ));
+        }
+        let pending = entries.remove(call_id).expect("validated entry remains locked");
 
         pending
             .responder
-            .send(PermissionDecision::Selected { option_id })
+            .send(
+                if option_id == "openh3_cancel"
+                    && pending.confirmation.options.len() == 1
+                    && pending.confirmation.options[0].label == "common.cancel"
+                {
+                    PermissionDecision::Cancelled
+                } else {
+                    PermissionDecision::Selected { option_id }
+                },
+            )
             .map_err(|_| AgentError::bad_request(format!("Pending ACP permission expired: {call_id}")))?;
 
         debug!(conversation_id = %conversation_id, call_id, "ACP permission response forwarded");
@@ -163,10 +360,13 @@ impl PermissionRouter {
         confirmation: Confirmation,
     ) {
         self.pending_permissions.lock().unwrap().insert(
-            call_id,
+            call_id.clone(),
             PendingPermission {
+                wire_id: call_id,
                 responder,
                 confirmation,
+                receipt: None,
+                delivered: None,
             },
         );
     }
@@ -282,6 +482,7 @@ mod tests {
 
     fn sample_confirmation(call_id: &str) -> Confirmation {
         Confirmation {
+            presentation: None,
             id: call_id.to_owned(),
             call_id: call_id.to_owned(),
             questions: None,
@@ -293,6 +494,8 @@ mod tests {
                 label: "Allow".to_owned(),
                 value: json!("allow_once"),
                 params: None,
+                approval_scope: None,
+                kind: None,
             }],
         }
     }
@@ -310,6 +513,92 @@ mod tests {
         assert_eq!(confirmations[0].id, "tool-1");
         assert_eq!(confirmations[0].call_id, "tool-1");
         assert_eq!(confirmations[0].description, "Write /tmp/current_time.txt");
+    }
+
+    #[test]
+    fn opaque_receipt_does_not_cross_process_reusing_session_and_call_id() {
+        let req = permission_request_with_title_and_raw_input(
+            "Read file",
+            None,
+            vec![allow_once_option("once"), reject_option("no")],
+        );
+        let first = Receipt::for_request(&req, "original-instance").unwrap();
+        let rebuilt = Receipt::for_request(&req, "new-instance").unwrap();
+        assert_ne!(first.key, rebuilt.key);
+        assert_eq!(first.fingerprint, rebuilt.fingerprint);
+    }
+
+    #[tokio::test]
+    async fn binary_acp_replay_is_idempotent_until_the_connection_is_rebuilt() {
+        let service = crate::approval::test_service("acp-conv").await;
+        let context = service
+            .for_user("system_default_user", "acp-conv", "acp:test")
+            .await
+            .unwrap();
+        for rebuilt in [false, true] {
+            let (send, receive) = mpsc::channel(2);
+            let router = Arc::new(PermissionRouter::new(receive));
+            router.attach_approvals(context.clone());
+            let runtime = AgentRuntime::new("acp-conv", "/tmp/workspace", 8);
+            let mut events = runtime.subscribe();
+            router.start(runtime);
+            let make = || {
+                permission_request_with_title_and_raw_input(
+                    "Read",
+                    None,
+                    vec![allow_once_option("ok"), reject_option("deny")],
+                )
+            };
+            let (response, result) = oneshot::channel();
+            send.send(PermissionRequest {
+                request: make(),
+                response_tx: response,
+                delivered: None,
+            })
+            .await
+            .unwrap();
+            let AgentStreamEvent::AcpPermission(event) = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected prompt")
+            };
+            let id = event.as_confirmation().unwrap().call_id;
+            assert_eq!(router.get_confirmations()[0].call_id, id);
+            router.confirm_and_wait(&id, "ok".into(), "acp-conv").await.unwrap();
+            router.confirm_and_wait(&id, "ok".into(), "acp-conv").await.unwrap();
+            assert!(matches!(result.await.unwrap(),PermissionDecision::Selected{option_id} if option_id=="ok"));
+            if !rebuilt {
+                let (response, replay) = oneshot::channel();
+                send.send(PermissionRequest {
+                    request: make(),
+                    response_tx: response,
+                    delivered: None,
+                })
+                .await
+                .unwrap();
+                assert!(
+                    matches!(tokio::time::timeout(Duration::from_secs(2),replay).await.unwrap().unwrap(),PermissionDecision::Selected{option_id} if option_id=="ok")
+                );
+                assert!(router.get_confirmations().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn unoffered_choice_keeps_the_active_request_pending() {
+        let (_tx, rx) = mpsc::channel(1);
+        let router = PermissionRouter::new(rx);
+        let (response_tx, mut response_rx) = oneshot::channel();
+        router.insert_pending_for_test("tool-1".into(), response_tx, sample_confirmation("tool-1"));
+
+        assert!(router.confirm("tool-1", "unoffered".into(), "conv-1").is_err());
+        assert_eq!(router.get_confirmations().len(), 1);
+        assert!(matches!(
+            response_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
     }
 
     #[test]
@@ -478,6 +767,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn opaque_vendor_scopes_are_removed_from_live_and_recovered_options() {
+        let (permission_tx, permission_rx) = mpsc::channel(1);
+        let router = Arc::new(PermissionRouter::new(permission_rx));
+        let runtime = AgentRuntime::new("conv-1", "/tmp/workspace", 8);
+        let mut event_rx = runtime.subscribe();
+        router.start(runtime);
+        let request = permission_request_with_title_and_raw_input(
+            "Vendor file approval",
+            None,
+            vec![
+                allow_once_option("just_this"),
+                allow_always_option("file_scope"),
+                reject_option("deny"),
+            ],
+        );
+        let (response_tx, mut response_rx) = oneshot::channel();
+        permission_tx
+            .send(PermissionRequest {
+                request,
+                response_tx,
+                delivered: None,
+            })
+            .await
+            .unwrap();
+        let AgentStreamEvent::AcpPermission(event) = event_rx.recv().await.unwrap() else {
+            panic!("expected permission")
+        };
+        let live = event.as_confirmation().unwrap();
+        let recovered = router.get_confirmations().pop().unwrap();
+        for confirmation in [&live, &recovered] {
+            assert_eq!(
+                confirmation
+                    .options
+                    .iter()
+                    .map(|o| o.value.as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["just_this", "deny"]
+            );
+        }
+        assert!(router.confirm(&live.call_id, "file_scope".into(), "conv-1").is_err());
+        router.confirm(&live.call_id, "just_this".into(), "conv-1").unwrap();
+        assert!(
+            matches!(response_rx.try_recv(), Ok(PermissionDecision::Selected { option_id }) if option_id == "just_this")
+        );
+    }
+
+    #[tokio::test]
     async fn start_routes_permission_request_and_exposes_recoverable_confirmation() {
         let (permission_tx, permission_rx) = mpsc::channel(1);
         let router = Arc::new(PermissionRouter::new(permission_rx));
@@ -503,7 +839,11 @@ mod tests {
         let (response_tx, mut response_rx) = oneshot::channel();
 
         permission_tx
-            .send(PermissionRequest { request, response_tx })
+            .send(PermissionRequest {
+                request,
+                response_tx,
+                delivered: None,
+            })
             .await
             .expect("permission request should be accepted");
 
@@ -549,7 +889,11 @@ mod tests {
         let (response_tx, response_rx) = oneshot::channel();
 
         permission_tx
-            .send(PermissionRequest { request, response_tx })
+            .send(PermissionRequest {
+                request,
+                response_tx,
+                delivered: None,
+            })
             .await
             .expect("permission request should be accepted");
 

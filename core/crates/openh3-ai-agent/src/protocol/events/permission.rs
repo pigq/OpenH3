@@ -34,6 +34,9 @@ pub struct AcpPermissionToolCall {
     pub status: Option<AcpToolCallStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Sanitized consent disclosure supplied by the permission protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<AcpToolCallKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,8 +56,32 @@ pub struct AcpPermissionOptionData {
     pub option_id: String,
     pub name: String,
     pub kind: AcpPermissionOptionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_scope: Option<openh3_common::approval::ApprovalScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<std::collections::HashMap<String, String>>,
     #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<SdkMeta>,
+}
+
+impl AcpPermissionOptionData {
+    pub(crate) fn remember(id: &str, scope: openh3_common::approval::ApprovalScope) -> Self {
+        Self {
+            option_id: id.to_owned(),
+            name: scope.label().to_owned(),
+            kind: AcpPermissionOptionKind::AllowAlways,
+            params: Some(scope.params()),
+            approval_scope: Some(scope),
+            meta: None,
+        }
+    }
+
+    pub(crate) fn persistence_unavailable(&mut self) {
+        self.params.get_or_insert_with(Default::default).insert(
+            "persistenceUnavailable".into(),
+            "messages.permissionPersistenceUnavailable".into(),
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -78,6 +105,7 @@ impl AcpPermissionEventData {
 impl AcpPermissionRequestData {
     pub fn to_confirmation(&self) -> Confirmation {
         Confirmation {
+            presentation: None,
             id: self.tool_call.tool_call_id.clone(),
             call_id: self.tool_call.tool_call_id.clone(),
             title: self.tool_call.title.clone(),
@@ -91,9 +119,14 @@ impl AcpPermissionRequestData {
             // empty description simply omits the line.
             description: self
                 .tool_call
-                .raw_input
-                .as_ref()
-                .and_then(|raw| raw.get("description").and_then(Value::as_str))
+                .description
+                .as_deref()
+                .or_else(|| {
+                    self.tool_call
+                        .raw_input
+                        .as_ref()
+                        .and_then(|raw| raw.get("description").and_then(Value::as_str))
+                })
                 .map(ToOwned::to_owned)
                 .unwrap_or_default(),
             command_type: self.tool_call.kind.map(|kind| match kind {
@@ -128,9 +161,22 @@ impl AcpPermissionRequestData {
                 .map(|opt| ConfirmationOption {
                     label: opt.name.clone(),
                     value: Value::String(opt.option_id.clone()),
-                    params: None,
+                    params: opt.params.clone(),
+                    kind: Some(opt.kind.into()),
+                    approval_scope: opt.approval_scope.clone(),
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<AcpPermissionOptionKind> for openh3_common::approval::ConfirmationOptionKind {
+    fn from(kind: AcpPermissionOptionKind) -> Self {
+        match kind {
+            AcpPermissionOptionKind::AllowOnce => Self::AllowOnce,
+            AcpPermissionOptionKind::AllowAlways => Self::AllowAlways,
+            AcpPermissionOptionKind::RejectOnce => Self::RejectOnce,
+            AcpPermissionOptionKind::RejectAlways => Self::RejectAlways,
         }
     }
 }
@@ -144,6 +190,7 @@ mod to_confirmation_tests {
         AcpPermissionRequestData {
             session_id: "s1".into(),
             tool_call: AcpPermissionToolCall {
+                description: None,
                 tool_call_id: "call-1".into(),
                 status: None,
                 title: Some("Ask user 1 question".into()),

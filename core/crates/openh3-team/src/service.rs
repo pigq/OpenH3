@@ -3125,7 +3125,7 @@ impl TeamSessionService {
             .await?;
 
         for agent in &team.agents {
-            let mode_applied = match self.task_manager.get_task(&agent.conversation_id) {
+            let mode_applied = match self.task_manager.get_task_for_user(user_id, &agent.conversation_id) {
                 Some(instance) => match set_active_agent_session_mode(&instance, mode).await {
                     Ok(()) => true,
                     Err(e) => {

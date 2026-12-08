@@ -50,6 +50,7 @@ export function hasPermissionMessageForCallId(list: TMessage[], callId: string):
   return list.some(
     (message) =>
       (message.type === 'permission' && message.content?.call_id === callId) ||
+      (message.type === 'acp_permission' && message.content?.tool_call?.tool_call_id === callId) ||
       (message.type === 'ask' && message.content?.request_id === callId)
   );
 }
@@ -61,6 +62,10 @@ export function removePermissionMessage(list: TMessage[], target: { id?: string;
       if (target.id && message.content.request_id === target.id) return false;
       if (target.call_id && message.content.request_id === target.call_id) return false;
       return true;
+    }
+    if (message.type === 'acp_permission') {
+      const callId = message.content?.tool_call?.tool_call_id;
+      return !(callId && (callId === target.id || callId === target.call_id));
     }
     if (message.type !== 'permission') return true;
     if (target.id && message.content.id === target.id) return false;
@@ -79,6 +84,7 @@ export function usePendingConfirmationsRecovery(conversation_id: string) {
   useEffect(() => {
     if (!conversation_id) return;
     let cancelled = false;
+    const resolvedIds = new Set<string>();
 
     void ipcBridge.conversation.confirmation.list
       .invoke({ conversation_id })
@@ -87,6 +93,7 @@ export function usePendingConfirmationsRecovery(conversation_id: string) {
         updateMessageList((list) => {
           let next = list;
           for (const confirmation of confirmations ?? []) {
+            if (resolvedIds.has(confirmation.id)) continue;
             if (hasPermissionMessageForCallId(next, confirmation.call_id)) continue;
             next = next.concat(buildPendingConfirmationMessage(conversation_id, confirmation));
           }
@@ -102,6 +109,7 @@ export function usePendingConfirmationsRecovery(conversation_id: string) {
 
     const off = ipcBridge.conversation.confirmation.remove.on((event) => {
       if (event.conversation_id !== conversation_id) return;
+      resolvedIds.add(event.id);
       updateMessageList((list) => removePermissionMessage(list, { id: event.id, call_id: event.id }));
     });
 

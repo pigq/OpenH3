@@ -79,9 +79,14 @@
     "allowMCPTool": "Дозволити виконання інструменту MCP «{{toolName}}» із сервера «{{serverName}}»?",
     "yesAllowOnce": "Так, дозволити один раз",
     "yesAllowAlways": "Так, дозволити завжди",
-    "yesAlwaysAllowTool": "Так, завжди дозволяти інструмент «{{toolName}}» із сервера «{{serverName}}»",
-    "yesAlwaysAllowServer": "Так, завжди дозволяти всі інструменти із сервера «{{serverName}}»",
-    "no": "Ні (esc)"
+    "yesAlwaysAllowTool": "Так, завжди дозволяти {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Так, завжди дозволяти всі інструменти {{serverName}}",
+    "no": "Ні (esc)",
+    "yesAlwaysAllowCommand": "Так, завжди дозволяти запуск {{command}}",
+    "yesAlwaysAllowRead": "Так, завжди дозволяти читання файлів",
+    "yesAlwaysAllowEdit": "Так, завжди дозволяти редагування файлів",
+    "yesAlwaysAllowFetch": "Так, завжди дозволяти отримання вебвмісту",
+    "yesAlwaysAllowBackendTool": "Так, завжди дозволяти {{backend}} / {{toolName}}"
   },
   "copyLastOutput": {
     "empty": "No response to copy yet"
@@ -103,5 +108,25 @@
   "requestDetails": "Деталі запиту:",
   "delivery": {
     "pending": "Непрочитано"
-  }
+  },
+  "permissionPersistenceUnavailable": "Ця операція поки не підтримує «Завжди дозволяти». Підтвердження потрібне щоразу.",
+  "permissionRequiresCliInteraction": "Для цієї операції потрібен спеціальний екран взаємодії. Тут її підтвердити неможливо.",
+  "permissionTitle": {
+    "run": "Виконати {{target}}",
+    "read": "Прочитати {{target}}",
+    "edit": "Редагувати {{target}}",
+    "image": "Переглянути зображення {{target}}",
+    "glob": "Знайти файли {{target}}",
+    "grep": "Пошук у вмісті файлів: {{target}}",
+    "fetch": "Отримати вміст вебсторінки",
+    "tool": "Викликати {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Команда",
+    "read": "Читання",
+    "edit": "Редагування",
+    "fetch": "Мережа",
+    "tool": "Інструмент"
+  },
+  "permissionRequiresNamedCliInteraction": "Підтвердьте цю операцію в {{agentName}}. Тут її можна лише відхилити."
 }

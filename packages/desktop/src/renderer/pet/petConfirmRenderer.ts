@@ -5,6 +5,7 @@
  */
 
 import { applyTheme } from '@/renderer/utils/theme/applyTheme';
+import { isAlwaysPermissionValue, type PermissionOptionKind } from '@/common/chat/approval/approvalTypes';
 
 interface IConfirmation<Option = any> {
   title?: string;
@@ -16,6 +17,7 @@ interface IConfirmation<Option = any> {
     label: string;
     value: Option;
     params?: Record<string, string>;
+    kind?: PermissionOptionKind;
   }>;
   command_type?: string;
   conversation_id: string;
@@ -27,6 +29,11 @@ const optionsEl = document.getElementById('options')!;
 
 let currentConfirmation: IConfirmation | null = null;
 let msgId = '';
+
+const isRejectOption = (option: IConfirmation['options'][number]): boolean =>
+  option.kind === 'reject_once' ||
+  option.kind === 'reject_always' ||
+  ['cancel', 'deny', 'reject', 'reject_once', 'reject_always'].includes(option.value);
 
 /**
  * Render confirmation UI.
@@ -48,17 +55,20 @@ function renderConfirmation(confirmation: IConfirmation): void {
 
   // Render options — shortcut badge before label (matches the main confirmation message style)
   optionsEl.innerHTML = '';
+  const manualInteraction = confirmation.options.some((option) => option.params?.manualInteraction === 'true');
   confirmation.options.forEach((option, index) => {
     const btn = document.createElement('div');
     btn.className = 'option-btn';
 
     // Determine shortcut hint using option.value (stable across locales)
     let shortcut = '';
-    if (index === 0) {
+    if (manualInteraction) {
+      shortcut = isRejectOption(option) ? 'Esc' : '';
+    } else if (index === 0) {
       shortcut = 'Enter';
     } else if (option.value === 'cancel' || option.value === 'deny') {
       shortcut = 'Esc';
-    } else if (option.value === 'proceed_always') {
+    } else if (option.kind === 'allow_always' || isAlwaysPermissionValue(option.value)) {
       shortcut = 'A';
     } else if (option.value === 'proceed_once') {
       shortcut = 'Y';
@@ -73,7 +83,7 @@ function renderConfirmation(confirmation: IConfirmation): void {
     const labelSpan = document.createElement('span');
     labelSpan.textContent = option.label;
 
-    btn.appendChild(shortcutSpan);
+    if (shortcut) btn.appendChild(shortcutSpan);
     btn.appendChild(labelSpan);
 
     btn.addEventListener('click', () => {
@@ -105,6 +115,13 @@ function respond(value: any): void {
  */
 document.addEventListener('keydown', (e: KeyboardEvent) => {
   if (!currentConfirmation) return;
+  if (
+    currentConfirmation.options.some((option) => option.params?.manualInteraction === 'true') &&
+    (['Enter', 'y', 'Y', 'a', 'A'].includes(e.key) || /^[1-9]$/.test(e.key))
+  ) {
+    e.preventDefault();
+    return;
+  }
 
   // Enter: first option
   if (e.key === 'Enter') {
@@ -118,7 +135,7 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
   // Escape: find cancel option
   if (e.key === 'Escape') {
     e.preventDefault();
-    const cancelOption = currentConfirmation.options.find((opt) => opt.value === 'cancel' || opt.value === 'deny');
+    const cancelOption = currentConfirmation.options.find(isRejectOption);
     if (cancelOption) {
       respond(cancelOption.value);
     }
@@ -128,7 +145,9 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
   // A: always allow
   if (e.key === 'a' || e.key === 'A') {
     e.preventDefault();
-    const alwaysOption = currentConfirmation.options.find((opt) => opt.value === 'proceed_always');
+    const alwaysOption = currentConfirmation.options.find(
+      (opt) => opt.kind === 'allow_always' || isAlwaysPermissionValue(opt.value)
+    );
     if (alwaysOption) {
       respond(alwaysOption.value);
     }
@@ -148,7 +167,7 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
   // N: no/deny
   if (e.key === 'n' || e.key === 'N') {
     e.preventDefault();
-    const noOption = currentConfirmation.options.find((opt) => opt.value === 'cancel' || opt.value === 'deny');
+    const noOption = currentConfirmation.options.find(isRejectOption);
     if (noOption) {
       respond(noOption.value);
     }

@@ -76,9 +76,14 @@
     "allowMCPTool": "Autoriser l'exécution de l'outil MCP \"{{toolName}}\" du serveur \"{{serverName}}\" ?",
     "yesAllowOnce": "Oui, autoriser une fois",
     "yesAllowAlways": "Oui, toujours autoriser",
-    "yesAlwaysAllowTool": "Oui, toujours autoriser l'outil \"{{toolName}}\" du serveur \"{{serverName}}\"",
-    "yesAlwaysAllowServer": "Oui, toujours autoriser tous les outils du serveur \"{{serverName}}\"",
-    "no": "Non (Échap)"
+    "yesAlwaysAllowTool": "Oui, toujours autoriser {{serverName}} / {{toolName}}",
+    "yesAlwaysAllowServer": "Oui, toujours autoriser tous les outils de {{serverName}}",
+    "no": "Non (Échap)",
+    "yesAlwaysAllowCommand": "Oui, toujours autoriser l’exécution de {{command}}",
+    "yesAlwaysAllowRead": "Oui, toujours autoriser la lecture des fichiers",
+    "yesAlwaysAllowEdit": "Oui, toujours autoriser la modification des fichiers",
+    "yesAlwaysAllowFetch": "Oui, toujours autoriser la récupération de contenu web",
+    "yesAlwaysAllowBackendTool": "Oui, toujours autoriser {{backend}} / {{toolName}}"
   },
   "fork": {
     "action": "Bifurquer à partir d'ici",
@@ -97,5 +102,25 @@
   "requestDetails": "Détails de la demande :",
   "delivery": {
     "pending": "Non lu"
-  }
+  },
+  "permissionPersistenceUnavailable": "Cette opération ne prend pas encore en charge « Toujours autoriser ». Une confirmation est nécessaire à chaque fois.",
+  "permissionRequiresCliInteraction": "Cette opération nécessite un écran d’interaction dédié et ne peut pas être confirmée ici.",
+  "permissionTitle": {
+    "run": "Exécuter {{target}}",
+    "read": "Lire {{target}}",
+    "edit": "Modifier {{target}}",
+    "image": "Afficher l’image {{target}}",
+    "glob": "Rechercher des fichiers {{target}}",
+    "grep": "Rechercher dans les fichiers {{target}}",
+    "fetch": "Récupérer du contenu web",
+    "tool": "Appeler {{target}}"
+  },
+  "permissionOperation": {
+    "execute": "Commande",
+    "read": "Lecture",
+    "edit": "Modification",
+    "fetch": "Réseau",
+    "tool": "Outil"
+  },
+  "permissionRequiresNamedCliInteraction": "Confirmez cette opération dans {{agentName}}. Vous pouvez uniquement la refuser ici."
 }

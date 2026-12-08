@@ -238,14 +238,29 @@ async fn execute_single(
     )
 }
 
+/// Optional host policy evaluated after the engine's mode and capability gates.
+#[async_trait::async_trait]
+pub trait ApprovalLookup: Send + Sync {
+    async fn decision(
+        &self,
+        msg_id: &str,
+        call_id: &str,
+        occurrence: &str,
+        tool: &ToolInfo,
+    ) -> Option<ToolApprovalResult>;
+    fn emit_request(&self, msg_id: &str, call_id: &str, occurrence: &str, tool: &ToolInfo) -> std::io::Result<()>;
+}
+
 /// Execute tool calls with JSON stream protocol approval flow
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_tool_calls_with_approval(
     registry: &ToolRegistry,
     tool_calls: &[ContentBlock],
     approval_manager: &Arc<ToolApprovalManager>,
+    policy: Option<&dyn ApprovalLookup>,
     writer: &Arc<dyn ProtocolEmitter>,
     msg_id: &str,
+    round_id: &str,
     auto_approve: bool,
     allow_list: &[String],
     mut hooks: Option<&mut HookEngine>,
@@ -256,7 +271,7 @@ pub async fn execute_tool_calls_with_approval(
     let mut modifiers = Vec::new();
     let mut follow_up_blocks = Vec::new();
 
-    for call in tool_calls {
+    for (index, call) in tool_calls.iter().enumerate() {
         let ContentBlock::ToolUse { id, name, input, .. } = call else {
             continue;
         };
@@ -271,20 +286,38 @@ pub async fn execute_tool_calls_with_approval(
             && !approval_manager.is_auto_approved(&category.to_string());
 
         if needs_approval {
-            // Emit tool_request and wait for approval
-            let _ = writer.emit(&ProtocolEvent::ToolRequest {
-                msg_id: msg_id.to_string(),
-                call_id: id.clone(),
-                tool: ToolInfo {
-                    name: name.clone(),
-                    category,
-                    args: input.clone(),
-                    description,
-                },
-            });
-
-            let rx = approval_manager.request_approval(id, &category);
-            match rx.await {
+            let tool = ToolInfo {
+                name: name.clone(),
+                category,
+                args: input.clone(),
+                description,
+            };
+            let occurrence = format!("{round_id}:{index}");
+            let saved = match policy {
+                Some(policy) => policy.decision(msg_id, id, &occurrence, &tool).await,
+                None => None,
+            };
+            let answer = match saved {
+                Some(decision) => Ok(decision),
+                None => {
+                    // The emitter may answer synchronously. Install the waiter first.
+                    let rx = approval_manager.request_approval(id, &category);
+                    let emitted = match policy {
+                        Some(policy) => policy.emit_request(msg_id, id, &occurrence, &tool),
+                        None => writer.emit(&ProtocolEvent::ToolRequest {
+                            msg_id: msg_id.to_owned(),
+                            call_id: id.clone(),
+                            tool,
+                        }),
+                    };
+                    if emitted.is_err() {
+                        approval_manager.drop_pending(id);
+                        return Err(ExecutionControl::Quit);
+                    }
+                    rx.await
+                }
+            };
+            match answer {
                 Ok(ToolApprovalResult::Approved) => { /* continue to execute */ }
                 Ok(ToolApprovalResult::Denied { reason }) => {
                     let _ = writer.emit(&ProtocolEvent::ToolCancelled {

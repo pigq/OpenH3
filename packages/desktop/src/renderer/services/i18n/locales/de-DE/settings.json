@@ -1756,5 +1756,22 @@
     "topUp": "Aufladen",
     "recentActivity": "Letzte Aktivität",
     "viewAllActivity": "Alle Aktivitäten anzeigen"
+  },
+  "rememberedApprovals": {
+    "title": "Gespeicherte Genehmigungen",
+    "description": "Wenn Sie bei einer Berechtigungsanfrage „Immer erlauben“ wählen, wird die Freigabe hier für alle Gespräche gespeichert. Entfernen wirkt sofort; bei der nächsten Anfrage wird erneut gefragt.",
+    "remove": "Entfernen",
+    "empty": "Noch keine gespeicherten Freigaben. Wählen Sie bei einer Berechtigungsanfrage „Immer erlauben“, damit die Freigabe hier erscheint.",
+    "loadFailed": "Gespeicherte Genehmigungen konnten nicht geladen werden.",
+    "removeFailed": "Diese Genehmigung konnte nicht entfernt werden. Versuchen Sie es erneut.",
+    "scope": {
+      "command": "{{command}} ausführen",
+      "read": "Dateien lesen",
+      "edit": "Dateien bearbeiten",
+      "fetch": "Webinhalte abrufen",
+      "mcpTool": "MCP-Werkzeug: {{serverName}} / {{toolName}}",
+      "mcpServer": "MCP-Server: alle Werkzeuge von {{serverName}}",
+      "tool": "Werkzeug: {{backend}} / {{toolName}}"
+    }
   }
 }

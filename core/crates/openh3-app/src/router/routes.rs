@@ -296,6 +296,16 @@ pub fn create_router_with_all_state(services: &AppServices, states: ModuleStates
     let agent_authenticated =
         agent_routes(states.agent).route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
+    // Approval management is a user control surface. Conversation helper tokens are per-runtime.
+    let approvals_authenticated = openh3_ai_agent::routes::approval::approval_routes(services.approvals.clone())
+        .route_layer(from_fn_with_state(
+            AuthState {
+                runtime_token_verifier: None,
+                ..auth_mw_state.clone()
+            },
+            auth_middleware,
+        ));
+
     // Connection test routes (Bedrock, Gemini) protected by auth middleware
     let connection_test_authenticated = connection_test_routes(states.connection_test)
         .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
@@ -423,6 +433,7 @@ pub fn create_router_with_all_state(services: &AppServices, states: ModuleStates
         .merge(conversation_ops_authenticated)
         .merge(remote_agent_authenticated)
         .merge(agent_authenticated)
+        .merge(approvals_authenticated)
         .merge(connection_test_authenticated)
         .merge(file_authenticated)
         .merge(project_authenticated)

@@ -251,6 +251,7 @@ export type IMessageToolCall = IMessage<
 type IMessageToolGroupConfirmationDetailsBase<Type, Extra extends Record<string, any>> = {
   type: Type;
   title: string;
+  options?: IConfirmation<string>['options'];
 } & Extra;
 
 export type IMessageToolGroup = IMessage<
@@ -456,6 +457,7 @@ export type TMessage =
 
 // 统一所有需要用户交互的用户类型
 export interface IConfirmation<Option extends any = any> {
+  presentation?: import('./approval/approvalTypes').ConfirmationPresentation;
   title?: string;
   id: string;
   action?: string;
@@ -465,6 +467,8 @@ export interface IConfirmation<Option extends any = any> {
     label: string;
     value: Option;
     params?: Record<string, string>; // Translation interpolation parameters
+    kind?: import('./approval/approvalTypes').PermissionOptionKind;
+    approval_scope?: import('./approval/approvalTypes').ApprovalScope;
   }>;
   /** AskUserQuestion recovery: the bare questions[] payload — when present the
    *  recovery path rebuilds the real question card instead of a permission card. */

@@ -138,7 +138,12 @@ pub fn conversation_routes(state: ConversationRouterState) -> Router {
         .route("/api/conversations/{id}/active-lease", post(active_lease))
         // Confirmation system
         .route("/api/conversations/{id}/confirmations", get(list_confirmations))
-        .route("/api/conversations/{id}/confirmations/{callId}/confirm", post(confirm))
+        .route(
+            "/api/conversations/{id}/confirmations/{callId}/confirm",
+            post(confirm).layer(axum::middleware::from_fn(
+                openh3_auth::middleware::require_user_interaction,
+            )),
+        )
         .route("/api/conversations/{id}/asks/{requestId}/answer", post(answer_ask))
         .route("/api/conversations/{id}/approvals/check", get(check_approval))
         .route("/api/conversations/active-count", get(active_count))

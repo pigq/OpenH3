@@ -886,7 +886,9 @@ impl SessionBackend for AntigravitySessionBackend {
                 let entry = self.pending.lock().await.remove(&request_id);
                 match entry {
                     Some(p) => {
-                        let _ = p.answer.send(decision);
+                        p.answer
+                            .send(decision)
+                            .map_err(|_| BackendError::Transport("permission expired".into()))?;
                         self.emit(
                             self.turn_gen.load(Ordering::SeqCst),
                             SessionEvent::PermissionResolved {
@@ -898,7 +900,7 @@ impl SessionBackend for AntigravitySessionBackend {
                     // Already resolved (double click, or the turn ended and
                     // drained it). Accept it so the caller does not surface an
                     // error for a harmless race.
-                    None => tracing::debug!(request_id = %request_id, "antigravity: permission already resolved"),
+                    None => return Err(BackendError::Transport("no pending permission".into())),
                 }
                 Ok(CommandReceipt {
                     accepted: true,
@@ -1700,8 +1702,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn answering_an_unknown_request_is_not_an_error() {
-        // Double-click, or an answer racing the turn's own drain.
+    async fn answering_an_expired_request_does_not_claim_delivery() {
         let b = backend_for_permissions().await;
         b.dispatch(Command::AnswerPermission {
             request_id: "agy-perm-does-not-exist".into(),
@@ -1710,7 +1711,7 @@ mod tests {
             answers: Vec::new(),
         })
         .await
-        .expect("a resolved-twice answer must not surface an error");
+        .expect_err("an expired hook cannot receive the user's decision");
     }
 
     #[tokio::test]

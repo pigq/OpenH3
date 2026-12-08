@@ -114,6 +114,7 @@ fn build_initialize_request() -> InitializeRequest {
 
 /// A pending permission request from the agent, awaiting user decision.
 pub struct PermissionRequest {
+    pub delivered: Option<oneshot::Receiver<bool>>,
     /// Raw ACP permission request as defined by the SDK schema.
     pub request: RequestPermissionRequest,
     /// Channel to send the user's decision back to the SDK responder.
@@ -841,7 +842,16 @@ async fn handle_permission_request(
 
     let (response_tx, response_rx) = oneshot::channel();
 
-    if event_tx.send(PermissionRequest { request, response_tx }).await.is_err() {
+    let (delivery, delivered) = oneshot::channel();
+    if event_tx
+        .send(PermissionRequest {
+            request,
+            response_tx,
+            delivered: Some(delivered),
+        })
+        .await
+        .is_err()
+    {
         warn!("Permission channel closed, cancelling request");
         let _ = responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
         return;
@@ -857,7 +867,7 @@ async fn handle_permission_request(
     };
 
     log_client_response("session/request_permission", &json_str(&response));
-    let _ = responder.respond(response);
+    let _ = delivery.send(responder.respond(response).is_ok());
 }
 
 /// Convert a registry exit into the wire `TerminalExitStatus`.

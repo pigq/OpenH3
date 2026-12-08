@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod approval;
 pub mod availability;
 pub mod custom;
 pub mod managed;

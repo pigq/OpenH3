@@ -69,6 +69,7 @@ mod tests_set_config {
             current_session: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -447,6 +448,7 @@ mod tests_phase6 {
             current_session: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -734,6 +736,7 @@ mod tests_compact {
             current_session: None,
             output,
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config,
             compact_state,
@@ -1490,6 +1493,7 @@ mod tests_plan_mode {
             current_session: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -1712,6 +1716,7 @@ mod tests_handle_command {
             current_session: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config: CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -2739,6 +2744,7 @@ mod tests_tool_policy_enforcement {
             current_session: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
+            approval_lookup: None,
             protocol_writer: None,
             compact_config: Default::default(),
             compact_state: CompactState::new(),
@@ -2799,7 +2805,7 @@ mod tests_tool_policy_enforcement {
         let mut engine = make_engine(Arc::clone(&read_executions), Arc::clone(&exec_executions));
         let calls = vec![tool_use("denied", "ExecCommand"), tool_use("allowed", "Read")];
 
-        let output = engine.execute_tool_round(&calls).await.unwrap();
+        let output = engine.execute_tool_round(&calls, 1).await.unwrap();
 
         assert_eq!(exec_executions.load(Ordering::SeqCst), 0);
         assert_eq!(read_executions.load(Ordering::SeqCst), 1);

@@ -38,8 +38,21 @@ pub async fn resolve_session_mcp_servers(
     user_id: &str,
     selected_ids: Option<&[String]>,
     conversation_id: &str,
-    _broadcaster: Arc<dyn EventBroadcaster>,
+    broadcaster: Arc<dyn EventBroadcaster>,
 ) -> Vec<SessionMcpServer> {
+    resolve_with_identities(repo, user_id, selected_ids, conversation_id, broadcaster)
+        .await
+        .0
+}
+
+/// Capture identities from the very rows that produced the selected launch configuration.
+pub(crate) async fn resolve_with_identities(
+    repo: &dyn IMcpServerRepository,
+    user_id: &str,
+    selected_ids: Option<&[String]>,
+    conversation_id: &str,
+    _broadcaster: Arc<dyn EventBroadcaster>,
+) -> (Vec<SessionMcpServer>, std::collections::HashMap<String, String>) {
     let rows_result = match selected_ids {
         Some(ids) => repo.list_by_ids_any(user_id, ids).await,
         None => repo.list(user_id).await,
@@ -48,11 +61,12 @@ pub async fn resolve_session_mcp_servers(
         Ok(r) => r,
         Err(err) => {
             warn!(conversation_id, error = %err, "mcp_resolve: list() failed; skipping injection");
-            return Vec::new();
+            return Default::default();
         }
     };
 
     let mut servers = Vec::with_capacity(rows.len());
+    let mut identities = std::collections::HashMap::new();
     for row in rows {
         let selected = selected_ids
             .map(|ids| ids.iter().any(|id| id == &row.id))
@@ -64,7 +78,12 @@ pub async fn resolve_session_mcp_servers(
             continue;
         }
         match row_to_session_mcp_server(&row).await {
-            Ok(server) => servers.push(server),
+            Ok(server) => {
+                if let Some(identity) = crate::approval::mcp_server_identity(&row) {
+                    identities.insert(server.name.clone(), identity);
+                }
+                servers.push(server);
+            }
             Err(err) => {
                 warn!(
                     conversation_id,
@@ -84,7 +103,8 @@ pub async fn resolve_session_mcp_servers(
             "mcp_resolve: resolved user MCP servers"
         );
     }
-    servers
+    identities.retain(|name, _| servers.iter().filter(|server| server.name == *name).count() == 1);
+    (servers, identities)
 }
 
 /// Parse one `McpServerRow` into a neutral `SessionMcpServer`, resolving the stdio

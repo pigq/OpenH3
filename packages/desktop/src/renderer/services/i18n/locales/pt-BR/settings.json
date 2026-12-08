@@ -1759,5 +1759,22 @@
     "topUp": "Recarregar",
     "recentActivity": "Atividade recente",
     "viewAllActivity": "Ver toda a atividade"
+  },
+  "rememberedApprovals": {
+    "title": "Aprovações lembradas",
+    "description": "Ao escolher “Sempre permitir” em uma solicitação de permissão, a autorização é salva aqui para todas as conversas. A remoção tem efeito imediato, e a próxima solicitação pedirá confirmação novamente.",
+    "remove": "Remover",
+    "empty": "Ainda não há autorizações salvas. Escolha “Sempre permitir” em uma solicitação de permissão para vê-la aqui.",
+    "loadFailed": "Não foi possível carregar as aprovações.",
+    "removeFailed": "Não foi possível remover esta aprovação. Tente novamente.",
+    "scope": {
+      "command": "Executar {{command}}",
+      "read": "Ler arquivos",
+      "edit": "Editar arquivos",
+      "fetch": "Obter conteúdo da web",
+      "mcpTool": "Ferramenta MCP: {{serverName}} / {{toolName}}",
+      "mcpServer": "Servidor MCP: todas as ferramentas de {{serverName}}",
+      "tool": "Ferramenta: {{backend}} / {{toolName}}"
+    }
   }
 }

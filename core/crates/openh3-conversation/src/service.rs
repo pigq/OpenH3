@@ -896,9 +896,9 @@ impl ConversationService {
         )
     }
 
-    pub(crate) fn task(&self, conversation_id: &str) -> Result<AgentInstance, ConversationError> {
+    pub(crate) fn task(&self, user_id: &str, conversation_id: &str) -> Result<AgentInstance, ConversationError> {
         self.task_manager
-            .get_task(conversation_id)
+            .get_task_for_user(user_id, conversation_id)
             .ok_or_else(|| ConversationError::ActiveAgentNotFound {
                 conversation_id: conversation_id.to_owned(),
             })
@@ -909,7 +909,18 @@ impl ConversationService {
     }
 
     pub async fn runtime_summary_for(&self, conversation_id: &str) -> ConversationRuntimeSummary {
-        let agent = self.task_manager.get_task(conversation_id);
+        let owner = self
+            .conversation_repo
+            .owner_user_id(conversation_id)
+            .await
+            .ok()
+            .flatten();
+        self.runtime_summary_for_user(owner.as_deref().unwrap_or_default(), conversation_id)
+            .await
+    }
+
+    async fn runtime_summary_for_user(&self, user_id: &str, conversation_id: &str) -> ConversationRuntimeSummary {
+        let agent = self.task_manager.get_task_for_user(user_id, conversation_id);
         let has_task = agent.is_some();
         let task_status = agent.as_ref().and_then(|agent| agent.status());
         let pending_confirmations = agent.as_ref().map(|agent| agent.get_confirmations().len()).unwrap_or(0);
@@ -921,7 +932,7 @@ impl ConversationService {
         // send accept and gated the whole first turn into the queue panel.
         let supports_midturn_delivery = match agent.as_ref() {
             Some(agent) => agent.supports_midturn_delivery(),
-            None => self.static_supports_midturn_delivery(conversation_id).await,
+            None => self.static_supports_midturn_delivery(user_id, conversation_id).await,
         };
 
         self.runtime_state.summary_from_parts(
@@ -944,11 +955,8 @@ impl ConversationService {
     /// `runtime_summary_for` is only invoked on single-conversation paths
     /// (detail GET, send/turn responses) — `list()` never embeds a runtime
     /// summary — so this adds no per-row N+1.
-    async fn static_supports_midturn_delivery(&self, conversation_id: &str) -> bool {
-        let Ok(Some(user_id)) = self.conversation_repo.owner_user_id(conversation_id).await else {
-            return false;
-        };
-        let Ok(Some(row)) = self.conversation_repo.get(&user_id, conversation_id).await else {
+    async fn static_supports_midturn_delivery(&self, user_id: &str, conversation_id: &str) -> bool {
+        let Ok(Some(row)) = self.conversation_repo.get(user_id, conversation_id).await else {
             return false;
         };
         serde_json::from_str::<serde_json::Value>(&row.extra)
@@ -988,7 +996,7 @@ impl ConversationService {
             }
 
             self.task_manager
-                .kill_and_wait(&conversation_id, Some(AgentKillReason::SessionRevoked))
+                .kill_and_wait_for_user(user_id, &conversation_id, Some(AgentKillReason::SessionRevoked))
                 .await;
             self.runtime_state.clear_conversation(&conversation_id);
             terminated += 1;
@@ -1005,6 +1013,7 @@ impl ConversationService {
 
     async fn send_message_response(
         &self,
+        user_id: &str,
         conversation_id: &str,
         msg_id: String,
         turn_id: String,
@@ -1013,12 +1022,12 @@ impl ConversationService {
             msg_id,
             turn_id,
             delivered_midturn: false,
-            runtime: self.runtime_summary_for(conversation_id).await,
+            runtime: self.runtime_summary_for_user(user_id, conversation_id).await,
         }
     }
 
     pub async fn complete_turn(&self, user_id: &str, conversation_id: &str, turn_id: &str) {
-        let runtime = self.runtime_summary_for(conversation_id).await;
+        let runtime = self.runtime_summary_for_user(user_id, conversation_id).await;
         self.completion_publisher(user_id)
             .publish(conversation_id, turn_id, Some(runtime))
             .await;
@@ -2288,7 +2297,7 @@ impl ConversationService {
         let row_agent_type = parse_agent_type_from_row(&row);
         let mut response = row_to_response_with_extra(row, extra, &self.workspace_root)?;
         self.attach_assistant_identity(user_id, &mut response).await?;
-        response.runtime = Some(self.runtime_summary_for(id).await);
+        response.runtime = Some(self.runtime_summary_for_user(user_id, id).await);
         // Fork + prompt capabilities: detail-path-only post-fill (list stays
         // N+1-free). Best-effort — a lookup failure just hides the fork entry
         // point / media hint. acp_session-backed agents resolve via their
@@ -3536,7 +3545,7 @@ impl ConversationService {
                 id: conversation_id.to_owned(),
             })?;
 
-        let agent = match task_manager.get_task(conversation_id) {
+        let agent = match task_manager.get_task_for_user(user_id, conversation_id) {
             Some(a) => a,
             None => return Ok(Vec::new()),
         };
@@ -3564,32 +3573,35 @@ impl ConversationService {
             })?;
 
         let agent = task_manager
-            .get_task(conversation_id)
+            .get_task_for_user(user_id, conversation_id)
             .ok_or_else(|| ConversationError::ActiveAgentNotFound {
                 conversation_id: conversation_id.to_owned(),
             })?;
 
-        let confirmations = agent.get_confirmations();
-        let conf_id = confirmations
-            .iter()
-            .find(|c| c.call_id == call_id)
-            .map(|c| c.id.clone());
-
-        agent
-            .confirm_and_wait(&req.msg_id, call_id, req.data, req.always_allow)
-            .await?;
-
-        if let Some(conf_id) = conf_id {
-            let payload = serde_json::json!({
-                "user_id": user_id,
-                "conversation_id": conversation_id,
-                "id": conf_id,
-            });
-            let msg = WebSocketMessage::new("confirmation.remove", payload);
-            self.broadcaster.broadcast(msg);
-        }
-
-        Ok(())
+        let broadcaster = self.broadcaster.clone();
+        let (owner, conversation, call_id) = (user_id.to_owned(), conversation_id.to_owned(), call_id.to_owned());
+        // Ownership was checked above. Once accepted, finish the answer and its removal even
+        // if the HTTP client disconnects while the adapter is writing an NDJSON frame.
+        tokio::spawn(async move {
+            let confirmation = agent.get_confirmations().into_iter().find(|c| c.call_id == call_id);
+            agent
+                .confirm_and_wait(&req.msg_id, &call_id, req.data, req.always_allow)
+                .await?;
+            if let Some(confirmation) = confirmation {
+                broadcaster.broadcast(WebSocketMessage::new(
+                    "confirmation.remove",
+                    serde_json::json!({
+                        "user_id":owner, "conversation_id":conversation, "id":confirmation.id,
+                    }),
+                ));
+            }
+            Ok::<_, ConversationError>(())
+        })
+        .await
+        .map_err(|_| {
+            tracing::error!(conversation_id, "Permission answer task terminated");
+            ConversationError::internal("Permission answer task terminated")
+        })?
     }
 
     /// Answer a pending structured question (AskUserQuestion) over its
@@ -3611,7 +3623,7 @@ impl ConversationService {
             })?;
 
         let agent = task_manager
-            .get_task(conversation_id)
+            .get_task_for_user(user_id, conversation_id)
             .ok_or_else(|| ConversationError::ActiveAgentNotFound {
                 conversation_id: conversation_id.to_owned(),
             })?;
@@ -3657,7 +3669,7 @@ impl ConversationService {
             })?;
 
         let approved = task_manager
-            .get_task(conversation_id)
+            .get_task_for_user(user_id, conversation_id)
             .is_some_and(|agent| agent.check_approval(action, command_type));
 
         Ok(ApprovalCheckResponse { approved })
@@ -3848,7 +3860,7 @@ impl ConversationService {
                     "mid-turn message delivered into the active turn"
                 );
                 let mut response = self
-                    .send_message_response(conversation_id, user_msg_id, active_turn_id)
+                    .send_message_response(user_id, conversation_id, user_msg_id, active_turn_id)
                     .await;
                 response.delivered_midturn = true;
                 Ok(MidturnOutcome::Delivered(response))
@@ -3905,7 +3917,7 @@ impl ConversationService {
                 self.persist_and_broadcast_send_failure_tip(user_id, conversation_id, &active_turn_id, &e, None)
                     .await;
                 Ok(MidturnOutcome::Delivered(
-                    self.send_message_response(conversation_id, user_msg_id, active_turn_id)
+                    self.send_message_response(user_id, conversation_id, user_msg_id, active_turn_id)
                         .await,
                 ))
             }
@@ -3997,7 +4009,7 @@ impl ConversationService {
         // non-supporting backends) is unchanged and handled by the claim below.
         let mut fallback_user_msg: Option<String> = None;
         if let Some(active_turn_id) = self.runtime_state.active_turn_id_for(conversation_id)
-            && let Some(agent) = task_manager.get_task(conversation_id)
+            && let Some(agent) = task_manager.get_task_for_user(user_id, conversation_id)
             && agent.supports_midturn_delivery()
         {
             // §4.6: a turn blocked on a permission confirmation / question card
@@ -4094,7 +4106,9 @@ impl ConversationService {
             let was_deleting = turn_claim.release();
             self.complete_released_turn(user_id, conversation_id, &turn_id, was_deleting)
                 .await;
-            return Ok(self.send_message_response(conversation_id, user_msg_id, turn_id).await);
+            return Ok(self
+                .send_message_response(user_id, conversation_id, user_msg_id, turn_id)
+                .await);
         }
         // The TurnEnded fallback already persisted + broadcast this message
         // (with the statusChanged flip) — doing it again would duplicate the
@@ -4145,7 +4159,9 @@ impl ConversationService {
                 let was_deleting = turn_claim.release();
                 self.complete_released_turn(user_id, conversation_id, &turn_id, was_deleting)
                     .await;
-                return Ok(self.send_message_response(conversation_id, user_msg_id, turn_id).await);
+                return Ok(self
+                    .send_message_response(user_id, conversation_id, user_msg_id, turn_id)
+                    .await);
             }
         };
         self.apply_conversation_runtime_context(&mut build_opts, user_id, conversation_id);
@@ -4177,7 +4193,7 @@ impl ConversationService {
             "Message accepted, agent work scheduled"
         );
         Ok(self
-            .send_message_response(conversation_id, user_msg_id_ret, turn_id)
+            .send_message_response(user_id, conversation_id, user_msg_id_ret, turn_id)
             .await)
     }
 
@@ -4276,7 +4292,9 @@ impl ConversationService {
                     turn_id,
                     status: ConversationAgentTurnStatus::Failed,
                     error_message: Some(send_error_display_message(&send_error)),
-                    runtime: self.runtime_summary_for(&request.conversation_id).await,
+                    runtime: self
+                        .runtime_summary_for_user(&request.user_id, &request.conversation_id)
+                        .await,
                 });
             }
         };
@@ -4287,7 +4305,7 @@ impl ConversationService {
         let conversation_id = request.conversation_id.clone();
         let result = ConversationTurnOrchestrator::new(self.clone(), self.task_manager.clone())
             .run_user_turn(TurnStartInput {
-                user_id: request.user_id,
+                user_id: request.user_id.clone(),
                 conversation: row,
                 content: request.content,
                 files: request.files,
@@ -4303,7 +4321,7 @@ impl ConversationService {
             .await;
 
         Ok(ConversationAgentTurnOutcome {
-            runtime: self.runtime_summary_for(&conversation_id).await,
+            runtime: self.runtime_summary_for_user(&request.user_id, &conversation_id).await,
             conversation_id,
             turn_id,
             status: match result.status {
@@ -4454,7 +4472,7 @@ impl ConversationService {
             .ok_or_else(|| ConversationError::NotFound {
                 id: conversation_id.to_owned(),
             })?;
-        let Some(agent) = task_manager.get_task(conversation_id) else {
+        let Some(agent) = task_manager.get_task_for_user(user_id, conversation_id) else {
             return Err(ConversationError::BadRequest {
                 reason: "no running agent for conversation".to_owned(),
             });
@@ -4520,11 +4538,11 @@ impl ConversationService {
                 "cancel ignored because turn id mismatched"
             );
             return Ok(CancelConversationResponse {
-                runtime: self.runtime_summary_for(conversation_id).await,
+                runtime: self.runtime_summary_for_user(user_id, conversation_id).await,
             });
         }
 
-        let Some(agent) = task_manager.get_task(conversation_id) else {
+        let Some(agent) = task_manager.get_task_for_user(user_id, conversation_id) else {
             // The turn IS live — its id matched above — but its agent has not
             // registered yet, because building one runs real work first (an
             // Antigravity build probes models, checks the CLI version, installs
@@ -4547,7 +4565,7 @@ impl ConversationService {
             self.notify_turn_cancelled(user_id, conversation_id, turn_id, cause)
                 .await;
             return Ok(CancelConversationResponse {
-                runtime: self.runtime_summary_for(conversation_id).await,
+                runtime: self.runtime_summary_for_user(user_id, conversation_id).await,
             });
         };
 
@@ -4567,6 +4585,7 @@ impl ConversationService {
             let task_manager = Arc::clone(task_manager);
             let conv_id = conversation_id.to_owned();
             let active_turn = turn_id.to_owned();
+            let owner = user_id.to_owned();
 
             tokio::spawn(async move {
                 tokio::time::sleep(ACP_CANCEL_DRAIN_TIMEOUT).await;
@@ -4580,7 +4599,7 @@ impl ConversationService {
                         "CLI agent cancel did not drain before timeout; killing task"
                     );
                     task_manager
-                        .kill_and_wait(&conv_id, Some(AgentKillReason::UserCancelTimeout))
+                        .kill_and_wait_for_user(&owner, &conv_id, Some(AgentKillReason::UserCancelTimeout))
                         .await;
                 }
             });
@@ -4590,7 +4609,7 @@ impl ConversationService {
         self.notify_turn_cancelled(user_id, conversation_id, turn_id, cause)
             .await;
         Ok(CancelConversationResponse {
-            runtime: self.runtime_summary_for(conversation_id).await,
+            runtime: self.runtime_summary_for_user(user_id, conversation_id).await,
         })
     }
 
@@ -4689,7 +4708,7 @@ impl ConversationService {
         Ok(EnsureConversationRuntimeResponse {
             recovered,
             config_options,
-            runtime: self.runtime_summary_for(conversation_id).await,
+            runtime: self.runtime_summary_for_user(user_id, conversation_id).await,
         })
     }
 
@@ -4734,7 +4753,7 @@ impl ConversationService {
             });
         }
 
-        if task_manager.get_task(conversation_id).is_none() {
+        if task_manager.get_task_for_user(user_id, conversation_id).is_none() {
             return Err(ConversationError::Busy {
                 reason: format!("conversation {conversation_id} runtime is not ready to restart"),
             });
@@ -4760,7 +4779,7 @@ impl ConversationService {
 
             info!(conversation_id, "Restarting conversation runtime");
             task_manager
-                .kill_and_wait(conversation_id, Some(AgentKillReason::RuntimeRestart))
+                .kill_and_wait_for_user(user_id, conversation_id, Some(AgentKillReason::RuntimeRestart))
                 .await;
             self.runtime_state.clear_turn_state_for_restart(conversation_id);
 
@@ -4781,7 +4800,7 @@ impl ConversationService {
         Ok(EnsureConversationRuntimeResponse {
             recovered,
             config_options,
-            runtime: self.runtime_summary_for(conversation_id).await,
+            runtime: self.runtime_summary_for_user(user_id, conversation_id).await,
         })
     }
 
@@ -4802,7 +4821,7 @@ impl ConversationService {
 
         reject_deprecated_runtime_row(&row)?;
 
-        if let Some(agent) = task_manager.get_task(conversation_id) {
+        if let Some(agent) = task_manager.get_task_for_user(user_id, conversation_id) {
             debug!(conversation_id, phase, "Conversation runtime already active");
             self.ensure_background_watcher(user_id, conversation_id, &agent);
             return Ok((agent, false));

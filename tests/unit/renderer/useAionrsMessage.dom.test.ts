@@ -10,6 +10,7 @@ import { useAionrsMessage } from '@/renderer/pages/conversation/platforms/aionrs
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
 import { resetConversationTurnClockForTests } from '@/renderer/pages/conversation/utils/conversationTurnClock';
 import type { IResponseMessage } from '@/common/adapter/ipcBridge';
+import nativeFixtures from '../../fixtures/native-permission-presentation.json';
 
 const { addOrUpdateMessageMock, conversationUpdateInvokeMock, responseStreamOnMock, responseStreamHandlerRef } =
   vi.hoisted(() => ({
@@ -53,6 +54,30 @@ describe('useAionrsMessage turn clock', () => {
     conversationUpdateInvokeMock.mockResolvedValue(undefined);
     responseStreamHandlerRef.current = undefined;
   });
+
+  it.each(Object.entries(nativeFixtures))(
+    'preserves actual native permission metadata through the live mainpath: %s',
+    async (_name, confirmation) => {
+      vi.mocked(getConversationOrNull).mockResolvedValue(null);
+      const { result } = renderHook(() => useAionrsMessage('conv-1'));
+      await waitFor(() => expect(result.current.hasHydratedRunningState).toBe(true));
+      act(() =>
+        responseStreamHandlerRef.current?.({
+          type: 'acp_permission',
+          data: confirmation,
+          conversation_id: 'conv-1',
+          msg_id: 'actual-native-turn',
+        } as IResponseMessage)
+      );
+      expect(addOrUpdateMessageMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'permission',
+          msg_id: 'actual-native-turn',
+          content: confirmation,
+        })
+      );
+    }
+  );
 
   it('preserves the turn start timestamp when switching away and back to a running conversation', async () => {
     vi.mocked(getConversationOrNull).mockResolvedValue(null);

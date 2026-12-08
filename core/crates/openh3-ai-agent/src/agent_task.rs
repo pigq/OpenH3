@@ -375,25 +375,7 @@ impl AgentInstance {
         }
     }
 
-    /// Submit a confirmation response for a pending tool call.
-    pub fn confirm(
-        &self,
-        msg_id: &str,
-        call_id: &str,
-        data: serde_json::Value,
-        always_allow: bool,
-    ) -> Result<(), AgentError> {
-        match self {
-            Self::Acp(m) => m.confirm(msg_id, call_id, data, always_allow),
-            Self::Aionrs(m) => m.confirm(msg_id, call_id, data, always_allow),
-            Self::Session(m) => m.confirm(msg_id, call_id, data, always_allow),
-            #[cfg(any(test, feature = "test-support"))]
-            Self::Mock(m) => m.confirm(msg_id, call_id, data, always_allow),
-        }
-    }
-
-    /// Acknowledge an approval only after the session backend has delivered it.
-    /// Legacy managers retain their synchronous confirmation contract.
+    /// Acknowledge the answer after the backend has persisted and delivered it.
     pub async fn confirm_and_wait(
         &self,
         msg_id: &str,
@@ -403,7 +385,10 @@ impl AgentInstance {
     ) -> Result<(), AgentError> {
         match self {
             Self::Session(m) => m.confirm_and_wait(msg_id, call_id, data, always_allow).await,
-            _ => self.confirm(msg_id, call_id, data, always_allow),
+            Self::Acp(m) => m.confirm_and_wait(call_id, data).await,
+            Self::Aionrs(m) => m.confirm_and_wait(msg_id, call_id, data).await,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Mock(m) => m.confirm(msg_id, call_id, data, always_allow),
         }
     }
 

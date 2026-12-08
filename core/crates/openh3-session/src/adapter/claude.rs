@@ -962,6 +962,53 @@ impl ClaudeAdapter {
         }
     }
 
+    pub(crate) fn permission_metadata(r: &Value) -> Value {
+        use sha2::{Digest, Sha256};
+        // @anthropic-ai/claude-agent-sdk 0.3.332 SDKControlPermissionRequest.
+        // Keep rule-forced, guarded and sandbox-escalation requests interactive.
+        let boolean_false_or_missing = |field: &str| r.get(field).is_none_or(|v| v.as_bool() == Some(false));
+        let rememberable = boolean_false_or_missing("suppress_always_allow_rule")
+            && boolean_false_or_missing("default_to_no")
+            && boolean_false_or_missing("requires_user_interaction")
+            && ["blocked_path", "matched_ask_rule", "classifier_approvable", "agent_id"]
+                .iter()
+                .all(|key| r.get(key).is_none_or(Value::is_null))
+            && r.get("decision_reason_type")
+                .is_none_or(|v| v == "mode" || v == "permissionPromptTool");
+        let mut meta = serde_json::json!({ "rememberable": rememberable, "tool_use_id": r.get("tool_use_id") });
+        // The visible disclosure is bounded. Bind retries to the entire original
+        // request, including SDK fields that may be unavailable to our renderer.
+        let mut canonical = r.clone();
+        canonical.sort_all_objects();
+        meta["request_fingerprint"] = Value::String(format!("{:x}", Sha256::digest(canonical.to_string().as_bytes())));
+        for flag in ["default_to_no", "requires_user_interaction"] {
+            if !boolean_false_or_missing(flag) {
+                meta[flag] = Value::Bool(true);
+            }
+        }
+        for field in ["title", "description", "decision_reason"] {
+            if let Some(text) = r.get(field).and_then(Value::as_str) {
+                let clipped: String = text.chars().take(8192).collect();
+                let stripped = openh3_common::error_extract::strip_ansi(&clipped);
+                let mut chars = stripped.chars().filter(|c| {
+                    matches!(c, '\n' | '\t')
+                        || (!c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+                });
+                let mut safe: String = chars.by_ref().take(1024).collect();
+                if chars.next().is_some() {
+                    safe.push('…');
+                }
+                if !safe.trim().is_empty() {
+                    meta[field] = Value::String(safe);
+                }
+            }
+        }
+        if let Some(server) = r.get("mcp_server") {
+            meta["mcp_server"] = server.clone();
+        }
+        meta
+    }
+
     /// A `control_request` frame. ONLY the `can_use_tool` subtype that needs a
     /// user decision maps to a b-side `Permission` (ref-count +1, correlation key
     /// `request_id`). Every other control subtype (`keep_alive`,
@@ -1020,7 +1067,7 @@ impl ClaudeAdapter {
                     // permission mode, claude raises can_use_tool for routine tools too
                     // — Write/Bash PROMPT, LIVE 2.1.191 — not only AskUserQuestion; this
                     // arm correctly surfaces a Permission for ANY can_use_tool.)
-                    metadata: None,
+                    metadata: request.map(Self::permission_metadata),
                     tool_name,
                     input,
                 }]
@@ -3097,6 +3144,47 @@ mod tests {
     /// (AionUi issue #3779: with input dropped the card read "命令: Bash" and the
     /// user approved blind). Display-to-the-approver is not logging, so TIO-13
     /// (never log tool input at info) is unaffected.
+    #[test]
+    fn human_consent_disclosure_removes_terminal_and_direction_controls_and_limits_size() {
+        let fields = serde_json::json!({
+            "description":"\u{1b}[31mAccess folder\u{1b}[0m","decision_reason":"Approval\u{202e} required",
+            "title": "x".repeat(9000), "default_to_no":true
+        });
+        let meta = ClaudeAdapter::permission_metadata(&fields);
+        let mut changed = fields.clone();
+        changed["matched_ask_rule"] = json!({"source":"project","rule_content":"Read(example)"});
+        assert_ne!(
+            meta["request_fingerprint"],
+            ClaudeAdapter::permission_metadata(&changed)["request_fingerprint"]
+        );
+        assert_eq!(meta["description"], "Access folder");
+        assert_eq!(meta["decision_reason"], "Approval required");
+        assert_eq!(meta["title"].as_str().unwrap().chars().count(), 1025);
+        assert_eq!(meta["default_to_no"], true);
+    }
+
+    #[test]
+    fn user_interaction_and_explicit_rule_exclude_remembered_approval() {
+        for constraint in [
+            serde_json::json!({"requires_user_interaction": true}),
+            serde_json::json!({"default_to_no":true}),
+            serde_json::json!({"suppress_always_allow_rule":true}),
+            serde_json::json!({"matched_ask_rule":{"source":"user"}}),
+            serde_json::json!({"decision_reason_type":"safetyCheck"}),
+            serde_json::json!({"decision_reason_type":"subcommandResults","classifier_approvable":false}),
+        ] {
+            let mut req = serde_json::json!({"subtype":"can_use_tool","tool_name":"Read","tool_use_id":"u","input":{}});
+            req.as_object_mut()
+                .unwrap()
+                .extend(constraint.as_object().unwrap().clone());
+            let frame = serde_json::json!({"type":"control_request","request_id":"r","request":req});
+            let events = ClaudeAdapter::new().parse_control_request(&frame);
+            assert!(
+                matches!(events.as_slice(), [SessionEvent::Permission{metadata:Some(m),..}] if m["rememberable"]==false)
+            );
+        }
+    }
+
     #[test]
     fn ordinary_tool_permission_carries_input_and_tool_name() {
         let frame = serde_json::json!({

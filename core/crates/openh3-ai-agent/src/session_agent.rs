@@ -39,6 +39,9 @@ use openh3_realtime::EventBroadcaster;
 
 const EVENT_CHANNEL_CAPACITY: usize = 512;
 
+#[path = "manager/session/session_permissions.rs"]
+mod session_permissions;
+
 // Option ids for the generic tool-approval card. `confirm()` maps the incoming
 // `data` string against these to pick the PermissionDecision; anything else is
 // treated as an AskUserQuestion answer label (Approved + `selected`).
@@ -376,6 +379,7 @@ fn session_content_blocks_to_json(content: &[ContentBlock]) -> Vec<serde_json::V
 
 /// One claude/codex session, presented as an `IAgentTask`.
 pub struct SessionAgentTask {
+    permissions: Option<Arc<session_permissions::SessionPermissions>>,
     agent_type: AgentType,
     conversation_id: String,
     /// Owner Core user — every acp_session persistence write and catalog
@@ -438,6 +442,7 @@ impl SessionAgentTask {
             // No broadcaster: this ctor is the test/simple path, which has no
             // conversation WebSocket to push a late usage frame to.
             None,
+            None,
         )
     }
 
@@ -468,6 +473,7 @@ impl SessionAgentTask {
             CatalogPreload::from_handshake(handshake),
             prompt_dump,
             broadcaster,
+            None,
         )
     }
 
@@ -482,6 +488,7 @@ impl SessionAgentTask {
         catalog_preload: CatalogPreload,
         prompt_dump: Option<SessionPromptDump>,
         broadcaster: Option<Arc<dyn EventBroadcaster>>,
+        permissions: Option<Arc<session_permissions::SessionPermissions>>,
     ) -> Arc<Self> {
         let (tx, _rx) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let runtime = Arc::new(SessionRuntime {
@@ -501,6 +508,7 @@ impl SessionAgentTask {
         // capturing a backend Arc there would leak the child process).
         let events = backend.events();
         let task = Arc::new(Self {
+            permissions,
             agent_type,
             conversation_id,
             user_id,
@@ -528,6 +536,7 @@ impl SessionAgentTask {
             task.user_id.clone(),
             task.session_repo.clone(),
             broadcaster,
+            Arc::downgrade(&task),
         );
         task
     }
@@ -718,8 +727,11 @@ impl SessionAgentTask {
         self.backend
             .pending_permission_requests()
             .into_iter()
-            .map(|p| {
+            .filter_map(|p| {
                 let is_ask = p.tool_name == "AskUserQuestion";
+                if !is_ask && let Some(permissions) = &self.permissions {
+                    return permissions.recover(&p.request_id);
+                }
                 let options = if is_ask {
                     // `p.questions` is the bare `questions[]` ARRAY, but the
                     // projector expects the whole tool input and does its own
@@ -737,7 +749,8 @@ impl SessionAgentTask {
                 } else {
                     options
                 };
-                openh3_common::Confirmation {
+                Some(openh3_common::Confirmation {
+                    presentation: None,
                     id: p.request_id.clone(),
                     call_id: p.request_id,
                     title: (!p.tool_name.is_empty()).then(|| p.tool_name.clone()),
@@ -754,9 +767,11 @@ impl SessionAgentTask {
                             label: o.name,
                             value: serde_json::Value::String(o.option_id),
                             params: None,
+                            kind: Some(o.kind.into()),
+                            approval_scope: o.approval_scope,
                         })
                         .collect(),
-                }
+                })
             })
             .collect()
     }
@@ -832,6 +847,20 @@ impl SessionAgentTask {
     ) -> Result<(), AgentError> {
         let backend = self.backend.clone();
         let conv_id = self.conversation_id.clone();
+        if let Some(permissions) = self.permissions.clone() {
+            let picked =
+                confirm_option_id(&data).ok_or_else(|| AgentError::bad_request("Missing permission option"))?;
+            if always_allow && matches!(picked.as_str(), PERM_ALLOW | PERM_REJECT) {
+                return Err(AgentError::bad_request("Conflicting permission decision"));
+            }
+            let call_id = call_id.to_owned();
+            tokio::spawn(async move {
+                if let Err(error) = permissions.answer(&conv_id, backend.as_ref(), &call_id, &picked).await {
+                    tracing::warn!(conversation_id = %conv_id, %error, "Queued permission answer failed");
+                }
+            });
+            return Ok(());
+        }
         let command = Self::permission_answer_command(call_id, data, always_allow);
         tokio::spawn(async move {
             let _ = dispatch_confirmation_answer(backend.as_ref(), &conv_id, command).await;
@@ -847,6 +876,33 @@ impl SessionAgentTask {
         data: serde_json::Value,
         always_allow: bool,
     ) -> Result<(), AgentError> {
+        if let Some(permissions) = &self.permissions {
+            let picked =
+                confirm_option_id(&data).ok_or_else(|| AgentError::bad_request("Missing permission option"))?;
+            // The old question recovery channel answers by label, keyed on the backend request id.
+            let question = self
+                .backend
+                .pending_permission_requests()
+                .into_iter()
+                .find(|p| p.tool_name == "AskUserQuestion" && p.request_id == call_id);
+            if let Some(question) = question {
+                let input = question.questions.map(|qs| serde_json::json!({"questions": qs}));
+                if always_allow
+                    || !ask_user_question_options(input.as_ref())
+                        .iter()
+                        .any(|o| o.option_id == picked)
+                {
+                    return Err(AgentError::bad_request("Invalid question answer"));
+                }
+            } else {
+                if always_allow && matches!(picked.as_str(), PERM_ALLOW | PERM_REJECT) {
+                    return Err(AgentError::bad_request("Conflicting permission decision"));
+                }
+                return permissions
+                    .answer(&self.conversation_id, self.backend.as_ref(), call_id, &picked)
+                    .await;
+            }
+        }
         dispatch_confirmation_answer(
             self.backend.as_ref(),
             &self.conversation_id,
@@ -1527,6 +1583,7 @@ impl SessionAgentTask {
 /// resolve_session_init + the per-backend spawn_env/sandbox/approval seams). Every
 /// field here has a 1:1 counterpart in that path.
 pub struct SessionBuildInputs<'a> {
+    pub approvals: Option<&'a Arc<crate::approval::UserApprovalService>>,
     /// The conversation this session belongs to (the clean-slate `session_id`).
     pub conversation_id: String,
     /// Owner Core user. Scopes every acp_session persistence write, the MCP
@@ -1774,6 +1831,7 @@ pub async fn build_antigravity_instance(
     use openh3_session::{AntigravityConnection, BackendConnection, McpServerSpec, SessionConfig, SessionInit};
 
     let SessionBuildInputs {
+        approvals,
         conversation_id,
         user_id,
         workspace,
@@ -1870,16 +1928,26 @@ pub async fn build_antigravity_instance(
         spawn_catalog_writeback(agent_id, user_id.clone(), backend.clone(), catalog_tx);
     }
 
-    let task = SessionAgentTask::new_with_preload(
+    let permissions = session_permissions::build_policy(
+        approvals,
+        &user_id,
+        &conversation_id,
+        "antigravity",
+        metadata,
+        Default::default(),
+    )
+    .await;
+    let task = SessionAgentTask::build(
         AgentType::Antigravity,
         conversation_id,
         user_id,
         workspace,
         backend,
         acp_session_repo,
-        &metadata.handshake,
+        CatalogPreload::from_handshake(&metadata.handshake),
         None,
         Some(broadcaster),
+        Some(Arc::new(permissions)),
     );
     Ok(crate::agent_task::AgentInstance::Session(task))
 }
@@ -1902,6 +1970,7 @@ pub async fn build_session_instance(
     };
 
     let SessionBuildInputs {
+        approvals,
         conversation_id,
         user_id,
         workspace,
@@ -1930,9 +1999,9 @@ pub async fn build_session_instance(
     // prepend the team coordination MCP. Same order as the app boundary. The
     // reserved name `openh3-team` is filtered from BOTH sources so the team
     // coordination MCP (prepended last, below) always wins.
-    let mut neutral = match mcp_server_repo {
+    let (mut neutral, mut configured_servers) = match mcp_server_repo {
         Some(repo) => {
-            crate::mcp_resolve::resolve_session_mcp_servers(
+            crate::mcp_resolve::resolve_with_identities(
                 repo.as_ref(),
                 &user_id,
                 config.mcp_server_ids.as_deref(),
@@ -1941,9 +2010,12 @@ pub async fn build_session_instance(
             )
             .await
         }
-        None => Vec::new(),
+        None => Default::default(),
     };
     neutral.retain(|server| server.name != TEAM_MCP_SERVER_NAME);
+    for snapshot in &config.session_mcp_servers {
+        configured_servers.remove(&snapshot.name);
+    }
     neutral.extend(
         config
             .session_mcp_servers
@@ -2180,18 +2252,28 @@ pub async fn build_session_instance(
         backend: if backend_label == "claude" { "claude" } else { "codex" },
     });
 
-    let task = SessionAgentTask::new_with_preload(
+    let permissions = session_permissions::build_policy(
+        approvals,
+        &user_id,
+        &conversation_id,
+        backend_label,
+        metadata,
+        configured_servers,
+    )
+    .await;
+    let task = SessionAgentTask::build(
         AgentType::Acp,
         conversation_id,
         user_id,
         workspace,
         backend,
         acp_session_repo,
-        &metadata.handshake,
+        CatalogPreload::from_handshake(&metadata.handshake),
         prompt_dump,
         // Lets the pump push a usage frame that arrives after the turn's relay has
         // already stopped listening — the claude case (usage rides `result`).
         Some(broadcaster),
+        Some(Arc::new(permissions)),
     );
     Ok(Some(crate::agent_task::AgentInstance::Session(task)))
 }
@@ -2735,6 +2817,7 @@ fn spawn_event_pump(
     user_id: String,
     session_repo: Option<Arc<dyn IAcpSessionRepository>>,
     broadcaster: Option<Arc<dyn EventBroadcaster>>,
+    task: std::sync::Weak<SessionAgentTask>,
 ) {
     use futures_util::StreamExt as _;
     // The pump owns ONLY the event stream (a broadcast `Receiver` handle — see
@@ -3386,6 +3469,53 @@ fn spawn_event_pump(
             if let (Some(bus), Some(_)) = (broadcaster.as_ref(), informative_usage(&env.event)) {
                 broadcast_usage_frame(bus.as_ref(), &conversation_id, &user_id, &env.event);
             }
+            if let Some(task) = task.upgrade()
+                && let Some(permissions) = &task.permissions
+            {
+                match &env.event {
+                    SessionEvent::Permission {
+                        kind: openh3_session::PermissionKind::Tool,
+                        ..
+                    } => {
+                        let mode = task
+                            .runtime
+                            .mode_override()
+                            .or_else(|| task.backend.capabilities().current_mode)
+                            .or_else(|| task.catalog_preload.current_mode.clone());
+                        let frames = translate_event(env.event.clone(), &conversation_id, terminal_result_seen);
+                        if let Some(AgentStreamEvent::AcpPermission(
+                            crate::protocol::events::permission::AcpPermissionEventData::Request(card),
+                        )) = frames.into_iter().next()
+                            && let Some(event) = permissions
+                                .receive(
+                                    &env.event,
+                                    &conversation_id,
+                                    task.backend.as_ref(),
+                                    mode.as_deref(),
+                                    card,
+                                )
+                                .await
+                        {
+                            saw_visible_output = true;
+                            let _ = runtime.tx.send(AgentStreamEvent::AcpPermission(event));
+                        }
+                        continue;
+                    }
+                    SessionEvent::PermissionResolved { request_id, .. } => {
+                        if let Some(id) = permissions.remove(request_id)
+                            && let Some(bus) = &broadcaster
+                        {
+                            bus.broadcast(openh3_api_types::WebSocketMessage::new(
+                                "confirmation.remove",
+                                serde_json::json!({
+                                    "user_id": user_id, "conversation_id": conversation_id, "id": id
+                                }),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             for mut ev in translate_event(env.event, &conversation_id, terminal_result_seen) {
                 // Keep the tool name alive across a call's multi-frame lifecycle (see
                 // `stamp_tool_name`): the terminal ToolResult frame leaves the name
@@ -3829,18 +3959,24 @@ fn default_permission_options() -> Vec<crate::protocol::events::AcpPermissionOpt
     vec![
         AcpPermissionOptionData {
             option_id: PERM_ALLOW.to_owned(),
+            approval_scope: None,
+            params: None,
             name: "Allow".to_owned(),
             kind: AcpPermissionOptionKind::AllowOnce,
             meta: None,
         },
         AcpPermissionOptionData {
             option_id: PERM_ALLOW_ALWAYS.to_owned(),
+            approval_scope: None,
+            params: None,
             name: "Allow Always".to_owned(),
             kind: AcpPermissionOptionKind::AllowAlways,
             meta: None,
         },
         AcpPermissionOptionData {
             option_id: PERM_REJECT.to_owned(),
+            approval_scope: None,
+            params: None,
             name: "Reject".to_owned(),
             kind: AcpPermissionOptionKind::RejectOnce,
             meta: None,
@@ -3877,6 +4013,8 @@ fn ask_user_question_options(
         .map(|label| AcpPermissionOptionData {
             // option_id == label: confirm() forwards it as the chosen answer label.
             option_id: label.to_owned(),
+            approval_scope: None,
+            params: None,
             name: label.to_owned(),
             kind: AcpPermissionOptionKind::AllowOnce,
             meta: None,
@@ -4456,6 +4594,7 @@ fn translate_event(event: SessionEvent, conversation_id: &str, terminal_result_s
         // `Approved`/`Denied` options let the reducer + card render.
         SessionEvent::Permission {
             request_id,
+            kind,
             tool_name,
             input,
             ..
@@ -4477,7 +4616,16 @@ fn translate_event(event: SessionEvent, conversation_id: &str, terminal_result_s
                 Vec::new()
             };
             let options = if options.is_empty() {
-                default_permission_options()
+                let mut options = default_permission_options();
+                if kind == openh3_session::PermissionKind::Auth {
+                    options.retain(|o| {
+                        !matches!(
+                            o.kind,
+                            crate::protocol::events::permission::AcpPermissionOptionKind::AllowAlways
+                        )
+                    });
+                }
+                options
             } else {
                 options
             };
@@ -4486,6 +4634,7 @@ fn translate_event(event: SessionEvent, conversation_id: &str, terminal_result_s
                     crate::protocol::events::AcpPermissionRequestData {
                         session_id: conversation_id.to_owned(),
                         tool_call: crate::protocol::events::AcpPermissionToolCall {
+                            description: None,
                             tool_call_id: request_id,
                             status: None,
                             title: tool_name,
@@ -5119,6 +5268,7 @@ mod build_mapping_tests {
         let result = build_session_instance(
             "claude",
             SessionBuildInputs {
+                approvals: None,
                 conversation_id: "conv-direct-mcp".into(),
                 user_id: "user-1".into(),
                 workspace: std::env::current_dir()
@@ -5686,6 +5836,32 @@ mod translate_tests {
             unreachable!()
         };
         assert_eq!(o.name, "", "unknown call_id must not inherit another tool's name");
+    }
+
+    #[test]
+    fn authorization_challenges_never_offer_remembered_approval() {
+        let frames = translate_event(
+            SessionEvent::Permission {
+                request_id: "auth-1".into(),
+                kind: PermissionKind::Auth,
+                metadata: None,
+                tool_name: None,
+                input: None,
+            },
+            "conv-1",
+            false,
+        );
+        let AgentStreamEvent::AcpPermission(event) = &frames[0] else {
+            panic!("permission")
+        };
+        assert!(
+            event
+                .as_confirmation()
+                .unwrap()
+                .options
+                .iter()
+                .all(|option| option.value != "allow_always")
+        );
     }
 
     #[test]
@@ -8067,6 +8243,7 @@ mod pump_tests {
                 backend: "claude",
             }),
             None,
+            None,
         );
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
@@ -8110,6 +8287,7 @@ mod pump_tests {
                 backend: "codex",
             }),
             None,
+            None,
         );
         // Inject an image directly onto the task's dump path via a content slice
         // containing an Image block.
@@ -8144,6 +8322,7 @@ mod pump_tests {
             backend,
             None,
             CatalogPreload::default(),
+            None,
             None,
             None,
         );
