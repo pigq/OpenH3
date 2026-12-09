@@ -79,6 +79,19 @@ describe('pet manual interaction guard', () => {
     expect(api.respond).toHaveBeenCalledWith(expect.objectContaining({ data: 'proceed_once' }));
   });
 
+  it('keeps the manual interaction guard when live wire parameter keys are snake_case', () => {
+    const card = confirmation(true);
+    callbacks.add?.({
+      ...card,
+      options: card.options.map((option) => ({ ...option, params: { manual_interaction: 'true' } })),
+    });
+    fireEvent.keyDown(document, { key: 'Enter' });
+    fireEvent.keyDown(document, { key: 'A' });
+    expect(api.respond).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(api.respond).toHaveBeenCalledWith(expect.objectContaining({ data: 'cancel' }));
+  });
+
   it('offers only decline for guarded consent and keeps its Escape hint accurate', () => {
     callbacks.add?.({
       ...confirmation(true),
