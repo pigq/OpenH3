@@ -62,8 +62,13 @@ impl BackendProtocolSink {
         match (tool.category, tool.name.as_str()) {
             (ToolCategory::Info, "Read" | "Glob" | "Grep" | "ViewImage") => category(ApprovalCategory::Read),
             (ToolCategory::Edit, "Write" | "Edit") => category(ApprovalCategory::Edit),
-            (ToolCategory::Exec, "ExecCommand") if !tool.args.as_object()?.contains_key("shell") => {
-                command_scope(tool.args.get("cmd")?.as_str()?, None)
+            (ToolCategory::Exec, "ExecCommand") => {
+                let shell = match tool.args.get("shell") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(shell)) => Some(shell.as_str()),
+                    Some(_) => return None,
+                };
+                command_scope(tool.args.get("cmd")?.as_str()?, shell)
             }
             (ToolCategory::Mcp, name) => self.origins.get(name).cloned(),
             _ => None,
