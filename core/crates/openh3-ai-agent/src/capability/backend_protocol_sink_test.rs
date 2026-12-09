@@ -14,6 +14,85 @@ async fn make_sink() -> (BackendProtocolSink, broadcast::Receiver<AgentStreamEve
     )
 }
 
+#[tokio::test]
+async fn native_known_shells_keep_the_offered_command_scope_after_rebuild() {
+    let (sink, mut rx) = make_sink().await;
+    let tool = |args| ToolInfo {
+        name: "ExecCommand".into(),
+        category: ToolCategory::Exec,
+        args,
+        description: "Run a command".into(),
+    };
+    let original = tool(json!({"cmd":"git status"}));
+    let wait = sink.manager.request_approval("first", &ToolCategory::Exec);
+    sink.emit_request("turn-one", "first", "round-one", &original).unwrap();
+    rx.try_recv().unwrap();
+    let card = sink.confirmations().pop().unwrap();
+    sink.confirm(
+        "turn-one",
+        "first",
+        &json!({"value":"proceed_always","confirmation_id":card.id}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(wait.await.unwrap(), ToolApprovalResult::Approved));
+
+    // A new agent/manager must use the Core grant, independent of the shell
+    // alias chosen by the model in a later turn or another conversation.
+    let ctx = sink.context.as_ref().unwrap().clone();
+    let (tx, _) = broadcast::channel(16);
+    let rebuilt = BackendProtocolSink::new(tx, Arc::new(ToolApprovalManager::new()), Some(ctx), HashMap::new());
+    for shell in ["auto", "powershell", "pwsh", "cmd", "bash", "zsh", "sh"] {
+        let invocation = tool(json!({"cmd":"git log","shell":shell,"timeout":120000}));
+        assert!(
+            matches!(
+                rebuilt.decision("turn-two", shell, "round-two", &invocation).await,
+                Some(ToolApprovalResult::Approved)
+            ),
+            "known shell {shell} must retain the remembered git scope"
+        );
+        let offered = rebuilt
+            .request("turn-three", shell, "round-three", &invocation)
+            .unwrap()
+            .card;
+        assert!(
+            offered
+                .options
+                .iter()
+                .any(|option| { option.approval_scope == Some(ApprovalScope::Command { command: "git".into() }) })
+        );
+    }
+    assert!(
+        rebuilt
+            .decision(
+                "other",
+                "cargo",
+                "round",
+                &tool(json!({"cmd":"cargo check","shell":"powershell"}))
+            )
+            .await
+            .is_none()
+    );
+    for args in [
+        json!({"cmd":"git status && cargo check","shell":"powershell"}),
+        json!({"cmd":"git status","shell":"C:/custom/powershell.exe"}),
+        json!({"cmd":"git status","shell":["powershell"]}),
+    ] {
+        let invocation = tool(args);
+        assert!(rebuilt.decision("unsafe", "call", "round", &invocation).await.is_none());
+        assert!(
+            !rebuilt
+                .request("unsafe", "call", "round", &invocation)
+                .unwrap()
+                .card
+                .options
+                .iter()
+                .any(|option| option.kind == Some(ConfirmationOptionKind::AllowAlways)),
+            "a different command or unrecognized shell must not inherit git's grant"
+        );
+    }
+}
+
 /// Exercise the production native emitter, then export the same serialized cards
 /// for renderer contract tests and browser QA. Descriptions deliberately lie:
 /// display targets must come from the actual invocation, never model prose.
@@ -44,7 +123,7 @@ async fn native_presentation_uses_actual_targets_and_full_inputs() {
             "longCommand",
             "ExecCommand",
             ToolCategory::Exec,
-            json!({"cmd":long_command,"shell":"pwsh"}),
+            json!({"cmd":long_command,"shell":"C:/custom/pwsh.exe"}),
             "run",
             long_command.as_str(),
             "execute",
