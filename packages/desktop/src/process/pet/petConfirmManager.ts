@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import type { IConfirmation } from '@/common/chat/chatLib';
+import { permissionLabelParams } from '@/common/chat/approval/approvalTypes';
 import { submitPetConfirmationResponse } from './petConfirmationResponse';
 import { ipcBridge } from '@/common';
 import i18n from '@process/services/i18n';
@@ -75,7 +76,9 @@ export function unhookPetConfirm(): void {
 function translateConfirmation<T>(
   confirmation: IConfirmation<T> & { conversation_id: string }
 ): IConfirmation<T> & { conversation_id: string } {
-  const noticeParams = confirmation.options.find((option) => option.params?.persistenceUnavailable)?.params;
+  const noticeParams = confirmation.options
+    .map((option) => permissionLabelParams(option.params))
+    .find((params) => params.persistenceUnavailable);
   const noticeKey = noticeParams?.persistenceUnavailable;
   const presentation = confirmation.presentation;
   const description =
@@ -92,7 +95,8 @@ function translateConfirmation<T>(
       : description,
     options: confirmation.options.map((opt) => ({
       ...opt,
-      label: i18n.t(opt.label, { ...opt.params, defaultValue: opt.label }),
+      params: permissionLabelParams(opt.params),
+      label: i18n.t(opt.label, { ...permissionLabelParams(opt.params), defaultValue: opt.label }),
     })),
   };
 }

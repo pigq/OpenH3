@@ -5,7 +5,11 @@
  */
 
 import { applyTheme } from '@/renderer/utils/theme/applyTheme';
-import { isAlwaysPermissionValue, type PermissionOptionKind } from '@/common/chat/approval/approvalTypes';
+import {
+  isAlwaysPermissionValue,
+  permissionLabelParams,
+  type PermissionOptionKind,
+} from '@/common/chat/approval/approvalTypes';
 
 interface IConfirmation<Option = any> {
   title?: string;
@@ -55,7 +59,9 @@ function renderConfirmation(confirmation: IConfirmation): void {
 
   // Render options — shortcut badge before label (matches the main confirmation message style)
   optionsEl.innerHTML = '';
-  const manualInteraction = confirmation.options.some((option) => option.params?.manualInteraction === 'true');
+  const manualInteraction = confirmation.options.some(
+    (option) => permissionLabelParams(option.params).manualInteraction === 'true'
+  );
   confirmation.options.forEach((option, index) => {
     const btn = document.createElement('div');
     btn.className = 'option-btn';
@@ -116,7 +122,7 @@ function respond(value: any): void {
 document.addEventListener('keydown', (e: KeyboardEvent) => {
   if (!currentConfirmation) return;
   if (
-    currentConfirmation.options.some((option) => option.params?.manualInteraction === 'true') &&
+    currentConfirmation.options.some((option) => permissionLabelParams(option.params).manualInteraction === 'true') &&
     (['Enter', 'y', 'Y', 'a', 'A'].includes(e.key) || /^[1-9]$/.test(e.key))
   ) {
     e.preventDefault();
