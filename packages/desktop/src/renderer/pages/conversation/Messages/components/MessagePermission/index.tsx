@@ -6,6 +6,7 @@
 
 import { ipcBridge } from '@/common';
 import type { IMessagePermission } from '@/common/chat/chatLib';
+import { permissionLabelParams } from '@/common/chat/approval/approvalTypes';
 import React, { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PermissionRequestPanel } from './PermissionRequestPanel';
@@ -27,9 +28,14 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
   const options = Array.isArray(content.options) ? content.options : [];
   const presentation = content.presentation;
   const displayTitle = presentation
-    ? t(presentation.title_key, { ...presentation.title_params, defaultValue: title || action })
+    ? t(presentation.title_key, {
+        ...presentation.title_params,
+        defaultValue: title || action,
+      })
     : title || description || t('messages.permissionRequest');
-  const noticeParams = options.find((option) => option?.params?.persistenceUnavailable)?.params;
+  const noticeParams = options
+    .map((option) => permissionLabelParams(option?.params))
+    .find((params) => params.persistenceUnavailable);
 
   const panelOptions = useMemo<PermissionPanelOption[]>(
     () =>
@@ -40,7 +46,10 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
         return {
           id: `${value || fallbackId}:${index}`,
           value,
-          label: t(label, { ...option?.params, defaultValue: label }),
+          label: t(label, {
+            ...permissionLabelParams(option?.params),
+            defaultValue: label,
+          }),
           intent: option?.kind ? classifyAcpPermission(option.kind) : classifyLegacyPermission(value),
           testId: `message-permission-option-${value || fallbackId}`,
         };
@@ -54,7 +63,10 @@ const MessagePermission: React.FC<MessagePermissionProps> = React.memo(({ messag
         conversation_id: message.conversation_id,
         call_id,
         msg_id: message.msg_id || '',
-        data: { value: selectedValue, ...(confirmationId ? { confirmation_id: confirmationId } : {}) },
+        data: {
+          value: selectedValue,
+          ...(confirmationId ? { confirmation_id: confirmationId } : {}),
+        },
         always_allow: panelOptions.find((option) => option.value === selectedValue)?.intent === 'allow-always',
       });
     },

@@ -5,6 +5,7 @@
  */
 
 import type { IMessageAcpPermission } from '@/common/chat/chatLib';
+import { permissionLabelParams } from '@/common/chat/approval/approvalTypes';
 import { conversation } from '@/common/adapter/ipcBridge';
 import {
   classifyAcpPermission,
@@ -34,7 +35,12 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
         return {
           id: `${value}:${index}`,
           value,
-          label: label ? t(label, { ...option?.params, defaultValue: label }) : `${t('messages.option')} ${index + 1}`,
+          label: label
+            ? t(label, {
+                ...permissionLabelParams(option?.params),
+                defaultValue: label,
+              })
+            : `${t('messages.option')} ${index + 1}`,
           intent: classifyAcpPermission(option?.kind || ''),
           testId: `message-acp-permission-option-${value}`,
         };
@@ -84,7 +90,9 @@ const MessageAcpPermission: React.FC<MessageAcpPermissionProps> = React.memo(({ 
     }
   }
   const detail = command ?? rawDump;
-  const noticeParams = options.find((option) => option?.params?.persistenceUnavailable)?.params;
+  const noticeParams = options
+    .map((option) => permissionLabelParams(option?.params))
+    .find((params) => params.persistenceUnavailable);
 
   return (
     <PermissionRequestPanel

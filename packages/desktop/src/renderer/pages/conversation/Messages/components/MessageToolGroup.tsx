@@ -5,7 +5,7 @@
  */
 
 import { ipcBridge } from '@/common';
-import { isAlwaysPermissionValue } from '@/common/chat/approval/approvalTypes';
+import { isAlwaysPermissionValue, permissionLabelParams } from '@/common/chat/approval/approvalTypes';
 import type { IMessageToolGroup } from '@/common/chat/chatLib';
 import { iconColors } from '@/renderer/styles/colors';
 import { Alert, Button, Image, Message, Radio, Tag, Tooltip } from '@arco-design/web-react';
@@ -61,7 +61,10 @@ const useConfirmationButtons = (
               label: t('messages.confirmation.yesAllowAlways'),
               value: ToolConfirmationOutcome.ProceedAlways,
             },
-            { label: t('messages.confirmation.no'), value: ToolConfirmationOutcome.Cancel }
+            {
+              label: t('messages.confirmation.no'),
+              value: ToolConfirmationOutcome.Cancel,
+            }
           );
         }
         break;
@@ -77,7 +80,10 @@ const useConfirmationButtons = (
               label: t('messages.confirmation.yesAllowAlways'),
               value: ToolConfirmationOutcome.ProceedAlways,
             },
-            { label: t('messages.confirmation.no'), value: ToolConfirmationOutcome.Cancel }
+            {
+              label: t('messages.confirmation.no'),
+              value: ToolConfirmationOutcome.Cancel,
+            }
           );
         }
         break;
@@ -93,7 +99,10 @@ const useConfirmationButtons = (
               label: t('messages.confirmation.yesAllowAlways'),
               value: ToolConfirmationOutcome.ProceedAlways,
             },
-            { label: t('messages.confirmation.no'), value: ToolConfirmationOutcome.Cancel }
+            {
+              label: t('messages.confirmation.no'),
+              value: ToolConfirmationOutcome.Cancel,
+            }
           );
         }
         break;
@@ -121,7 +130,10 @@ const useConfirmationButtons = (
             }),
             value: ToolConfirmationOutcome.ProceedAlwaysServer,
           },
-          { label: t('messages.confirmation.no'), value: ToolConfirmationOutcome.Cancel }
+          {
+            label: t('messages.confirmation.no'),
+            value: ToolConfirmationOutcome.Cancel,
+          }
         );
       }
     }
@@ -129,18 +141,21 @@ const useConfirmationButtons = (
       question,
       options:
         confirmationDetails.options?.map((option) => ({
-          label: t(option.label, { ...option.params, defaultValue: option.label }),
+          label: t(option.label, {
+            ...permissionLabelParams(option.params),
+            defaultValue: option.label,
+          }),
           value: option.value,
         })) ?? options,
     };
   }, [confirmationDetails, t]);
 };
 
-const EditConfirmationDiff: React.FC<{ diff: string; file_name: string; title: string }> = ({
-  diff,
-  file_name,
-  title,
-}) => {
+const EditConfirmationDiff: React.FC<{
+  diff: string;
+  file_name: string;
+  title: string;
+}> = ({ diff, file_name, title }) => {
   const fileInfo = useMemo(() => parseDiff(diff, file_name), [diff, file_name]);
   const display_name = file_name.split(/[/\\]/).pop() || file_name;
   const { handleFileClick, handleDiffClick } = useDiffPreviewHandlers({
@@ -368,7 +383,11 @@ const ImageDisplay: React.FC<{
   if (error || !imageUrl) {
     return (
       <div className='flex items-center gap-8px my-8px text-t-secondary text-sm'>
-        <span>{t('messages.imageLoadFailed', { defaultValue: 'Failed to load image' })}</span>
+        <span>
+          {t('messages.imageLoadFailed', {
+            defaultValue: 'Failed to load image',
+          })}
+        </span>
       </div>
     );
   }
@@ -450,7 +469,10 @@ const ToolResultDisplay: React.FC<{
     <CollapsibleContent maxHeight={RESULT_MAX_HEIGHT} defaultCollapsed={true} useMask={false}>
       <pre
         className='text-t-primary whitespace-pre-wrap break-words m-0'
-        style={{ fontSize: `${TEXT_CONFIG.FONT_SIZE}px`, lineHeight: TEXT_CONFIG.LINE_HEIGHT }}
+        style={{
+          fontSize: `${TEXT_CONFIG.FONT_SIZE}px`,
+          lineHeight: TEXT_CONFIG.LINE_HEIGHT,
+        }}
       >
         {display}
       </pre>
