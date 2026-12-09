@@ -409,7 +409,8 @@ describe('static-server', () => {
     const { stdout } = await execFileAsync(
       process.execPath,
       [...(process.versions.bun ? [] : ['--import', 'tsx']), '--input-type=module', '--eval', script],
-      { timeout: 5000 }
+      // This bound includes Node/tsx cold startup; socket/HTTP assertions above are unchanged.
+      { timeout: process.env.CI && process.platform === 'win32' ? 20000 : 5000 }
     );
     expect(stdout).toContain('HOST_SURVIVED_REJECTED_HANDSHAKE_RESET');
   });

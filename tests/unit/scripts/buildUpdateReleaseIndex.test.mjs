@@ -53,6 +53,24 @@ describe('buildUpdateReleaseIndex', () => {
     expect(index.assets.map(({ name }) => name)).toEqual(['OpenH3-3.0.8-mac-arm64.zip', stable.assets[0].name]);
   });
 
+  it('keeps content-hash Mac previews out while indexing a uniquely named Windows installer', () => {
+    const stable = release();
+    const name = 'OpenH3-3.0.8-win-x64-fixed-aaaaaaaaaaaa.exe';
+    const index = buildUpdateReleaseIndex(
+      release({
+        assets: [
+          { ...stable.assets[0], name },
+          ...['arm64', 'x64'].map((arch) => ({
+            name: `OpenH3-3.0.8-mac-${arch}-preview-fixed-bbbbbbbbbbbb.dmg`,
+            size: 128,
+            digest: `sha256:${'b'.repeat(64)}`,
+          })),
+        ],
+      })
+    );
+    expect(index.assets.map((asset) => asset.name)).toEqual([name]);
+  });
+
   it.each([
     ['prerelease', { prerelease: true }],
     ['draft', { draft: true }],

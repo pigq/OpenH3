@@ -54,6 +54,53 @@ describe('validateUpdateReleaseAssets', () => {
     });
   });
 
+  it('accepts content-hash replacement names for each matching channel', () => {
+    const directory = makeReleaseDirectory();
+    for (const metadata of fs.readdirSync(directory).filter((name) => name.endsWith('.yml'))) {
+      const file = path.join(directory, metadata);
+      const manifest = yaml.load(fs.readFileSync(file, 'utf8'));
+      for (const entry of manifest.files) {
+        const oldName = entry.url;
+        const extension = path.extname(oldName);
+        const digest = crypto
+          .createHash('sha256')
+          .update(fs.readFileSync(path.join(directory, oldName)))
+          .digest('hex');
+        entry.url = `${oldName.slice(0, -extension.length)}-fixed-${digest.slice(0, 12)}${extension}`;
+        fs.renameSync(path.join(directory, oldName), path.join(directory, entry.url));
+      }
+      manifest.path = manifest.files[0].url;
+      fs.writeFileSync(file, yaml.dump(manifest));
+    }
+    expect(validateUpdateReleaseAssets({ directory, version: '3.0.8' }).installerFiles).toBe(8);
+  });
+
+  it.each(['wrong hash', 'wrong architecture', 'wrong version', 'arbitrary suffix', 'path traversal'])(
+    'rejects a replacement name with %s',
+    (problem) => {
+      const directory = makeReleaseDirectory();
+      const oldName = 'OpenH3-3.0.8-win-x64.exe';
+      const digest = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(path.join(directory, oldName)))
+        .digest('hex');
+      const name = {
+        'wrong hash': 'OpenH3-3.0.8-win-x64-fixed-000000000000.exe',
+        'wrong architecture': `OpenH3-3.0.8-win-arm64-fixed-${digest.slice(0, 12)}.exe`,
+        'wrong version': `OpenH3-3.0.7-win-x64-fixed-${digest.slice(0, 12)}.exe`,
+        'arbitrary suffix': 'OpenH3-3.0.8-win-x64-fixed-latest.exe',
+        'path traversal': `../OpenH3-3.0.8-win-x64-fixed-${digest.slice(0, 12)}.exe`,
+      }[problem];
+      const manifestPath = path.join(directory, 'latest.yml');
+      const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf8'));
+      if (problem !== 'path traversal') fs.renameSync(path.join(directory, oldName), path.join(directory, name));
+      manifest.path = name;
+      manifest.files[0].url = name;
+      fs.writeFileSync(manifestPath, yaml.dump(manifest));
+      expect(() => validateUpdateReleaseAssets({ directory, version: '3.0.8' })).toThrow();
+    }
+  );
+
   it('accepts a Windows x64-only release without requiring unpublished platform metadata', () => {
     const directory = makeReleaseDirectory();
     for (const name of fs.readdirSync(directory)) {
