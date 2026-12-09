@@ -10384,18 +10384,20 @@ mod session_mentions_integration {
 #[tokio::test]
 async fn adopted_conversation_hides_previous_owners_pending_card_and_rebuilds_at_ensure() {
     use openh3_ai_agent::task_manager::{AgentFactory, WorkerTaskManagerImpl};
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_path = workspace.path().to_string_lossy().into_owned();
     let repo = Arc::new(MockRepo::new());
-    let factory: AgentFactory = Arc::new(|opts| {
+    let factory: AgentFactory = Arc::new(move |opts| {
+        let workspace_path = workspace_path.clone();
         Box::pin(async move {
             let cards = if opts.context.conversation.user_id == "system_default_user" {
                 make_test_confirmations()
             } else {
                 vec![]
             };
-            Ok(AgentInstance::Mock(Arc::new(MockAgent::with_confirmations(
-                opts.conversation_id(),
-                cards,
-            ))))
+            let mut agent = MockAgent::with_confirmations(opts.conversation_id(), cards);
+            agent.workspace_override = Some(workspace_path);
+            Ok(AgentInstance::Mock(Arc::new(agent)))
         })
     });
     let manager: Arc<dyn IWorkerTaskManager> =
