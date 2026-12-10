@@ -8,7 +8,12 @@ import { z } from 'zod';
 import { AccountMediaBroker } from '@/process/services/media/cloud/accountMediaBroker';
 import { CloudVideoService } from '@/process/services/media/cloud/CloudVideoService';
 import { handleCloudVideoRoute } from '@/process/services/media/cloud/routes';
-import { accountImage, accountVideo } from '@/process/services/media/cloud/accountMediaTool';
+import {
+  accountImage,
+  accountVideo,
+  accountMediaFailure,
+  ACCOUNT_MEDIA_AGENT_RULES,
+} from '@/process/services/media/cloud/accountMediaTool';
 import { accountMediaFetch, desktopChallenge } from '@/process/services/media/cloud/accountMediaChannel';
 import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
 import { buildSpawnEnv } from '../../../../packages/web-host/src/backend-launcher';
@@ -344,11 +349,33 @@ describe('account media selection, execution and artifact delivery', () => {
     await expect(accountImage('edit', ['keep.png'])).rejects.toMatchObject({
       message: 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED',
       diagnosis: expect.objectContaining({
-        compatibleModels: [{ model_id: 'editor', display_name: 'Editor' }],
+        compatibleModels: [{ model_id: 'editor', display_name: 'Editor', maxReferenceCount: 4 }],
         automaticModelSwitchAllowed: false,
       }),
     });
     expect(f.upstream).toHaveLength(0);
+  });
+  it('keeps diagnostic facts while directing the Agent to give plain next steps', async () => {
+    const message = JSON.parse(
+      accountMediaFailure(
+        Object.assign(new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'), {
+          diagnosis: {
+            compatibleModels: [{ model_id: 'editor', display_name: 'Editor', maxReferenceCount: 2 }],
+            preserveAttachedImages: true,
+          },
+        })
+      )
+    ) as { diagnosis: unknown; userExplanation: string };
+    expect(message.diagnosis).toMatchObject({ compatibleModels: [{ model_id: 'editor', maxReferenceCount: 2 }] });
+    expect(message.userExplanation).toContain('plain language');
+    expect(message.userExplanation).toContain('images are still attached');
+    expect(message.userExplanation).toContain('Do not mention byte sizes or MIME');
+    expect(message.userExplanation).toContain('internal submission');
+    const tooLarge = JSON.parse(accountMediaFailure(new Error('CLOUD_MEDIA_REFERENCE_TOO_LARGE'))) as {
+      userExplanation: string;
+    };
+    expect(tooLarge.userExplanation).toContain('after automatic compression');
+    expect(ACCOUNT_MEDIA_AGENT_RULES).toContain('plain language');
   });
   it('honors explicit reference roles on a model supporting multi-reference video only', async () => {
     const sharp = (await import('sharp')).default;

@@ -230,10 +230,11 @@
       "hint": "Geben Sie API-URL, Modell und API-Schlüssel Ihres Bilddienstes ein. Die gespeicherte Verbindung wird bei der Generierung geprüft.",
       "provider": "Anbietername",
       "baseUrl": "API-URL",
-      "keyHint": "Eigener Schlüssel; leer lassen, um den vorhandenen zu behalten",
+      "keyHint": "Leer lassen, um den gespeicherten Schlüssel zu behalten",
       "advanced": "Alle Anbieter verwalten",
       "invalid": "Geben Sie einen Namen, eine gültige API-URL, einen API-Schlüssel und ein unterstütztes Bildmodell ein.",
-      "saveFailed": "Speichern fehlgeschlagen. Erneut versuchen."
+      "saveFailed": "Speichern fehlgeschlagen. Erneut versuchen.",
+      "keyPlaceholder": "API-Schlüssel eingeben"
     },
     "toolsCheckFailed": "Die lokalen ComfyUI-Tools sind nicht verfügbar ({{reason}}). Dies ist ein App-/Sitzungsproblem bei der Tool-Einbindung und kein Hinweis auf inkompatible Hardware; Hardware wurde nicht geprüft und kein Auftrag gestartet. Starte oder aktualisiere OpenH3 und versuche es über die Modellkarte erneut.",
     "cloudVideoSetup": {
@@ -267,18 +268,18 @@
     "addCustomImage": "Eigenen Bilddienst hinzufügen",
     "media": {
       "modes": {
-        "text_to_image": "Text zu Bild",
         "image_edit": "Bildbearbeitung",
-        "text_to_video": "Text zu Video",
-        "first_frame_to_video": "Erstes Bild",
+        "first_frame_to_video": "Bild zu Video",
         "first_last_frame_to_video": "Erstes und letztes Bild",
         "multi_reference_video": "Mehrere Referenzen"
       },
-      "references": "Referenzen: max. {{count}}, je {{each}} MiB, insgesamt {{total}} MiB · {{formats}}",
-      "duration": "{{min}}–{{max}} Sekunden",
-      "sizes": "Größen: {{values}}",
-      "ratios": "Seitenverhältnisse: {{values}}",
-      "referenceLimit": "Dieses Modell unterstützt höchstens {{count}} Referenzbilder. Verwenden Sie weniger Bilder oder wählen Sie ein anderes Modell."
+      "referenceCount": "Referenzbilder: bis zu {{count}}",
+      "duration": "Dauer {{min}}–{{max}} s",
+      "fixedDuration": "Dauer {{seconds}} s",
+      "sizes": "Auflösung {{values}}",
+      "ratios": "Seitenverhältnisse {{values}}",
+      "referenceLimit": "Dieses Modell unterstützt bis zu {{count}} Referenzbilder. Entfernen Sie {{excess}} oder wählen Sie ein Modell mit höherem Limit.",
+      "listSeparator": ", "
     }
   },
   "aiCreation": "KI-Erstellung",

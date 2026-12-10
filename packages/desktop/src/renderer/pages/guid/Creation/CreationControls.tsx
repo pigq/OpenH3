@@ -4,7 +4,7 @@ import { Check, Down, Magic, Plus, SettingConfig } from '@icon-park/react';
 import { useTranslation } from 'react-i18next';
 import type { useAccountMedia } from './useAccountMedia';
 import { ACCOUNT_MEDIA_BUDGET, accountMediaId } from '@/common/chat/document/creation/accountMedia';
-import { isImageFile } from '@/renderer/services/FileService';
+import { imageExts } from '@/renderer/services/FileService';
 import CloudModelSetup from './CloudModelSetup';
 import CloudVideoSetup from './CloudVideoSetup';
 import type {
@@ -82,45 +82,84 @@ export default function CreationControls({
         ? 'guid.creation.noLocalModels'
         : `guid.creation.${item.source}${item.kind === 'image' ? 'Image' : 'Video'}`
     );
-  const providerName = (item: CreationModel) =>
-    item.accountMedia?.modes.map((mode) => t(`guid.creation.media.modes.${mode}`)).join(' · ') ??
-    item.capabilities?.map((capability) => t(`guid.comfy.workflows.tasks.${capability}`)).join(' · ') ??
-    item.provider?.name;
-  const input = model.accountMedia?.modes.some((mode) => !mode.startsWith('text_'))
-    ? model.accountMedia.image_input
-    : undefined;
-  const budget = ACCOUNT_MEDIA_BUDGET[model.kind];
-  const modes = model.accountMedia?.modes ?? [];
-  const modeMaxReferences =
-    modes.includes('image_edit') || modes.includes('multi_reference_video')
-      ? budget.max_count
-      : modes.includes('first_last_frame_to_video')
-        ? 2
-        : 1;
-  const maxReferences = input ? Math.min(input.max_count, budget.max_count, modeMaxReferences) : undefined;
-  const inputHint =
-    input && maxReferences
-      ? t('guid.creation.media.references', {
-          count: maxReferences,
-          each: Math.min(input.max_bytes, budget.max_bytes) / (1024 * 1024),
-          total: Math.min(input.max_total_bytes, budget.max_total_bytes) / (1024 * 1024),
-          formats: input.mime_types.map((mime) => mime.slice('image/'.length).toUpperCase()).join(' / '),
-        })
-      : undefined;
+  const maxReferences = (item: CreationModel): number | undefined => {
+    const media = item.accountMedia;
+    if (!media?.image_input) return undefined;
+    const budget = ACCOUNT_MEDIA_BUDGET[item.kind];
+    const modeCap =
+      item.kind === 'image'
+        ? media.modes.includes('image_edit')
+          ? budget.max_count
+          : 0
+        : media.modes.includes('multi_reference_video')
+          ? budget.max_count
+          : media.modes.includes('first_last_frame_to_video')
+            ? 2
+            : media.modes.includes('first_frame_to_video')
+              ? 1
+              : 0;
+    return modeCap > 0 ? Math.min(media.image_input.max_count, budget.max_count, modeCap) : undefined;
+  };
+  const providerName = (item: CreationModel, detailed = false) => {
+    const media = item.accountMedia;
+    if (!media) {
+      if (item.capabilities?.includes('image-to-video')) return t('guid.creation.media.modes.first_frame_to_video');
+      return item.provider?.name;
+    }
+    const count = maxReferences(item);
+    const labels =
+      item.kind === 'image'
+        ? media.modes.includes('image_edit') && count
+          ? [
+              t('guid.creation.media.modes.image_edit'),
+              detailed && t('guid.creation.media.referenceCount', { count }),
+            ].filter(Boolean)
+          : []
+        : [
+            media.modes.includes('first_frame_to_video') && t('guid.creation.media.modes.first_frame_to_video'),
+            media.modes.includes('first_last_frame_to_video') &&
+              t('guid.creation.media.modes.first_last_frame_to_video'),
+            media.modes.includes('multi_reference_video') &&
+              count &&
+              (detailed
+                ? t('guid.creation.media.referenceCount', { count })
+                : t('guid.creation.media.modes.multi_reference_video')),
+          ].filter(Boolean);
+    return labels.join(' · ') || undefined;
+  };
+  const currentMaxReferences = maxReferences(model);
   const media = model.accountMedia;
-  const hints = media
-    ? [
-        providerName(model),
-        inputHint,
-        media.duration &&
-          t('guid.creation.media.duration', { min: media.duration.min_seconds, max: media.duration.max_seconds }),
-        media.sizes.length > 0 && t('guid.creation.media.sizes', { values: media.sizes.join(' / ') }),
-        media.ratios.length > 0 && t('guid.creation.media.ratios', { values: media.ratios.join(' / ') }),
-      ]
-        .filter(Boolean)
-        .join(' · ')
+  const listSeparator = t('guid.creation.media.listSeparator');
+  const ratioHint = media?.ratios.length
+    ? t('guid.creation.media.ratios', { values: media.ratios.join(listSeparator) })
     : undefined;
-  const referenceOverflow = maxReferences !== undefined && files.filter(isImageFile).length > maxReferences;
+  const resolutions = media?.sizes.filter((size) => !/\d\s*[x×]\s*\d/i.test(size)) ?? [];
+  const sizeHint =
+    media?.kind === 'video' && resolutions.length
+      ? t('guid.creation.media.sizes', { values: resolutions.join('/') })
+      : undefined;
+  const hints =
+    media && (media.kind === 'video' || media.modes.includes('image_edit'))
+      ? [
+          providerName(model, true),
+          media.kind === 'video' &&
+            media.duration &&
+            (media.duration.min_seconds === media.duration.max_seconds
+              ? t('guid.creation.media.fixedDuration', { seconds: media.duration.min_seconds })
+              : t('guid.creation.media.duration', {
+                  min: media.duration.min_seconds,
+                  max: media.duration.max_seconds,
+                })),
+          ratioHint,
+          sizeHint,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : undefined;
+  const imageCount = files.filter((file) =>
+    imageExts.some((extension) => file.toLowerCase().endsWith(extension))
+  ).length;
+  const excessReferences = currentMaxReferences === undefined ? 0 : Math.max(0, imageCount - currentMaxReferences);
   const renderModel = (item: CreationModel) => (
     <Menu.Item
       key={item.id}
@@ -335,9 +374,9 @@ export default function CreationControls({
           {hints}
         </div>
       )}
-      {referenceOverflow && (
+      {excessReferences > 0 && (
         <div className={styles.referenceLimit} role='status' data-testid='creation-reference-limit'>
-          {t('guid.creation.media.referenceLimit', { count: maxReferences })}
+          {t('guid.creation.media.referenceLimit', { count: currentMaxReferences, excess: excessReferences })}
         </div>
       )}
       {configuring && (

@@ -94,7 +94,9 @@ export default function CloudModelSetup({ model, onClose, onSaved }: Props) {
             value={apiKey}
             onChange={setApiKey}
             autoComplete='new-password'
-            placeholder={t('guid.creation.cloudSetup.keyHint')}
+            placeholder={t(
+              model.provider ? 'guid.creation.cloudSetup.keyHint' : 'guid.creation.cloudSetup.keyPlaceholder'
+            )}
           />
         </Form.Item>
       </Form>

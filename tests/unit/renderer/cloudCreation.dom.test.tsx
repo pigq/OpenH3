@@ -103,6 +103,10 @@ describe('cloud creation catalog and setup', () => {
     expect(screen.getByLabelText('guid.creation.cloudSetup.provider')).toHaveValue('');
     expect(screen.getByLabelText('guid.creation.cloudSetup.baseUrl')).toHaveValue('');
     expect(screen.getByLabelText('guid.creation.model')).toHaveValue('');
+    expect(screen.getByLabelText('settings.apiKey')).toHaveAttribute(
+      'placeholder',
+      'guid.creation.cloudSetup.keyPlaceholder'
+    );
     fireEvent.change(screen.getByLabelText('guid.creation.cloudSetup.provider'), { target: { value: 'My service' } });
     fireEvent.change(screen.getByLabelText('guid.creation.cloudSetup.baseUrl'), {
       target: { value: 'https://my.example/v1' },
@@ -126,6 +130,7 @@ describe('cloud creation catalog and setup', () => {
       <CloudModelSetup model={cloudCreationModels(state.providers, 'image')[0]} onClose={vi.fn()} onSaved={vi.fn()} />
     );
     expect(screen.getByLabelText('settings.apiKey')).toHaveValue('');
+    expect(screen.getByLabelText('settings.apiKey')).toHaveAttribute('placeholder', 'guid.creation.cloudSetup.keyHint');
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
     await waitFor(() => expect(state.update).toHaveBeenCalled());
     expect(state.update).toHaveBeenCalledWith(

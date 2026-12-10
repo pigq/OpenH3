@@ -57,10 +57,11 @@
       "hint": "填写自有图片服务的 API 地址、模型和 API Key。保存连接后，实际可用性以生成结果为准。",
       "provider": "服务商名称",
       "baseUrl": "API 地址",
-      "keyHint": "填写自己的 Key；已有配置留空则保留",
+      "keyHint": "已有配置留空则保留",
       "advanced": "管理所有服务商",
       "invalid": "请填写名称、有效的 API 地址、Key 和支持的图片模型。",
-      "saveFailed": "保存失败，请重试。"
+      "saveFailed": "保存失败，请重试。",
+      "keyPlaceholder": "填写 API Key"
     },
     "toolsCheckFailed": "本地 ComfyUI 工具检查失败（{{reason}}）。这是应用/会话工具连接问题，不代表设备不兼容；尚未检测硬件或提交任务。请重启或更新应用，再从模型卡重试。",
     "cloudVideoSetup": {
@@ -94,18 +95,18 @@
     "addCustomImage": "添加自定义图片服务",
     "media": {
       "modes": {
-        "text_to_image": "文生图",
-        "image_edit": "图片编辑",
-        "text_to_video": "文生视频",
-        "first_frame_to_video": "首帧图生视频",
+        "image_edit": "可改图",
+        "first_frame_to_video": "图生视频",
         "first_last_frame_to_video": "首尾帧",
-        "multi_reference_video": "多图参考"
+        "multi_reference_video": "多参考"
       },
-      "references": "参考图最多 {{count}} 张，每张 {{each}} MiB，合计 {{total}} MiB · {{formats}}",
-      "duration": "{{min}}–{{max}} 秒",
-      "sizes": "尺寸：{{values}}",
-      "ratios": "比例：{{values}}",
-      "referenceLimit": "此模型最多支持 {{count}} 张参考图。请减少生成用图，或选择其他模型。"
+      "referenceCount": "最多 {{count}} 张参考图",
+      "duration": "时长{{min}}–{{max}}秒",
+      "fixedDuration": "时长{{seconds}}秒",
+      "sizes": "分辨率 {{values}}",
+      "ratios": "比例 {{values}}",
+      "referenceLimit": "这个模型最多用 {{count}} 张参考图，请删掉 {{excess}} 张，或换一个支持更多参考图的模型。",
+      "listSeparator": "、"
     }
   },
   "templatePlay": "播放 {{title}}",

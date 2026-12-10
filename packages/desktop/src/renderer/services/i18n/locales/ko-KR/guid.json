@@ -212,10 +212,11 @@
       "hint": "이미지 서비스의 API URL, 모델, API 키를 입력하세요. 저장된 연결은 생성할 때 확인됩니다.",
       "provider": "공급자 이름",
       "baseUrl": "API URL",
-      "keyHint": "본인 키 입력. 기존 키를 유지하려면 비워 두세요",
+      "keyHint": "비워 두면 저장된 키 유지",
       "advanced": "모든 공급자 관리",
       "invalid": "이름, 유효한 API URL, API 키와 지원되는 이미지 모델을 입력하세요.",
-      "saveFailed": "저장하지 못했습니다. 다시 시도하세요."
+      "saveFailed": "저장하지 못했습니다. 다시 시도하세요.",
+      "keyPlaceholder": "API 키 입력"
     },
     "toolsCheckFailed": "로컬 ComfyUI 도구를 사용할 수 없습니다({{reason}}). 앱/세션의 도구 연결 또는 주입 문제이며 기기 비호환을 뜻하지 않습니다. 하드웨어 확인이나 작업 전송은 시작되지 않았습니다. OpenH3를 재시작하거나 업데이트한 뒤 모델 카드에서 다시 시도하세요.",
     "cloudVideoSetup": {
@@ -249,18 +250,18 @@
     "addCustomImage": "사용자 지정 이미지 서비스 추가",
     "media": {
       "modes": {
-        "text_to_image": "텍스트로 이미지 생성",
         "image_edit": "이미지 편집",
-        "text_to_video": "텍스트로 동영상 생성",
-        "first_frame_to_video": "첫 프레임",
+        "first_frame_to_video": "이미지로 동영상",
         "first_last_frame_to_video": "첫 프레임과 마지막 프레임",
-        "multi_reference_video": "여러 참조 이미지"
+        "multi_reference_video": "여러 참조"
       },
-      "references": "참조 이미지: 최대 {{count}}장, 각 {{each}} MiB, 총 {{total}} MiB · {{formats}}",
-      "duration": "{{min}}–{{max}}초",
-      "sizes": "크기: {{values}}",
-      "ratios": "비율: {{values}}",
-      "referenceLimit": "이 모델은 참조 이미지를 최대 {{count}}장 지원합니다. 생성에 사용할 이미지를 줄이거나 다른 모델을 선택하세요."
+      "referenceCount": "참조 이미지 최대 {{count}}장",
+      "duration": "길이 {{min}}–{{max}}초",
+      "fixedDuration": "길이 {{seconds}}초",
+      "sizes": "해상도 {{values}}",
+      "ratios": "비율 {{values}}",
+      "referenceLimit": "이 모델은 참조 이미지를 최대 {{count}}장 지원합니다. {{excess}}장을 삭제하거나 더 많은 이미지를 지원하는 모델을 선택하세요.",
+      "listSeparator": ", "
     }
   },
   "aiCreation": "AI 창작",

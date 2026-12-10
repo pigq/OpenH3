@@ -212,10 +212,11 @@
       "hint": "画像サービスの API URL、モデル、API キーを入力してください。保存した接続は生成時に確認されます。",
       "provider": "プロバイダー名",
       "baseUrl": "API URL",
-      "keyHint": "ご自身のキー。既存のキーを保持するには空欄",
+      "keyHint": "空欄なら保存済みのキーを保持",
       "advanced": "すべてのプロバイダーを管理",
       "invalid": "名前、有効な API URL、API キー、対応する画像モデルを入力してください。",
-      "saveFailed": "保存できませんでした。再試行してください。"
+      "saveFailed": "保存できませんでした。再試行してください。",
+      "keyPlaceholder": "API キーを入力"
     },
     "toolsCheckFailed": "ローカル ComfyUI ツールを利用できません（{{reason}}）。これはアプリ／セッションへのツール注入の問題であり、デバイスの非対応を示すものではありません。ハードウェア確認やタスク送信は行われていません。OpenH3 を再起動または更新し、モデルカードから再試行してください。",
     "cloudVideoSetup": {
@@ -249,18 +250,18 @@
     "addCustomImage": "カスタム画像サービスを追加",
     "media": {
       "modes": {
-        "text_to_image": "テキストから画像",
-        "image_edit": "画像編集",
-        "text_to_video": "テキストから動画",
-        "first_frame_to_video": "開始フレーム",
+        "image_edit": "画像編集可",
+        "first_frame_to_video": "画像から動画",
         "first_last_frame_to_video": "開始・終了フレーム",
-        "multi_reference_video": "複数の参照画像"
+        "multi_reference_video": "複数参照"
       },
-      "references": "参照画像：最大 {{count}} 枚、各 {{each}} MiB、合計 {{total}} MiB · {{formats}}",
-      "duration": "{{min}}～{{max}} 秒",
-      "sizes": "サイズ：{{values}}",
-      "ratios": "比率：{{values}}",
-      "referenceLimit": "このモデルの参照画像は最大 {{count}} 枚です。生成に使う画像を減らすか、別のモデルを選択してください。"
+      "referenceCount": "参照画像は最大 {{count}} 枚",
+      "duration": "長さ {{min}}～{{max}} 秒",
+      "fixedDuration": "長さ {{seconds}} 秒",
+      "sizes": "解像度 {{values}}",
+      "ratios": "比率 {{values}}",
+      "referenceLimit": "このモデルの参照画像は最大 {{count}} 枚です。{{excess}} 枚削除するか、より多くの画像に対応するモデルを選んでください。",
+      "listSeparator": "、"
     }
   },
   "aiCreation": "AIクリエーション",

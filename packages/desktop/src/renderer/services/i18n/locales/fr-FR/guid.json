@@ -212,10 +212,11 @@
       "hint": "Saisissez l’URL de l’API, le modèle et la clé API de votre service d’images. La connexion enregistrée est vérifiée lors de la génération.",
       "provider": "Nom du fournisseur",
       "baseUrl": "URL de l’API",
-      "keyHint": "Votre clé ; laisser vide pour conserver la clé existante",
+      "keyHint": "Laissez vide pour conserver la clé enregistrée",
       "advanced": "Gérer tous les fournisseurs",
       "invalid": "Saisissez un nom, une URL d’API valide, une clé API et un modèle d’images compatible.",
-      "saveFailed": "Échec de l’enregistrement. Réessayez."
+      "saveFailed": "Échec de l’enregistrement. Réessayez.",
+      "keyPlaceholder": "Saisissez la clé API"
     },
     "toolsCheckFailed": "Les outils ComfyUI locaux sont indisponibles ({{reason}}). Il s’agit d’un problème d’injection des outils dans l’application/la session, et non d’une incompatibilité de l’appareil ; aucun contrôle matériel ni aucune tâche n’a été lancé. Redémarrez ou mettez à jour OpenH3, puis réessayez depuis la carte du modèle.",
     "cloudVideoSetup": {
@@ -249,18 +250,18 @@
     "addCustomImage": "Ajouter un service d’images personnalisé",
     "media": {
       "modes": {
-        "text_to_image": "Texte vers image",
         "image_edit": "Retouche d’images",
-        "text_to_video": "Texte vers vidéo",
-        "first_frame_to_video": "Première image",
+        "first_frame_to_video": "Image vers vidéo",
         "first_last_frame_to_video": "Première et dernière images",
         "multi_reference_video": "Plusieurs références"
       },
-      "references": "Références : {{count}} max., {{each}} MiB par image, {{total}} MiB au total · {{formats}}",
-      "duration": "{{min}}–{{max}} secondes",
-      "sizes": "Tailles : {{values}}",
-      "ratios": "Formats : {{values}}",
-      "referenceLimit": "Ce modèle accepte au maximum {{count}} images de référence. Utilisez moins d’images ou choisissez un autre modèle."
+      "referenceCount": "Références : jusqu’à {{count}}",
+      "duration": "Durée {{min}}–{{max}} s",
+      "fixedDuration": "Durée {{seconds}} s",
+      "sizes": "Résolution {{values}}",
+      "ratios": "Proportions {{values}}",
+      "referenceLimit": "Ce modèle accepte jusqu’à {{count}} images de référence. Retirez-en {{excess}} ou choisissez un modèle qui en accepte davantage.",
+      "listSeparator": ", "
     }
   },
   "aiCreation": "Création par IA",

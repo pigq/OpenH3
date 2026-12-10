@@ -62,7 +62,7 @@ async function request(kind: 'image' | 'video' | 'context', payload: Record<stri
 }
 
 export const ACCOUNT_MEDIA_AGENT_RULES =
-  'Read the selected account model capability catalog before generating. Use its modes, reference limits, size/ratio choices and duration constraints. If a requested parameter is outside the model range, choose the nearest valid value, generate directly and tell the user what changed in their language. Never drop, reorder or replace attached images to fit a model. Reference paths must be local files in this conversation workspace. For an actual user attachment stored in the managed upload directory or explicitly picked outside the workspace, first use available file tools to copy the unchanged attachment into the workspace, preserve its original, and pass the staged path with the same role; do not ask the user to upload it again. If the selected model cannot use all images in the requested roles, do not submit: explain the limitation and list compatible models from the catalog for the user to choose. Never change models automatically because prices differ. Preserve the original submissionId and never repeat a generation to query status.';
+  'Read the selected account model capability catalog before generating. Use its modes, reference limits, size/ratio choices and duration constraints. If a requested parameter is outside the model range, choose the nearest valid value, generate directly and tell the user what changed in their language. Never drop, reorder or replace attached images to fit a model. Reference paths must be local files in this conversation workspace. For an actual user attachment stored in the managed upload directory or explicitly picked outside the workspace, first use available file tools to copy the unchanged attachment into the workspace, preserve its original, and pass the staged path with the same role; do not ask the user to upload it again. If the selected model cannot use all images in the requested roles, do not submit: explain in plain language what it can do, name compatible models actually listed in the catalog and their reference counts, reassure the user that their images are still attached, and say to choose one in the creation menu and send again. Do not mention byte sizes or MIME unless automatic compression still leaves an image too large or its format is unsupported. Avoid internal submission or model-switch status wording in user replies. Never change models automatically because prices differ. Preserve the original submissionId and never repeat a generation to query status.';
 
 /** Resolve the currently bound model through the authenticated desktop/Core channel. */
 export async function accountMediaCapabilities(
@@ -92,12 +92,26 @@ export async function accountMediaDescription(kind: 'image' | 'video'): Promise<
 }
 
 export function accountMediaFailure(error: unknown): string {
+  const code = error instanceof Error ? error.message : 'CLOUD_MEDIA_INPUT_INVALID';
+  const actualMediaProblem = [
+    'CLOUD_MEDIA_REFERENCE_TOO_LARGE',
+    'CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED',
+    'CLOUD_MEDIA_REFERENCE_FORMAT',
+  ].includes(code);
+  const capabilityProblem = ['CLOUD_MEDIA_CAPABILITY_UNSUPPORTED', 'CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED'].includes(
+    code
+  );
   return JSON.stringify({
-    code: error instanceof Error ? error.message : 'CLOUD_MEDIA_INPUT_INVALID',
+    code,
     ...((error as { diagnosis?: unknown })?.diagnosis
       ? { diagnosis: (error as { diagnosis: unknown }).diagnosis }
       : {}),
     automaticRetryAllowed: false,
+    userExplanation: actualMediaProblem
+      ? 'Explain this image size or format problem in plain language in the user language. Their images are still attached. A size error applies after automatic compression; use the actual format or byte limit only when relevant to this problem.'
+      : capabilityProblem
+        ? 'Explain in plain language in the user language which listed models can do this and their reference counts. Reassure the user that their images are still attached, then tell them to choose a compatible model in the creation menu and send again. Do not mention byte sizes or MIME, internal submission state, or whether a model was automatically switched. Keep diagnostic codes and internal flags for your reasoning only.'
+        : 'Explain the actual problem and the next useful action in plain user words. Keep diagnostic codes and internal flags for your reasoning only. Do not mention byte sizes, MIME, internal submission state or model-switch status. Do not suggest a different model unless the catalog and this error show that its capabilities solve the problem.',
   });
 }
 
@@ -127,11 +141,15 @@ function selectedV2(
                 model.modes.includes(mode) &&
                 (!count || (model.image_input && model.image_input.max_count >= count))
             )
-            .map(({ model_id, display_name }) => ({ model_id, display_name })),
+            .map(({ model_id, display_name, image_input }) => ({
+              model_id,
+              display_name,
+              maxReferenceCount: image_input?.max_count ?? 0,
+            })),
           automaticModelSwitchAllowed: false,
           preserveAttachedImages: true,
           nextAction:
-            'Explain the selected model limitation in the user language and let the user choose one compatible model. Do not submit or switch automatically.',
+            'Use plain user words: say what the current model supports, name compatible listed models and their reference counts, reassure the user that their images are still attached, and ask them to choose a model in the creation menu and send again. Omit byte sizes, MIME and internal-state wording. Preserve all images and leave model selection to the user.',
         },
       }
     );

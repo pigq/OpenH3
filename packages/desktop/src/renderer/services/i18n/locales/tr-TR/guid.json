@@ -212,10 +212,11 @@
       "hint": "Görsel hizmetinizin API adresini, modelini ve API anahtarını girin. Kaydedilen bağlantılar üretim sırasında kontrol edilir.",
       "provider": "Sağlayıcı adı",
       "baseUrl": "API URL",
-      "keyHint": "Kendi anahtarınız; mevcut anahtarı korumak için boş bırakın",
+      "keyHint": "Kayıtlı anahtarı korumak için boş bırakın",
       "advanced": "Tüm sağlayıcıları yönet",
       "invalid": "Bir ad, geçerli API adresi, API anahtarı ve desteklenen görsel modeli girin.",
-      "saveFailed": "Kaydedilemedi. Tekrar deneyin."
+      "saveFailed": "Kaydedilemedi. Tekrar deneyin.",
+      "keyPlaceholder": "API anahtarını girin"
     },
     "toolsCheckFailed": "Yerel ComfyUI araçları kullanılamıyor ({{reason}}). Bu, uygulama/oturum araç bağlantısı veya aktarımıyla ilgili bir sorundur; cihaz uyumsuzluğu anlamına gelmez. Donanım denetlenmedi ve görev başlatılmadı. OpenH3'ü yeniden başlatın veya güncelleyin ve model kartından tekrar deneyin.",
     "cloudVideoSetup": {
@@ -249,18 +250,18 @@
     "addCustomImage": "Özel görsel hizmeti ekle",
     "media": {
       "modes": {
-        "text_to_image": "Metinden görsel",
         "image_edit": "Görsel düzenleme",
-        "text_to_video": "Metinden video",
-        "first_frame_to_video": "İlk kare",
+        "first_frame_to_video": "Görselden video",
         "first_last_frame_to_video": "İlk ve son kare",
         "multi_reference_video": "Çoklu referans"
       },
-      "references": "Referans: en fazla {{count}}, her biri {{each}} MiB, toplam {{total}} MiB · {{formats}}",
-      "duration": "{{min}}–{{max}} saniye",
-      "sizes": "Boyutlar: {{values}}",
-      "ratios": "Oranlar: {{values}}",
-      "referenceLimit": "Bu model en fazla {{count}} referans görseli destekler. Daha az görsel kullanın veya başka bir model seçin."
+      "referenceCount": "En fazla {{count}} referans görsel",
+      "duration": "Süre {{min}}–{{max}} sn",
+      "fixedDuration": "Süre {{seconds}} sn",
+      "sizes": "Çözünürlük {{values}}",
+      "ratios": "Oranlar {{values}}",
+      "referenceLimit": "Bu model en fazla {{count}} referans görseli destekler. {{excess}} görseli silin veya daha fazlasını destekleyen bir model seçin.",
+      "listSeparator": ", "
     }
   },
   "aiCreation": "Yapay zekâ ile oluştur",
