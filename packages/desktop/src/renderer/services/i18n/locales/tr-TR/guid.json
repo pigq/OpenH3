@@ -209,14 +209,12 @@
     },
     "cloudVideoUnsupported": "Bulut video henüz bağlı değil. Yerel bir video modeli kullanın.",
     "cloudSetup": {
-      "hint": "Katalog, model ve API adresi ön ayarlarını sunar. Kendi API Key anahtarınızı kullanın veya özel sağlayıcı ekleyin. Yapılandırıldı, bağlantının kaydedildiğini belirtir; kullanılabilirlik üretimde doğrulanır.",
-      "catalog": "Yerleşik model kataloğu",
-      "custom": "Özel sağlayıcı",
+      "hint": "Görsel hizmetinizin API adresini, modelini ve API anahtarını girin. Kaydedilen bağlantılar üretim sırasında kontrol edilir.",
       "provider": "Sağlayıcı adı",
       "baseUrl": "API URL",
       "keyHint": "Kendi anahtarınız; mevcut anahtarı korumak için boş bırakın",
       "advanced": "Tüm sağlayıcıları yönet",
-      "invalid": "Ad, geçerli URL, anahtar ve desteklenen görsel modelini girin (ör. gpt-image-2.5-all).",
+      "invalid": "Bir ad, geçerli API adresi, API anahtarı ve desteklenen görsel modeli girin.",
       "saveFailed": "Kaydedilemedi. Tekrar deneyin."
     },
     "toolsCheckFailed": "Yerel ComfyUI araçları kullanılamıyor ({{reason}}). Bu, uygulama/oturum araç bağlantısı veya aktarımıyla ilgili bir sorundur; cihaz uyumsuzluğu anlamına gelmez. Donanım denetlenmedi ve görev başlatılmadı. OpenH3'ü yeniden başlatın veya güncelleyin ve model kartından tekrar deneyin.",
@@ -247,7 +245,23 @@
     "noLocalModelsHint": "Yerel model bulunamadı. Önce bir model yükleyin veya ekleyin.",
     "addCloud": "Bulut API ekle",
     "inventoryIncomplete": "Model tarama ayrıntıları",
-    "inventoryIncompleteHint": "Bazı konumlar tamamen denetlenemedi. Bulunan modeller korunur. Tanılama için aşağıdaki ayrıntıları kopyalayın."
+    "inventoryIncompleteHint": "Bazı konumlar tamamen denetlenemedi. Bulunan modeller korunur. Tanılama için aşağıdaki ayrıntıları kopyalayın.",
+    "addCustomImage": "Özel görsel hizmeti ekle",
+    "media": {
+      "modes": {
+        "text_to_image": "Metinden görsel",
+        "image_edit": "Görsel düzenleme",
+        "text_to_video": "Metinden video",
+        "first_frame_to_video": "İlk kare",
+        "first_last_frame_to_video": "İlk ve son kare",
+        "multi_reference_video": "Çoklu referans"
+      },
+      "references": "Referans: en fazla {{count}}, her biri {{each}} MiB, toplam {{total}} MiB · {{formats}}",
+      "duration": "{{min}}–{{max}} saniye",
+      "sizes": "Boyutlar: {{values}}",
+      "ratios": "Oranlar: {{values}}",
+      "referenceLimit": "Bu model en fazla {{count}} referans görseli destekler. Daha az görsel kullanın veya başka bir model seçin."
+    }
   },
   "aiCreation": "Yapay zekâ ile oluştur",
   "aiCreationSubtitle": "Hayal gücünüzü esere dönüştürün",

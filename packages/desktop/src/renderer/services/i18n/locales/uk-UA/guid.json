@@ -209,14 +209,12 @@
     },
     "cloudVideoUnsupported": "Хмарне відео ще не підключено. Використайте локальну відеомодель.",
     "cloudSetup": {
-      "hint": "Каталог містить моделі й адреси API. Вкажіть власний API Key або додайте свого провайдера. Налаштовано означає збережені параметри; доступність перевіряється під час генерації.",
-      "catalog": "Вбудований каталог моделей",
-      "custom": "Власний провайдер",
+      "hint": "Укажіть API-адресу, модель і API-ключ власного сервісу зображень. Збережене з’єднання перевіряється під час генерації.",
       "provider": "Назва провайдера",
       "baseUrl": "URL API",
       "keyHint": "Ваш ключ; залиште порожнім для збереження наявного",
       "advanced": "Керування провайдерами",
-      "invalid": "Вкажіть назву, коректний URL, ключ і підтримувану модель зображень (наприклад, gpt-image-2.5-all).",
+      "invalid": "Укажіть назву, дійсну API-адресу, API-ключ і підтримувану модель зображень.",
       "saveFailed": "Не вдалося зберегти. Спробуйте ще раз."
     },
     "toolsCheckFailed": "Локальні інструменти ComfyUI недоступні ({{reason}}). Це проблема підключення або передавання інструментів у застосунку/сеансі, а не ознака несумісності пристрою; обладнання не перевірялося, завдання не запускалося. Перезапустіть або оновіть OpenH3 і повторіть спробу з картки моделі.",
@@ -247,7 +245,23 @@
     "noLocalModelsHint": "Локальні моделі не знайдено. Установіть або додайте модель.",
     "addCloud": "Додати хмарний API",
     "inventoryIncomplete": "View model scan details",
-    "inventoryIncompleteHint": "Some locations could not be fully checked. Discovered models are retained. Copy the details below for diagnosis."
+    "inventoryIncompleteHint": "Some locations could not be fully checked. Discovered models are retained. Copy the details below for diagnosis.",
+    "addCustomImage": "Додати власний сервіс зображень",
+    "media": {
+      "modes": {
+        "text_to_image": "Із тексту в зображення",
+        "image_edit": "Редагування зображень",
+        "text_to_video": "Із тексту у відео",
+        "first_frame_to_video": "Перший кадр",
+        "first_last_frame_to_video": "Перший і останній кадри",
+        "multi_reference_video": "Кілька референсів"
+      },
+      "references": "Референси: до {{count}}, по {{each}} MiB, разом {{total}} MiB · {{formats}}",
+      "duration": "{{min}}–{{max}} с",
+      "sizes": "Розміри: {{values}}",
+      "ratios": "Пропорції: {{values}}",
+      "referenceLimit": "Ця модель підтримує до {{count}} зображень-референсів. Використайте менше зображень або виберіть іншу модель."
+    }
   },
   "aiCreation": "Творчість із ШІ",
   "aiCreationSubtitle": "Втілюйте свою уяву",

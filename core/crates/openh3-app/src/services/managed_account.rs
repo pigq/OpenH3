@@ -17,13 +17,29 @@ fn account_error(error: CloudAccountError) -> ProviderError {
         CloudAccountError::Conflict => api(409, "Managed account binding changed"),
         CloudAccountError::Storage => api(500, "Managed account storage unavailable"),
         CloudAccountError::Transport => api(503, "Managed account gateway temporarily unavailable"),
-        CloudAccountError::RateLimited { retry_after } => ProviderError::RateLimited {
-            retry_after_ms: retry_after.unwrap_or(5).saturating_mul(1000),
-            body: None,
-        },
+        CloudAccountError::RateLimited { retry_after } | CloudAccountError::MediaRateLimited { retry_after } => {
+            ProviderError::RateLimited {
+                retry_after_ms: retry_after.unwrap_or(5).saturating_mul(1000),
+                body: None,
+            }
+        }
         CloudAccountError::Protocol
         | CloudAccountError::Verification
         | CloudAccountError::MediaCatalogMissing
+        | CloudAccountError::MediaCatalogV2Unavailable
+        | CloudAccountError::MediaInputInvalid
+        | CloudAccountError::MediaReferenceCountUnsupported
+        | CloudAccountError::MediaReferenceFormatUnsupported
+        | CloudAccountError::MediaReferenceTooLarge
+        | CloudAccountError::MediaSizeUnsupported
+        | CloudAccountError::MediaRatioUnsupported
+        | CloudAccountError::MediaDurationUnsupported
+        | CloudAccountError::MediaOptionUnsupported
+        | CloudAccountError::MediaRuntimeRequired
+        | CloudAccountError::MediaScopeMismatch
+        | CloudAccountError::MediaAccountChanged
+        | CloudAccountError::MediaUpstream
+        | CloudAccountError::MediaProtocol
         | CloudAccountError::MediaModelUnavailable
         | CloudAccountError::MediaCapabilityUnsupported
         | CloudAccountError::MediaJobNotFound

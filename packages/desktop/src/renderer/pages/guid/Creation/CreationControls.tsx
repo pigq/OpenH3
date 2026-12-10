@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import { Button, Dropdown, Menu, Message, Modal } from '@arco-design/web-react';
 import { Check, Down, Magic, Plus, SettingConfig } from '@icon-park/react';
 import { useTranslation } from 'react-i18next';
-import { CLOUD_IMAGE_PRESETS } from '@/common/chat/document/creation/cloudModels';
 import type { useAccountMedia } from './useAccountMedia';
-import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
+import { ACCOUNT_MEDIA_BUDGET, accountMediaId } from '@/common/chat/document/creation/accountMedia';
+import { isImageFile } from '@/renderer/services/FileService';
 import CloudModelSetup from './CloudModelSetup';
 import CloudVideoSetup from './CloudVideoSetup';
 import type {
@@ -23,6 +23,7 @@ type Props = {
   onManageLocal: (model: CreationModel) => void;
   inventoryError?: string;
   accountMedia?: ReturnType<typeof useAccountMedia>;
+  files?: string[];
 };
 
 export default function CreationControls({
@@ -33,6 +34,7 @@ export default function CreationControls({
   onManageLocal,
   inventoryError,
   accountMedia,
+  files = [],
 }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -65,6 +67,14 @@ export default function CreationControls({
     else setConfiguring(model);
   };
   const Setup = configuring?.kind === 'video' ? CloudVideoSetup : CloudModelSetup;
+  const customImage: CreationModel = {
+    id: 'custom-image',
+    name: '',
+    kind: 'image',
+    source: 'cloud',
+    state: 'not-configured',
+    available: false,
+  };
   const modelName = (item: CreationModel) =>
     item.name ||
     t(
@@ -73,9 +83,44 @@ export default function CreationControls({
         : `guid.creation.${item.source}${item.kind === 'image' ? 'Image' : 'Video'}`
     );
   const providerName = (item: CreationModel) =>
+    item.accountMedia?.modes.map((mode) => t(`guid.creation.media.modes.${mode}`)).join(' · ') ??
     item.capabilities?.map((capability) => t(`guid.comfy.workflows.tasks.${capability}`)).join(' · ') ??
-    item.provider?.name ??
-    CLOUD_IMAGE_PRESETS.find((preset) => preset.id === item.presetId)?.name;
+    item.provider?.name;
+  const input = model.accountMedia?.modes.some((mode) => !mode.startsWith('text_'))
+    ? model.accountMedia.image_input
+    : undefined;
+  const budget = ACCOUNT_MEDIA_BUDGET[model.kind];
+  const modes = model.accountMedia?.modes ?? [];
+  const modeMaxReferences =
+    modes.includes('image_edit') || modes.includes('multi_reference_video')
+      ? budget.max_count
+      : modes.includes('first_last_frame_to_video')
+        ? 2
+        : 1;
+  const maxReferences = input ? Math.min(input.max_count, budget.max_count, modeMaxReferences) : undefined;
+  const inputHint =
+    input && maxReferences
+      ? t('guid.creation.media.references', {
+          count: maxReferences,
+          each: Math.min(input.max_bytes, budget.max_bytes) / (1024 * 1024),
+          total: Math.min(input.max_total_bytes, budget.max_total_bytes) / (1024 * 1024),
+          formats: input.mime_types.map((mime) => mime.slice('image/'.length).toUpperCase()).join(' / '),
+        })
+      : undefined;
+  const media = model.accountMedia;
+  const hints = media
+    ? [
+        providerName(model),
+        inputHint,
+        media.duration &&
+          t('guid.creation.media.duration', { min: media.duration.min_seconds, max: media.duration.max_seconds }),
+        media.sizes.length > 0 && t('guid.creation.media.sizes', { values: media.sizes.join(' / ') }),
+        media.ratios.length > 0 && t('guid.creation.media.ratios', { values: media.ratios.join(' / ') }),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined;
+  const referenceOverflow = maxReferences !== undefined && files.filter(isImageFile).length > maxReferences;
   const renderModel = (item: CreationModel) => (
     <Menu.Item
       key={item.id}
@@ -224,8 +269,26 @@ export default function CreationControls({
             )}
             <Menu.Item key='manage' className={styles.manageItem} onClick={manage}>
               <SettingConfig theme='outline' size='14' />
-              {t(selection.source === 'local' ? 'guid.creation.manageLocal' : 'guid.creation.configureCloud')}
+              {t(
+                selection.source === 'local'
+                  ? 'guid.creation.manageLocal'
+                  : selection.kind === 'image' && !model.provider
+                    ? 'guid.creation.addCustomImage'
+                    : 'guid.creation.configureCloud'
+              )}
             </Menu.Item>
+            {selection.source === 'cloud' && selection.kind === 'image' && model.provider && (
+              <Menu.Item
+                key='add-image'
+                onClick={() => {
+                  setOpen(false);
+                  setConfiguring(customImage);
+                }}
+              >
+                <Plus theme='outline' size='14' />
+                {t('guid.creation.addCustomImage')}
+              </Menu.Item>
+            )}
             {selection.source === 'cloud' && selection.kind === 'video' && model.id.startsWith('cloud-video:') && (
               <Menu.Item
                 key='add-cloud'
@@ -267,6 +330,16 @@ export default function CreationControls({
           </span>
         </Button>
       </Dropdown>
+      {hints && (
+        <div className={styles.capabilityHint} data-testid='creation-model-capabilities'>
+          {hints}
+        </div>
+      )}
+      {referenceOverflow && (
+        <div className={styles.referenceLimit} role='status' data-testid='creation-reference-limit'>
+          {t('guid.creation.media.referenceLimit', { count: maxReferences })}
+        </div>
+      )}
       {configuring && (
         <Setup
           model={configuring}

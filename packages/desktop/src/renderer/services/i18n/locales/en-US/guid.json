@@ -54,14 +54,12 @@
     "toolsUnavailable": "Creation tools are not ready yet. Please try again shortly.",
     "cloudVideoUnsupported": "Cloud video is not connected yet. Use a local video model.",
     "cloudSetup": {
-      "hint": "The directory provides model and endpoint presets. Supply your own API Key, or add a custom provider. Configured means the connection is saved; generation confirms availability.",
-      "catalog": "Built-in model directory",
-      "custom": "Custom provider",
+      "hint": "Connect your own image service with its API URL, model and API key. Saved connections are checked when generating.",
       "provider": "Provider name",
       "baseUrl": "API URL",
       "keyHint": "Your own key; leave blank to keep an existing key",
       "advanced": "Manage all providers",
-      "invalid": "Enter a name, valid URL, key and supported image model (e.g. gpt-image-2.5-all).",
+      "invalid": "Enter a name, valid API URL, API key and supported image model.",
       "saveFailed": "Could not save. Try again."
     },
     "toolsCheckFailed": "Local ComfyUI tools are unavailable ({{reason}}). This is an app/session tool-injection issue, not a device compatibility result; no hardware check or task was started. Restart or update OpenH3, then retry from the model card.",
@@ -92,7 +90,23 @@
     "noLocalModelsHint": "No local models found. Install or add one first.",
     "addCloud": "Add cloud API",
     "inventoryIncomplete": "View model scan details",
-    "inventoryIncompleteHint": "Some locations could not be fully checked. Discovered models are retained. Copy the details below for diagnosis."
+    "inventoryIncompleteHint": "Some locations could not be fully checked. Discovered models are retained. Copy the details below for diagnosis.",
+    "addCustomImage": "Add custom image service",
+    "media": {
+      "modes": {
+        "text_to_image": "Text to image",
+        "image_edit": "Image editing",
+        "text_to_video": "Text to video",
+        "first_frame_to_video": "First frame",
+        "first_last_frame_to_video": "First and last frames",
+        "multi_reference_video": "Multiple references"
+      },
+      "references": "References: {{count}} max, {{each}} MiB each, {{total}} MiB total · {{formats}}",
+      "duration": "{{min}}–{{max}} seconds",
+      "sizes": "Sizes: {{values}}",
+      "ratios": "Ratios: {{values}}",
+      "referenceLimit": "This model supports up to {{count}} reference images. Use fewer images or choose another model."
+    }
   },
   "templatePlay": "Play {{title}}",
   "templatePause": "Pause {{title}}",

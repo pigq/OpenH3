@@ -4,8 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CreationModel } from '@/common/chat/document/creation/creation';
 import CreationControls from '@/renderer/pages/guid/Creation/CreationControls';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/renderer/pages/guid/Creation/CloudModelSetup', () => ({ default: () => null }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string, values?: object) => (values ? `${key}:${JSON.stringify(values)}` : key) }),
+}));
+vi.mock('@/renderer/pages/guid/Creation/CloudModelSetup', () => ({
+  default: ({ model }: { model: CreationModel }) => <div data-testid='custom-image-setup'>{model.provider?.name}</div>,
+}));
 
 describe('creation model selection', () => {
   const existing: CreationModel = {
@@ -161,5 +165,189 @@ describe('creation model selection', () => {
     );
     expect(screen.getByRole('menuitem', { name: 'guid.creation.manageLocal' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /H3/ })).not.toBeInTheDocument();
+  });
+  it('opens the generic image service setup from an empty catalog', async () => {
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[]}
+        model={{
+          id: 'empty:cloud-image',
+          name: '',
+          kind: 'image',
+          source: 'cloud',
+          state: 'not-configured',
+          available: false,
+        }}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('creation-model-selector'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'guid.creation.addCustomImage' }));
+    expect(screen.getByTestId('custom-image-setup')).toBeVisible();
+    expect(screen.queryByText(/APIYi|OpenRouter|Gemini/)).not.toBeInTheDocument();
+  });
+  it('shows declared v2 facts and an overflow hint without removing attachments or changing the model', async () => {
+    const onChange = vi.fn();
+    const model: CreationModel = {
+      id: 'account-media:["u1","edit"]',
+      name: 'Edit',
+      kind: 'image',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'edit',
+        display_name: 'Edit',
+        kind: 'image',
+        modes: ['text_to_image', 'image_edit'],
+        sizes: ['1024x1024'],
+        ratios: ['1:1'],
+        image_input: {
+          max_count: 2,
+          max_bytes: 2097152,
+          max_total_bytes: 4194304,
+          mime_types: ['image/png', 'image/jpeg'],
+          roles: ['reference'],
+        },
+      },
+    };
+    const files = ['/one.png', '/two.jpg', '/three.webp', '/notes.txt'];
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={onChange}
+        onManageLocal={vi.fn()}
+        files={files}
+      />
+    );
+    const hint = screen.getByTestId('creation-model-capabilities');
+    expect(hint).toHaveTextContent('guid.creation.media.modes.image_edit');
+    expect(hint).toHaveTextContent(
+      'guid.creation.media.references:{"count":2,"each":2,"total":4,"formats":"PNG / JPEG"}'
+    );
+    expect(hint).toHaveTextContent('1024x1024');
+    expect(hint).toHaveTextContent('1:1');
+    expect(screen.getByTestId('creation-reference-limit')).toHaveTextContent(
+      'guid.creation.media.referenceLimit:{"count":2}'
+    );
+    expect(files).toHaveLength(4);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+  it('shows video duration and frame support without advertising input video or audio', () => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","motion"]',
+      name: 'Motion',
+      kind: 'video',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'motion',
+        display_name: 'Motion',
+        kind: 'video',
+        modes: ['text_to_video', 'first_last_frame_to_video', 'multi_reference_video'],
+        sizes: [],
+        ratios: [],
+        duration: { min_seconds: 4, max_seconds: 15, default_seconds: 5 },
+        features: { input_video: true, input_audio: true },
+        image_input: {
+          max_count: 9,
+          max_bytes: 4194304,
+          max_total_bytes: 25165824,
+          mime_types: ['image/png'],
+          roles: ['first_frame', 'last_frame', 'reference'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    const hint = screen.getByTestId('creation-model-capabilities');
+    expect(hint).toHaveTextContent('guid.creation.media.modes.first_last_frame_to_video');
+    expect(hint).toHaveTextContent('guid.creation.media.duration:{"min":4,"max":15}');
+    expect(hint).not.toHaveTextContent('input_video');
+    expect(hint).not.toHaveTextContent('input_audio');
+  });
+  it('hides reference limits when the catalog declares only text generation', () => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","plain"]',
+      name: 'Plain',
+      kind: 'image',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'plain',
+        display_name: 'Plain',
+        kind: 'image',
+        modes: ['text_to_image'],
+        sizes: [],
+        ratios: [],
+        image_input: {
+          max_count: 4,
+          max_bytes: 4194304,
+          max_total_bytes: 16777216,
+          mime_types: ['image/png'],
+          roles: ['reference'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('creation-model-capabilities')).not.toHaveTextContent('guid.creation.media.references');
+  });
+  it('limits the hint to two images for a model offering only first and last frames', () => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","frames"]',
+      name: 'Frames',
+      kind: 'video',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'frames',
+        display_name: 'Frames',
+        kind: 'video',
+        modes: ['first_last_frame_to_video'],
+        sizes: [],
+        ratios: [],
+        image_input: {
+          max_count: 9,
+          max_bytes: 4194304,
+          max_total_bytes: 25165824,
+          mime_types: ['image/png'],
+          roles: ['first_frame', 'last_frame'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+        files={['/first.png', '/last.png', '/extra.png']}
+      />
+    );
+    expect(screen.getByTestId('creation-model-capabilities')).toHaveTextContent('"count":2');
+    expect(screen.getByTestId('creation-reference-limit')).toBeVisible();
   });
 });

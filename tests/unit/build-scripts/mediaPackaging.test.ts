@@ -198,8 +198,10 @@ describe('Windows packaged media preparation', () => {
     expect(readdirSync(root)).toEqual([]);
   });
 
-  it('exports a directly callable electron-builder beforePack hook', async () => {
-    await mediaModule()({ electronPlatformName: 'linux', arch: 1, packager: { projectDir: root } });
+  it('exports a callable beforePack hook that checks the staged native image runtime first', async () => {
+    await expect(
+      mediaModule()({ electronPlatformName: 'linux', arch: 1, packager: { projectDir: root } })
+    ).rejects.toThrow('SHARP_RUNTIME_TARGET_MISSING');
     expect(readdirSync(root)).toEqual([]);
   });
 

@@ -1,4 +1,4 @@
-import type { AccountMediaCatalog } from '@/common/chat/document/creation/accountMedia';
+import type { AccountMediaCatalog, AccountMediaCatalogV2 } from '@/common/chat/document/creation/accountMedia';
 
 export type CloudCapabilities = {
   availability: 'disabled' | 'unconfigured' | 'available';
@@ -23,6 +23,7 @@ export type CloudAccountRequest =
         | 'wallet'
         | 'models'
         | 'mediaModels'
+        | 'mediaModelsV2'
         | 'topupOptions';
     }
   | {
@@ -82,6 +83,7 @@ export type CloudAccountData =
   | CloudWallet
   | CloudModels
   | AccountMediaCatalog
+  | AccountMediaCatalogV2
   | CloudUsage
   | CloudCapabilities
   | { status: 'registered' | 'revoked' }

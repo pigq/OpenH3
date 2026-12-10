@@ -573,6 +573,79 @@ pub struct CloudMediaModels {
     pub models: Vec<CloudMediaModel>,
 }
 
+/// Sanitized v2 catalog. Login-specific bindings are obtained separately through media/session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudMediaModelsV2 {
+    pub version: u8,
+    pub account_id: String,
+    pub account_key: String,
+    pub models: Vec<CloudMediaModelV2>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudMediaMode {
+    TextToImage,
+    ImageEdit,
+    TextToVideo,
+    FirstFrameToVideo,
+    FirstLastFrameToVideo,
+    MultiReferenceVideo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudMediaReferenceRole {
+    FirstFrame,
+    LastFrame,
+    Reference,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudMediaModelV2 {
+    pub model_id: String,
+    pub display_name: String,
+    pub kind: CloudMediaKind,
+    pub modes: Vec<CloudMediaMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<CloudMediaImageInput>,
+    pub sizes: Vec<String>,
+    pub ratios: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<CloudMediaDuration>,
+    pub features: CloudMediaFeatures,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudMediaImageInput {
+    pub max_count: u32,
+    pub mime_types: Vec<String>,
+    pub max_bytes: u64,
+    pub max_total_bytes: u64,
+    pub roles: Vec<CloudMediaReferenceRole>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudMediaDuration {
+    pub default_seconds: u32,
+    pub min_seconds: u32,
+    pub max_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options_seconds: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CloudMediaFeatures {
+    #[serde(default)]
+    pub seed: bool,
+    #[serde(default)]
+    pub audio: bool,
+    #[serde(default)]
+    pub input_video: bool,
+    #[serde(default)]
+    pub input_audio: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudMediaImageRequest {
@@ -598,6 +671,68 @@ pub struct CloudMediaVideoRequest {
 pub struct CloudMediaReference {
     pub mime_type: String,
     pub data: String,
+}
+
+/// The required v2 mode prevents new fields from being accepted by the frozen v1 shape.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum CloudMediaImageSubmission {
+    V2(CloudMediaImageRequestV2),
+    V1(CloudMediaImageRequest),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum CloudMediaVideoSubmission {
+    V2(CloudMediaVideoRequestV2),
+    V1(CloudMediaVideoRequest),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudMediaImageRequestV2 {
+    pub binding: String,
+    pub model: String,
+    pub prompt: String,
+    pub mode: CloudMediaMode,
+    pub size: Option<String>,
+    pub ratio: Option<String>,
+    #[serde(default)]
+    pub references: Vec<CloudMediaReferenceV2>,
+    pub options: Option<CloudMediaOptions>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudMediaVideoRequestV2 {
+    pub binding: String,
+    pub model: String,
+    pub prompt: String,
+    pub mode: CloudMediaMode,
+    pub size: Option<String>,
+    pub ratio: Option<String>,
+    pub seconds: Option<u32>,
+    #[serde(default)]
+    pub references: Vec<CloudMediaReferenceV2>,
+    pub options: Option<CloudMediaOptions>,
+}
+
+/// Private bytes intentionally have no Debug implementation.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudMediaReferenceV2 {
+    pub mime_type: String,
+    pub data: String,
+    pub role: CloudMediaReferenceRole,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudMediaOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
 }
 
 #[derive(Deserialize)]

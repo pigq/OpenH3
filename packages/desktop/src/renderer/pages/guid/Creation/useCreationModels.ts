@@ -233,7 +233,14 @@ export function useCreationModels(enabled: boolean) {
       name: '',
       kind: selection.kind,
       source: selection.source,
-      state: isLoading ? 'checking' : inventoryError ? 'unavailable' : 'not-installed',
+      state:
+        selection.source === 'cloud'
+          ? 'not-configured'
+          : isLoading
+            ? 'checking'
+            : inventoryError
+              ? 'unavailable'
+              : 'not-installed',
       available: false,
     } satisfies CreationModel);
   return {

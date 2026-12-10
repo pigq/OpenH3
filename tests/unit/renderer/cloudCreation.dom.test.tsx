@@ -50,13 +50,8 @@ describe('cloud creation catalog and setup', () => {
     expect(state.providers[0].models).toEqual(['chat-model']);
   });
 
-  it('offers public presets without claiming they are configured', () => {
-    const models = cloudCreationModels([], 'image');
-    expect(models.find((model) => model.presetId === 'apiyi')).toMatchObject({
-      name: 'gpt-image-2.5-all',
-      available: false,
-      state: 'not-configured',
-    });
+  it('keeps the image catalog empty without user providers or account models', () => {
+    expect(cloudCreationModels([], 'image')).toEqual([]);
     expect(cloudCreationModels([], 'video')[0]).toMatchObject({ available: false, state: 'not-configured' });
   });
 
@@ -88,16 +83,38 @@ describe('cloud creation catalog and setup', () => {
     ).toBe(false);
   });
 
-  it('saves the selected preset with the user key and selects the returned provider', async () => {
+  it('opens a blank custom service form and saves the user endpoint and model', async () => {
     const saved = vi.fn();
-    render(<CloudModelSetup model={cloudCreationModels([], 'image')[0]} onClose={vi.fn()} onSaved={saved} />);
+    render(
+      <CloudModelSetup
+        model={{
+          id: 'custom-image',
+          name: '',
+          kind: 'image',
+          source: 'cloud',
+          state: 'not-configured',
+          available: false,
+        }}
+        onClose={vi.fn()}
+        onSaved={saved}
+      />
+    );
+    expect(screen.queryByLabelText('guid.creation.cloudSetup.catalog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('guid.creation.cloudSetup.provider')).toHaveValue('');
+    expect(screen.getByLabelText('guid.creation.cloudSetup.baseUrl')).toHaveValue('');
+    expect(screen.getByLabelText('guid.creation.model')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('guid.creation.cloudSetup.provider'), { target: { value: 'My service' } });
+    fireEvent.change(screen.getByLabelText('guid.creation.cloudSetup.baseUrl'), {
+      target: { value: 'https://my.example/v1' },
+    });
+    fireEvent.change(screen.getByLabelText('guid.creation.model'), { target: { value: 'gpt-image-2.5-all' } });
     fireEvent.change(screen.getByLabelText('settings.apiKey'), { target: { value: 'user-test-key' } });
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
     await waitFor(() => expect(saved).toHaveBeenCalledWith('created::gpt-image-2.5-all'));
     expect(state.create).toHaveBeenCalledWith(
       expect.objectContaining({
         api_key: 'user-test-key',
-        base_url: 'https://api.apiyi.com/v1',
+        base_url: 'https://my.example/v1',
         models: ['gpt-image-2.5-all'],
       })
     );
@@ -118,6 +135,32 @@ describe('cloud creation catalog and setup', () => {
         models: ['gpt-image-2.5-all', 'chat-model'],
       })
     );
+  });
+  it('keeps a managed cloud provider separate when adding a custom image service', async () => {
+    state.providers = [{ ...provider(), managed_by: 'cloud_account' }];
+    render(
+      <CloudModelSetup
+        model={{
+          id: 'custom-image',
+          name: '',
+          kind: 'image',
+          source: 'cloud',
+          state: 'not-configured',
+          available: false,
+        }}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('guid.creation.cloudSetup.provider'), { target: { value: 'My service' } });
+    fireEvent.change(screen.getByLabelText('guid.creation.cloudSetup.baseUrl'), {
+      target: { value: provider().base_url },
+    });
+    fireEvent.change(screen.getByLabelText('guid.creation.model'), { target: { value: 'gpt-image-2.5-all' } });
+    fireEvent.change(screen.getByLabelText('settings.apiKey'), { target: { value: 'my-service-key' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+    await waitFor(() => expect(state.create).toHaveBeenCalled());
+    expect(state.update).not.toHaveBeenCalled();
   });
 
   it('edits the selected account when two providers share the same API URL', async () => {
@@ -171,6 +214,27 @@ describe('native account media catalog', () => {
         modelId: account.models.find((m) => m.kind === kind)?.model_id,
       });
     }
+  });
+  it('carries v2 capability facts with the selected account model', () => {
+    const model = {
+      model_id: 'studio/edit',
+      display_name: 'Edit',
+      kind: 'image' as const,
+      modes: ['text_to_image' as const, 'image_edit' as const],
+      image_input: {
+        max_count: 4,
+        mime_types: ['image/png', 'image/jpeg'],
+        max_bytes: 4 * 1024 * 1024,
+        max_total_bytes: 16 * 1024 * 1024,
+        roles: ['reference' as const],
+      },
+      sizes: ['1024x1024'],
+      ratios: ['1:1'],
+    };
+    const models = cloudCreationModels([], 'image', [], { ...account, version: 2 as const, models: [model] });
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({ name: 'Edit', accountMedia: model, available: true });
+    expect(models[0].capabilities).toBeUndefined();
   });
   it('keeps an empty media catalog empty even when a managed text model looks like an image model', () => {
     const providers = [

@@ -209,14 +209,12 @@
     },
     "cloudVideoUnsupported": "O vídeo na nuvem ainda não está conectado. Use um modelo de vídeo local.",
     "cloudSetup": {
-      "hint": "O catálogo fornece modelos e endereços predefinidos. Use sua própria API Key ou um provedor personalizado. Configurado indica conexão salva; a geração confirma a disponibilidade.",
-      "catalog": "Catálogo integrado",
-      "custom": "Provedor personalizado",
+      "hint": "Informe a URL da API, o modelo e a chave de API do seu serviço de imagem. A conexão salva é verificada durante a geração.",
       "provider": "Nome do provedor",
       "baseUrl": "URL da API",
       "keyHint": "Sua chave; deixe vazio para manter a existente",
       "advanced": "Gerenciar todos os provedores",
-      "invalid": "Informe nome, URL válida, chave e modelo de imagem compatível (ex.: gpt-image-2.5-all).",
+      "invalid": "Informe um nome, uma URL de API válida, uma chave de API e um modelo de imagem compatível.",
       "saveFailed": "Não foi possível salvar. Tente novamente."
     },
     "toolsCheckFailed": "As ferramentas locais do ComfyUI estão indisponíveis ({{reason}}). Isso é um problema de conexão/injeção de ferramentas do aplicativo ou da sessão, não uma indicação de incompatibilidade do dispositivo; o hardware não foi verificado e nenhuma tarefa foi iniciada. Reinicie ou atualize o OpenH3 e tente novamente pelo cartão do modelo.",
@@ -247,7 +245,23 @@
     "noLocalModelsHint": "Nenhum modelo local encontrado. Instale ou adicione um.",
     "addCloud": "Adicionar API na nuvem",
     "inventoryIncomplete": "Detalhes da busca de modelos",
-    "inventoryIncompleteHint": "Alguns locais não puderam ser totalmente verificados. Os modelos encontrados são mantidos. Copie os detalhes para diagnóstico."
+    "inventoryIncompleteHint": "Alguns locais não puderam ser totalmente verificados. Os modelos encontrados são mantidos. Copie os detalhes para diagnóstico.",
+    "addCustomImage": "Adicionar serviço de imagem personalizado",
+    "media": {
+      "modes": {
+        "text_to_image": "Texto para imagem",
+        "image_edit": "Edição de imagem",
+        "text_to_video": "Texto para vídeo",
+        "first_frame_to_video": "Primeiro quadro",
+        "first_last_frame_to_video": "Primeiro e último quadros",
+        "multi_reference_video": "Várias referências"
+      },
+      "references": "Referências: até {{count}}, {{each}} MiB por imagem, {{total}} MiB no total · {{formats}}",
+      "duration": "{{min}}–{{max}} segundos",
+      "sizes": "Tamanhos: {{values}}",
+      "ratios": "Proporções: {{values}}",
+      "referenceLimit": "Este modelo aceita até {{count}} imagens de referência. Use menos imagens ou escolha outro modelo."
+    }
   },
   "aiCreation": "Criação com IA",
   "aiCreationSubtitle": "Transforme sua imaginação em algo novo",

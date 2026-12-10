@@ -107,8 +107,11 @@ pub use cloud_account::{
     CloudAccountVerificationPurpose, CloudAccountVerifyRequest, CloudAccountVerifyResponse, CloudAccountWalletResponse,
 };
 pub use cloud_account::{
-    CloudMediaCapability, CloudMediaImageRequest, CloudMediaJob, CloudMediaJobRequest, CloudMediaKind, CloudMediaModel,
-    CloudMediaModels, CloudMediaReference, CloudMediaSession, CloudMediaStatus, CloudMediaVideoRequest,
+    CloudMediaCapability, CloudMediaDuration, CloudMediaFeatures, CloudMediaImageInput, CloudMediaImageRequest,
+    CloudMediaImageRequestV2, CloudMediaImageSubmission, CloudMediaJob, CloudMediaJobRequest, CloudMediaKind,
+    CloudMediaMode, CloudMediaModel, CloudMediaModelV2, CloudMediaModels, CloudMediaModelsV2, CloudMediaOptions,
+    CloudMediaReference, CloudMediaReferenceRole, CloudMediaReferenceV2, CloudMediaSession, CloudMediaStatus,
+    CloudMediaVideoRequest, CloudMediaVideoRequestV2, CloudMediaVideoSubmission,
 };
 pub use confirmation::{
     APPROVAL_CHANGED_EVENT, ApprovalCheckQuery, ApprovalCheckResponse, ConfirmRequest, ConfirmationListResponse,

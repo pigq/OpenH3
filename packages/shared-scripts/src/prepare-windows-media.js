@@ -221,6 +221,7 @@ async function prepareWindowsMedia({
 }
 
 async function beforePack(context) {
+  require('./prepare-sharp-runtime').verifyPackagedSharpRuntime(context);
   if (context.electronPlatformName !== 'win32') return;
   await prepareWindowsMedia({
     projectRoot: context.packager.projectDir,

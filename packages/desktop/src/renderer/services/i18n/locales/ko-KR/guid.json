@@ -209,14 +209,12 @@
     },
     "cloudVideoUnsupported": "클라우드 동영상은 아직 연결되지 않았습니다. 로컬 동영상 모델을 사용하세요.",
     "cloudSetup": {
-      "hint": "모델과 API 주소 프리셋입니다. 본인의 API Key를 입력하거나 사용자 지정 공급자를 추가하세요. 구성됨은 연결 정보가 저장되었음을 의미하며, 실제 사용 가능 여부는 생성 시 확인됩니다.",
-      "catalog": "내장 모델 목록",
-      "custom": "사용자 지정 공급자",
+      "hint": "이미지 서비스의 API URL, 모델, API 키를 입력하세요. 저장된 연결은 생성할 때 확인됩니다.",
       "provider": "공급자 이름",
       "baseUrl": "API URL",
       "keyHint": "본인 키 입력. 기존 키를 유지하려면 비워 두세요",
       "advanced": "모든 공급자 관리",
-      "invalid": "이름, 유효한 URL, 키와 지원 이미지 모델(예: gpt-image-2.5-all)을 입력하세요.",
+      "invalid": "이름, 유효한 API URL, API 키와 지원되는 이미지 모델을 입력하세요.",
       "saveFailed": "저장하지 못했습니다. 다시 시도하세요."
     },
     "toolsCheckFailed": "로컬 ComfyUI 도구를 사용할 수 없습니다({{reason}}). 앱/세션의 도구 연결 또는 주입 문제이며 기기 비호환을 뜻하지 않습니다. 하드웨어 확인이나 작업 전송은 시작되지 않았습니다. OpenH3를 재시작하거나 업데이트한 뒤 모델 카드에서 다시 시도하세요.",
@@ -247,7 +245,23 @@
     "noLocalModelsHint": "로컬 모델을 찾을 수 없습니다. 먼저 설치하거나 추가하세요.",
     "addCloud": "클라우드 API 추가",
     "inventoryIncomplete": "모델 검색 세부 정보",
-    "inventoryIncompleteHint": "일부 경로를 완전히 확인하지 못했습니다. 발견된 모델은 유지됩니다. 진단을 위해 아래 정보를 복사하세요."
+    "inventoryIncompleteHint": "일부 경로를 완전히 확인하지 못했습니다. 발견된 모델은 유지됩니다. 진단을 위해 아래 정보를 복사하세요.",
+    "addCustomImage": "사용자 지정 이미지 서비스 추가",
+    "media": {
+      "modes": {
+        "text_to_image": "텍스트로 이미지 생성",
+        "image_edit": "이미지 편집",
+        "text_to_video": "텍스트로 동영상 생성",
+        "first_frame_to_video": "첫 프레임",
+        "first_last_frame_to_video": "첫 프레임과 마지막 프레임",
+        "multi_reference_video": "여러 참조 이미지"
+      },
+      "references": "참조 이미지: 최대 {{count}}장, 각 {{each}} MiB, 총 {{total}} MiB · {{formats}}",
+      "duration": "{{min}}–{{max}}초",
+      "sizes": "크기: {{values}}",
+      "ratios": "비율: {{values}}",
+      "referenceLimit": "이 모델은 참조 이미지를 최대 {{count}}장 지원합니다. 생성에 사용할 이미지를 줄이거나 다른 모델을 선택하세요."
+    }
   },
   "aiCreation": "AI 창작",
   "aiCreationSubtitle": "상상력을 작품으로 만들어 보세요",
