@@ -306,7 +306,7 @@ jobs:
             build_args: '--win --x64'
             unpacked_dir: 'win-unpacked'
           - platform: 'linux-x64'
-            os: 'ubuntu-latest'
+            os: 'ubuntu-24.04'
             arch: 'x64'
             target: '--linux'
             build_args: '--linux --x64'
