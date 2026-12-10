@@ -11,6 +11,7 @@ import { handleCloudVideoRoute } from '@/process/services/media/cloud/routes';
 import { accountImage, accountVideo } from '@/process/services/media/cloud/accountMediaTool';
 import { accountMediaFetch, desktopChallenge } from '@/process/services/media/cloud/accountMediaChannel';
 import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
+import { generatedImagePaths } from '@/common/chat/document/creation/toolResults';
 import { buildSpawnEnv } from '../../../../packages/web-host/src/backend-launcher';
 type ToolReply = { content: Array<{ text: string }>; isError?: boolean };
 type Callback = (args: Record<string, unknown>, extra: { signal: AbortSignal }) => Promise<ToolReply>;
@@ -291,6 +292,15 @@ describe('account media selection, execution and artifact delivery', () => {
     const result = await invoke('openh3_image_generation', { prompt: 'poster', width: 512, height: 512 });
     expect(result.isError).not.toBe(true);
     const filename = result.content[0].text.slice('Generated image saved to: '.length);
+    expect(
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: { name: 'openh3_image_generation', status: 'completed', output: JSON.stringify(result) },
+        },
+      ])
+    ).toEqual([filename]);
+    expect(JSON.parse(result.content[1].text)).toEqual({ generatedImage: { schemaVersion: 1, path: filename } });
     expect(path.dirname(filename)).toBe(f.workspace);
     expect(fs.readFileSync(filename)).toEqual(f.firstFrame);
     const id = randomUUID();

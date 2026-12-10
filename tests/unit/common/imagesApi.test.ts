@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,24 @@ import { join } from 'node:path';
 import { executeImageGeneration } from '@/common/chat/imageGenCore';
 import { imageUrlToDataUrl } from '@/common/chat/document/creation/imagesApi';
 import type { TProviderWithModel } from '@/common/config/storage';
+import { generatedImagePaths } from '@/common/chat/document/creation/toolResults';
+
+type ImageReply = { content: Array<{ text: string }>; structuredContent?: unknown };
+const registered = vi.hoisted(() => new Map<string, (input: { prompt: string }) => Promise<ImageReply>>());
+vi.mock('@modelcontextprotocol/sdk/server/mcp.js', () => ({
+  McpServer: class {
+    tool(
+      name: string,
+      _description: unknown,
+      _schema: unknown,
+      callback: (input: { prompt: string }) => Promise<ImageReply>
+    ) {
+      registered.set(name, callback);
+    }
+    async connect() {}
+  },
+}));
+vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 let server: Server;
@@ -44,11 +62,39 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   rmSync(workspace, { recursive: true, force: true });
 });
 
 describe('creation images API', () => {
+  it('returns a durable saved image reference from the BYOK MCP callback through the native wire', async () => {
+    for (const key of ['CREATION_KIND', 'CREATION_SOURCE', 'CREATION_MODEL', 'CONVERSATION_ID']) {
+      vi.stubEnv('OPENH3_' + key, '');
+      vi.stubEnv('AIONUI_' + key, '');
+    }
+    vi.stubEnv('OPENH3_IMG_PLATFORM', provider.platform);
+    vi.stubEnv('OPENH3_IMG_BASE_URL', provider.base_url);
+    vi.stubEnv('OPENH3_IMG_API_KEY', provider.api_key);
+    vi.stubEnv('OPENH3_IMG_MODEL', provider.use_model);
+    await import('@/process/resources/builtinMcp/imageGenServer');
+    vi.spyOn(process, 'cwd').mockReturnValue(workspace);
+    const result = await registered.get('openh3_image_generation')!({ prompt: 'fixture' });
+    const [file] = generatedImagePaths([
+      {
+        type: 'tool_call',
+        content: {
+          name: 'mcpToolCall',
+          status: 'completed',
+          output: result.content.map((block) => block.text).join('\n'),
+        },
+      },
+    ]);
+    expect(file).toBeDefined();
+    expect(readFileSync(file)).toEqual(Buffer.from(png, 'base64'));
+    expect(result.structuredContent).toEqual({ generatedImage: { schemaVersion: 1, path: file } });
+  });
   it('uses the images endpoint and saves pure base64 output', async () => {
     const result = await executeImageGeneration({ prompt: 'An orange cat, portrait 3:4' }, provider, workspace);
     expect(requests[0]?.url).toBe('/v1/images/generations');

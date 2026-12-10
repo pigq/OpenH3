@@ -5,7 +5,8 @@
  */
 
 import type { IConversationArtifact } from '@/common/adapter/ipcBridge';
-import { RenderedMediaProvider } from '@/renderer/components/Markdown/RenderedMediaContext';
+import { RenderedMediaProvider, useRegisterRenderedMedia } from '@/renderer/components/Markdown/RenderedMediaContext';
+import LocalImageView from '@/renderer/components/media/LocalImageView';
 import type { IMessageAcpToolCall, IMessageToolCall, IMessageToolGroup, TMessage } from '@/common/chat/chatLib';
 import { useConversationContextSafe } from '@/renderer/hooks/context/ConversationContext';
 import { useConversationRuntimeView } from '@/renderer/pages/conversation/runtime/useConversationRuntimeView';
@@ -45,7 +46,7 @@ import H3ToolResults, { h3TurnResults, stripH3PlayerMarkup } from './components/
 import CreationInstallResult from '../runtime/Creation/CreationInstallResult';
 import { ComfyInstallationTranscript } from '../runtime/Creation/ComfyInstallationTranscript';
 import { creationTurnResults } from '../runtime/Creation/turnResults';
-import { generatedImagePathsByMessage } from '@/common/chat/document/creation/toolResults';
+import { generatedImagePaths, generatedImagePathsByMessage } from '@/common/chat/document/creation/toolResults';
 import ComfyOperationResult, { comfyTurnResults } from '../runtime/Creation/ComfyOperationResult';
 import ComfyGenerationResult, { comfyGenerationTurnResults } from '../runtime/Creation/ComfyGenerationResult';
 import CloudVideoResult, { cloudVideoTurnResults } from '../runtime/Creation/CloudVideoResult';
@@ -163,6 +164,16 @@ const getUnhandledMessageType = (_message: never): string => 'unknown';
 
 // Image preview context
 export const ImagePreviewContext = createContext<{ inPreviewGroup: boolean }>({ inPreviewGroup: false });
+
+function GeneratedImageResult({ path }: { path: string }) {
+  const sources = useMemo(() => [path], [path]);
+  useRegisterRenderedMedia(`generated-image:${path}`, sources);
+  return (
+    <div className='mt-6px max-w-full' data-testid='generated-image-result'>
+      <LocalImageView src={path} alt={path.split(/[/\\]/).pop() || ''} />
+    </div>
+  );
+}
 
 const MessageListSkeleton: React.FC<{ rowWidthClass: string }> = ({ rowWidthClass }) => {
   const rows = [
@@ -347,6 +358,7 @@ const MessageItem: React.FC<{
     prev.showCopyRow === next.showCopyRow &&
     prev.isLastMessage === next.isLastMessage &&
     prev.hasForkAnchor === next.hasForkAnchor &&
+    prev.generatedImagePaths === next.generatedImagePaths &&
     prev.results === next.results &&
     prev.recoveryAction === next.recoveryAction &&
     // Compare by content: the map is rebuilt per render, so reference equality
@@ -506,6 +518,7 @@ const MessageList: React.FC<{
   const comfyResultGroups = useMemo(() => comfyTurnResults(processedList), [processedList]);
   const comfyGenerationGroups = useMemo(() => comfyGenerationTurnResults(processedList), [processedList]);
   const cloudVideoGroups = useMemo(() => cloudVideoTurnResults(processedList), [processedList]);
+  const generatedImageGroups = useMemo(() => creationTurnResults(processedList, generatedImagePaths), [processedList]);
   const generatedImages = useMemo(() => generatedImagePathsByMessage(list), [list]);
   const h3KnownJobs = useMemo(() => [...h3ResultGroups.values()].flat(), [h3ResultGroups]);
 
@@ -805,10 +818,17 @@ const MessageList: React.FC<{
   const renderTurn = (item: IProcessedItem, index: number) => {
     const id = item.id;
     const conversationId = conversationContext?.conversation_id;
-    const hasMedia = h3ResultGroups.has(id) || cloudVideoGroups.has(id) || comfyGenerationGroups.has(id);
+    const hasMedia =
+      h3ResultGroups.has(id) ||
+      cloudVideoGroups.has(id) ||
+      comfyGenerationGroups.has(id) ||
+      generatedImageGroups.has(id);
     const hasResults = hasMedia || creationResultGroups.has(id) || (!installation && comfyResultGroups.has(id));
     const results = hasResults && (
       <>
+        {generatedImageGroups.get(id)?.map((path) => (
+          <GeneratedImageResult key={path} path={path} />
+        ))}
         {h3ResultGroups.has(id) && <H3ToolResults messages={[]} jobIds={h3ResultGroups.get(id)} />}
         {conversationId &&
           creationResultGroups
@@ -833,7 +853,8 @@ const MessageList: React.FC<{
             ?.map((jobId) => <ComfyGenerationResult key={jobId} id={jobId} conversationId={conversationId} />)}
       </>
     );
-    const inReply = hasMedia && item.type === 'text' && item.position === 'left';
+    const inReply =
+      hasMedia && item.type === 'text' && item.position === 'left' && Boolean(item.content.content?.trim());
     return (
       <React.Fragment key={getProcessedItemAnchorId(item) || index}>
         {renderItem(item, inReply ? results : undefined)}

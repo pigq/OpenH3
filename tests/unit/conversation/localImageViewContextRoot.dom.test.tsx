@@ -91,4 +91,48 @@ describe('LocalImageView workspace root from ConversationContext', () => {
     cleanup();
     expect(preview).not.toBeInTheDocument();
   });
+
+  it.each([null, 'file:///outside/private.png'])(
+    'never falls back to an unchecked local src when IPC returns %s',
+    async (value) => {
+      hoisted.getImageBase64.mockResolvedValueOnce(value);
+      const view = renderInConversation('/workspace/demo', 'file:///outside/private.png');
+      await waitFor(() => expect(hoisted.getImageBase64).toHaveBeenCalled());
+      await act(async () => {});
+      expect(view.container.querySelector('img')).toBeNull();
+    }
+  );
+
+  it('does not render a rejected path', async () => {
+    hoisted.getImageBase64.mockRejectedValueOnce(new Error('Path outside allowed roots'));
+    const view = renderInConversation('/workspace/demo', '/outside/private.png');
+    await act(async () => {});
+    expect(view.container.querySelector('img')).toBeNull();
+  });
+
+  it('revalidates a workspace change and ignores an older request after rejection', async () => {
+    let finishOld!: (value: string) => void;
+    hoisted.getImageBase64.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finishOld = resolve;
+        })
+    );
+    hoisted.getImageBase64.mockRejectedValueOnce(new Error('Path outside allowed roots'));
+    const element = (workspace: string) => (
+      <ConversationProvider value={{ conversation_id: 'conv-1', workspace, type: 'acp' }}>
+        <LocalImageView src='/shared/picture.png' alt='demo' />
+      </ConversationProvider>
+    );
+    const view = render(element('/workspace/old'));
+    view.rerender(element('/workspace/new'));
+    await act(async () => {
+      finishOld('data:image/png;base64,old-private-image');
+    });
+    expect(hoisted.getImageBase64).toHaveBeenLastCalledWith({
+      path: '/shared/picture.png',
+      workspace: '/workspace/new',
+    });
+    expect(view.container.querySelector('img')).toBeNull();
+  });
 });

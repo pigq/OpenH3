@@ -12,8 +12,7 @@ const LocalImageView: React.FC<{
   alt: string;
   className?: string;
 }> = ({ src, alt, className }) => {
-  const [loading, setLoading] = useState(true);
-  const [url, setUrl] = useState(src);
+  const [image, setImage] = useState<{ path: string; root: string; url: string | null }>();
   // Resolve relative image paths (e.g. ![](./chart.png)) against the conversation
   // workspace = the agent cwd, and pass it as the fs sandbox workspace. Outside a
   // conversation (settings markdown) there is no workspace, so the src is sent
@@ -36,23 +35,21 @@ const LocalImageView: React.FC<{
   }, [src, root]);
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
+    const finish = (url: string | null) => {
+      if (active) setImage({ path: absolutePath, root, url });
+    };
     ipcBridge.fs.getImageBase64
       .invoke({ path: absolutePath, workspace: root || undefined })
       .then((base64) => {
-        if (base64) {
-          setUrl(base64);
-        }
-        setLoading(false);
+        finish(base64 && /^data:image\/[a-z0-9.+-]+;base64,/i.test(base64) ? base64 : null);
       })
-      .catch((error) => {
-        console.error('[LocalImageView] Failed to load image:', {
-          path: absolutePath,
-          error,
-        });
-        setLoading(false);
-      });
-  }, [absolutePath]);
+      .catch(() => finish(null));
+    return () => {
+      active = false;
+    };
+  }, [absolutePath, root]);
+  const loading = image?.path !== absolutePath || image?.root !== root;
   if (loading)
     return (
       <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -67,6 +64,8 @@ const LocalImageView: React.FC<{
         <span>{alt}</span>
       </span>
     );
+  // A rejected or unavailable path must never become a browser file request.
+  if (!image?.url) return <span>{alt}</span>;
   return (
     <FileActions
       file={{ kind: 'local', path: absolutePath }}
@@ -74,7 +73,7 @@ const LocalImageView: React.FC<{
       name={absolutePath.split(/[\\/]/).pop() || alt}
       directory={false}
     >
-      <ConversationImage src={url} alt={alt} className={className} />
+      <ConversationImage src={image.url} alt={alt} className={className} />
     </FileActions>
   );
 };

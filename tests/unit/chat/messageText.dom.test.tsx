@@ -831,6 +831,16 @@ describe('MessageText fork entry point', () => {
     expect(media.compareDocumentPosition(screen.getByTestId('copy-icon'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
+  it('keeps authoritative results when player-only assistant markup has been stripped to empty text', () => {
+    render(
+      <MessageText
+        message={forkMessage({ content: { content: '' } })}
+        results={<img alt='generated result' src='data:image/png;base64,fixture' />}
+      />
+    );
+    expect(screen.getByAltText('generated result')).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     forkMocks.fork.mockReset().mockResolvedValue({ id: 'conv-forked' });
     forkMocks.ensureRuntime.mockReset().mockResolvedValue(undefined);
