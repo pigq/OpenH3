@@ -1,4 +1,5 @@
 import { registerProductTool } from './toolAliases';
+import { generatedImageToolResult } from '@/common/chat/document/creation/toolResults';
 /**
  * @license
  * Copyright 2025 AionUi (aionui.com)
@@ -328,6 +329,7 @@ async function main() {
           };
         }
 
+        if (result.imagePath) return generatedImageToolResult(result.imagePath, result.text);
         return {
           content: [{ type: 'text' as const, text: result.text }],
         };

@@ -187,7 +187,7 @@ const MessageText: React.FC<{
 
   // 过滤空内容，避免渲染空DOM
   if (!message.content.content || (typeof message.content.content === 'string' && !message.content.content.trim())) {
-    return null;
+    return <>{results}</>;
   }
 
   const handleCopy = () => {

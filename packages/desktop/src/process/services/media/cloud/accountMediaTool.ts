@@ -3,6 +3,7 @@ import { accountMediaFetch, hasAccountDefault } from './accountMediaChannel';
 import path from 'node:path';
 import { imageBytesToDataUrl } from '@/common/chat/document/creation/imagesApi';
 import { saveGeneratedImage } from '@/common/chat/imageGenCore';
+import { generatedImageToolResult } from '@/common/chat/document/creation/toolResults';
 import type { CloudVideoInput, CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import type { TemplateSnapshot } from '@/common/contentCatalog/snapshot';
 import {
@@ -224,9 +225,11 @@ export async function accountImage(
         }
       : undefined
   );
+  const result = generatedImageToolResult(file);
   return {
+    ...result,
     content: [
-      { type: 'text' as const, text: `Generated image saved to: ${file}` },
+      ...result.content,
       ...(adjustments.length
         ? [
             {

@@ -16,6 +16,7 @@ import {
 } from '@/process/services/media/cloud/accountMediaTool';
 import { accountMediaFetch, desktopChallenge } from '@/process/services/media/cloud/accountMediaChannel';
 import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
+import { generatedImagePaths } from '@/common/chat/document/creation/toolResults';
 import { buildSpawnEnv } from '../../../../packages/web-host/src/backend-launcher';
 type ToolReply = { content: Array<{ text: string }>; isError?: boolean };
 type Callback = (args: Record<string, unknown>, extra: { signal: AbortSignal }) => Promise<ToolReply>;
@@ -462,6 +463,21 @@ describe('account media selection, execution and artifact delivery', () => {
       seed: 123,
     });
     expect(reply?.content.some((item) => item.text.includes('adjustments'))).toBe(true);
+    expect(reply?.structuredContent).toEqual({
+      generatedImage: { schemaVersion: 1, path: expect.stringContaining(f.workspace) },
+    });
+    const savedImages = generatedImagePaths([
+      {
+        type: 'tool_call',
+        content: {
+          name: 'mcpToolCall',
+          status: 'completed',
+          output: reply!.content.map((item) => item.text).join('\n'),
+        },
+      },
+    ]);
+    expect(savedImages).toHaveLength(1);
+    expect(fs.readFileSync(savedImages[0])).toEqual(f.firstFrame);
     const sent = f.upstream[0] as { references: Array<{ mime_type: string; data: string; role: string }> };
     expect(sent).toMatchObject({ mode: 'image_edit', size: '1024x1024', ratio: '1:1', options: { seed: 123 } });
     expect(sent.references).toHaveLength(2);
@@ -552,6 +568,15 @@ describe('account media selection, execution and artifact delivery', () => {
     const result = await invoke('openh3_image_generation', { prompt: 'poster', width: 512, height: 512 });
     expect(result.isError).not.toBe(true);
     const filename = result.content[0].text.slice('Generated image saved to: '.length);
+    expect(
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: { name: 'openh3_image_generation', status: 'completed', output: JSON.stringify(result) },
+        },
+      ])
+    ).toEqual([filename]);
+    expect(JSON.parse(result.content[1].text)).toEqual({ generatedImage: { schemaVersion: 1, path: filename } });
     expect(path.dirname(filename)).toBe(f.workspace);
     expect(fs.readFileSync(filename)).toEqual(f.firstFrame);
     const id = randomUUID();

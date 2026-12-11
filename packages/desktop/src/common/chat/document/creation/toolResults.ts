@@ -40,7 +40,94 @@ export function creationOperationIds(messages: Array<{ type: string; content: un
   ];
 }
 
-/** Use completed image tool outputs to resolve file links in the same assistant turn. */
+/** Keep the reference in text as well: ACP transports may discard structuredContent. */
+export function generatedImageToolResult(path: string, text = `Generated image saved to: ${path}`) {
+  const structuredContent = { generatedImage: { schemaVersion: 1, path } };
+  return {
+    content: [
+      { type: 'text' as const, text },
+      { type: 'text' as const, text: JSON.stringify(structuredContent) },
+    ],
+    structuredContent,
+  };
+}
+
+const imagePath = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.length <= 32768 &&
+  /^(?:[A-Za-z]:[/\\]|\/|\\\\)/.test(value) &&
+  !value.includes(String.fromCharCode(0)) &&
+  !/[\r\n]/.test(value) &&
+  !value.split(/[/\\]/).includes('..') &&
+  /\.(?:png|jpe?g|webp|gif)$/i.test(value);
+
+/** Read only successful tool outputs, never prompts, tool inputs, or assistant prose.
+ * Paths remain untrusted: the renderer must load them through the filesystem sandbox.
+ */
+export function generatedImagePaths(messages: Array<{ type: string; content: unknown }>): string[] {
+  const paths = new Set<string>();
+  const read = (output: unknown) => {
+    let saved: string | undefined;
+    let legacy: string | undefined;
+    let failed = false;
+    let remaining = 1000;
+    const visit = (value: unknown, depth = 0, fragment = false): void => {
+      if (depth > 10 || --remaining < 0) return;
+      if (typeof value === 'string') {
+        if (value.length > 1_000_000) return;
+        try {
+          visit(JSON.parse(value), depth + 1, fragment);
+          return;
+        } catch {
+          /* Plain or flattened text. */
+        }
+        for (const match of value.matchAll(/^Generated image saved to: ([^\r\n]+)$/gim))
+          if (imagePath(match[1])) legacy = match[1];
+        // Native MCP joins text blocks. Only parse result envelopes at line roots;
+        // never search arbitrary job fields such as a user-authored spec.prompt.
+        for (const line of value.split(/\r?\n/).slice(-1000)) {
+          if (!line.startsWith('{')) continue;
+          try {
+            visit(JSON.parse(line), depth + 1, true);
+          } catch {
+            /* Ordinary provider prose. */
+          }
+        }
+      } else if (Array.isArray(value)) value.forEach((item) => visit(item, depth + 1, fragment));
+      else if (value && typeof value === 'object') {
+        const record = value as Record<string, unknown>;
+        if (record.isError === true || record.is_error === true) {
+          if (!fragment) failed = true;
+          return;
+        }
+        const image = record.generatedImage as Record<string, unknown> | undefined;
+        if (image?.schemaVersion === 1 && imagePath(image.path)) saved = image.path;
+        // These are transport wrappers, not arbitrary business payload fields.
+        for (const key of ['content', 'text', 'result', 'structuredContent', 'structured_content'])
+          if (key in record) visit(record[key], depth + 1, fragment);
+      }
+    };
+    visit(output);
+    if (!failed && (saved || legacy)) paths.add((saved || legacy)!);
+  };
+  for (const message of messages) {
+    const content = message.content as Record<string, unknown> | null;
+    if (message.type === 'tool_call' && content?.status === 'completed') read(content.output);
+    if (message.type === 'tool_group' && Array.isArray(message.content))
+      for (const item of message.content) if (item?.status === 'Success') read(item.result_display);
+    if (message.type === 'acp_tool_call') {
+      const update = content?.update as Record<string, unknown> | undefined;
+      if (update?.status === 'completed') {
+        read(update.rawOutput);
+        read(update.raw_output);
+        read(update.content);
+      }
+    }
+  }
+  return [...paths];
+}
+
+/** Resolve same-name file links in the same assistant turn; display never relies on these links. */
 export function generatedImagePathsByMessage(messages: TMessage[]): Map<string, ReadonlyMap<string, string>> {
   const replies = new Map<string, ReadonlyMap<string, string>>();
   let imagePaths = new Map<string, string>();
@@ -50,25 +137,7 @@ export function generatedImagePathsByMessage(messages: TMessage[]): Map<string, 
     if (message.type === 'text' && message.position === 'left' && imagePaths.size) {
       replies.set(message.id, imagePaths);
     }
-    if (
-      message.type !== 'tool_call' ||
-      !['openh3_image_generation', 'aionui_image_generation'].includes(message.content.name) ||
-      message.content.status !== 'completed' ||
-      !message.content.output
-    )
-      continue;
-    const output = message.content.output;
-    const texts = [output, ...toolResultRecords({ type: 'tool_call', content: output }).map((record) => record.text)];
-    for (const text of texts) {
-      if (typeof text !== 'string') continue;
-      const savedPath = /(?:^|\r?\n)Generated image saved to: ((?:[A-Za-z]:[/\\]|\/|\\\\)[^\r\n]+)$/i.exec(
-        text.trimEnd()
-      )?.[1];
-      const fileName = savedPath?.split(/[/\\]/).pop()?.toLowerCase();
-      if (savedPath && fileName && /^img-\d+(?:-[a-f0-9-]{36})?\.(?:png|jpe?g|webp|gif)$/.test(fileName)) {
-        imagePaths.set(fileName, savedPath);
-      }
-    }
+    for (const path of generatedImagePaths([message])) imagePaths.set(path.split(/[/\\]/).pop()!.toLowerCase(), path);
   }
   return replies;
 }

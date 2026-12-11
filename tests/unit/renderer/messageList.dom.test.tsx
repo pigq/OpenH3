@@ -18,6 +18,12 @@ import {
 import MessageList from '@/renderer/pages/conversation/Messages/MessageList';
 import { resetH3JobsForTest } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
 
+const imageRead = vi.hoisted(() => vi.fn());
+vi.mock('@/common', () => ({ ipcBridge: { fs: { getImageBase64: { invoke: imageRead } } } }));
+vi.mock('@/renderer/components/files/FileActions', () => ({
+  FileActions: ({ children }: PropsWithChildren) => <>{children}</>,
+}));
+
 const { parseDiffMock, useTeamPermissionMock, h3Get, h3Events, h3Close } = vi.hoisted(() => ({
   parseDiffMock: vi.fn(),
   useTeamPermissionMock: vi.fn(),
@@ -204,6 +210,7 @@ vi.mock('@/renderer/pages/conversation/Messages/components/SelectionReplyButton'
 
 vi.mock('@icon-park/react', () => ({
   Down: () => <span>down</span>,
+  LoadingTwo: () => <span />,
   Download: () => <span>download</span>,
   Copy: () => <span>copy</span>,
   Refresh: () => <span>refresh</span>,
@@ -304,6 +311,7 @@ function ReplaceMessagesButton({ messages }: { messages: TMessage[] }): JSX.Elem
 describe('MessageList', () => {
   afterEach(() => resetH3JobsForTest());
   beforeEach(() => {
+    imageRead.mockResolvedValue('data:image/png;base64,fixture');
     h3Get.mockReset();
     h3Events.mockClear();
     h3Close.mockClear();
@@ -343,6 +351,41 @@ describe('MessageList', () => {
     expect(screen.getByTestId('msgtext-image-reply')).toHaveAttribute('data-image-path', actualPath);
     expect(screen.getByTestId('msgtext-next-reply')).not.toHaveAttribute('data-image-path');
   });
+
+  it.each(['No markdown image', '![result](conversations/hhaiapi/users/renamed.png)'])(
+    'renders the saved image from persisted tool output regardless of the final reply: %s',
+    async (text) => {
+      const actualPath = 'D:\\QA\\workspace\\img-1796905465183.jpg';
+      const messages: TMessage[] = [
+        {
+          id: 'image-tool',
+          conversation_id: 'conversation-1',
+          type: 'tool_call',
+          created_at: 1,
+          content: {
+            call_id: 'image-call',
+            name: 'openh3_image_generation',
+            status: 'completed',
+            args: {},
+            output: JSON.stringify({ content: [{ type: 'text', text: `Generated image saved to: ${actualPath}` }] }),
+          },
+        },
+        { ...createTextMessage(), id: 'image-reply', created_at: 2, content: { content: text } },
+      ];
+      const persisted = JSON.parse(JSON.stringify(messages)) as TMessage[];
+      const view = render(<MessageList />, {
+        wrapper: ({ children }) => <Wrapper messages={persisted}>{children}</Wrapper>,
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-testid="generated-image-result"] img')).toHaveAttribute(
+          'src',
+          'data:image/png;base64,fixture'
+        )
+      );
+      expect(imageRead).toHaveBeenCalledWith({ path: actualPath, workspace: undefined });
+      expect(view.container.querySelectorAll('[data-testid="generated-image-result"] img')).toHaveLength(1);
+    }
+  );
 
   it('shows the initial MCP generation job after the final reply and completes it without a follow-up question', async () => {
     const id = '8ca61811-cd38-4d15-b24b-44fb30175eaa';
