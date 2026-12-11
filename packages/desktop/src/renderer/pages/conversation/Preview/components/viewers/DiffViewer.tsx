@@ -144,7 +144,7 @@ const DiffPreview: React.FC<DiffPreviewProps> = ({
                 checked={sideBySide}
                 onChange={(value) => setSideBySide(value)}
               >
-                <span className='text-12px text-t-secondary'>side-by-side</span>
+                <span className='text-12px text-t-secondary'>{t('preview.sideBySide')}</span>
               </Checkbox>
             )}
             <div
@@ -211,7 +211,7 @@ const DiffPreview: React.FC<DiffPreviewProps> = ({
         operatorRef.current &&
         ReactDOM.createPortal(
           <Checkbox className='whitespace-nowrap' checked={sideBySide} onChange={(value) => setSideBySide(value)}>
-            <span className='whitespace-nowrap'>side-by-side</span>
+            <span className='whitespace-nowrap'>{t('preview.sideBySide')}</span>
           </Checkbox>,
           operatorRef.current
         )}

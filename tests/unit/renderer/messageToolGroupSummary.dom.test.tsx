@@ -16,6 +16,8 @@ vi.mock('@/common', () => ({
   },
 }));
 
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
 describe('MessageToolGroupSummary', () => {
   it('collapses repeated H3 status calls and hides the legacy tool id', () => {
     render(
@@ -102,7 +104,7 @@ describe('MessageToolGroupSummary', () => {
       />
     );
 
-    fireEvent.click(screen.getByText('View Steps · 1'));
+    fireEvent.click(screen.getByText('conversation.toolLabels.viewSteps · 1'));
     fireEvent.click(screen.getByText('rg'));
 
     await waitFor(() => {

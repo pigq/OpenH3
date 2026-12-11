@@ -177,7 +177,7 @@
   "creation": {
     "accountModelUnavailable": "Este modelo ya no está disponible en tu cuenta. Elige otro.",
     "accountInputUnsupported": "Elige un modelo de vídeo compatible con esta entrada. El primer fotograma requiere generación de vídeo a partir de imágenes.",
-    "chatDefault": "Predeterminado del chat",
+    "chatDefault": "Predeterminado para crear",
     "clearChatDefault": "Usar selección automática en el chat",
     "noAccountModels": "No hay modelos de cuenta para esta tarea",
     "retryAccountModels": "Error al cargar los modelos · Reintentar",
@@ -189,7 +189,7 @@
       "installed": "Instalado",
       "not-installed": "No instalado",
       "no-workflow": "Sin flujo",
-      "configured": "Configurado",
+      "configured": "Guardado",
       "not-configured": "Sin configurar",
       "unavailable": "Estado no disponible",
       "checking": "Comprobando",
@@ -223,11 +223,12 @@
       "open": "Revisar instalación",
       "continueRequest": "He confirmado la licencia del modelo y las opciones de hardware necesarias en el diálogo de instalación. Llama a openh3_h3_install_video_model con action=start y operationId={{id}} para continuar la solicitud de vídeo original sin volver a enviarla ni cambiar sus parámetros.",
       "continue": "Continuar con el asistente",
-      "cancelRequest": "Cancelar solicitud de creación"
+      "cancelRequest": "Cancelar solicitud de creación",
+      "continueVisible": "Continuar la instalación y generar el vídeo"
     },
     "cloudVideoUnsupported": "El vídeo en la nube aún no está conectado. Usa un modelo de vídeo local.",
     "cloudSetup": {
-      "hint": "Introduce la URL de la API, el modelo y la clave API de tu servicio de imágenes. La conexión guardada se comprueba al generar.",
+      "hint": "Datos de conexión guardados. La disponibilidad se confirma con la primera generación.",
       "provider": "Nombre del proveedor",
       "baseUrl": "URL de API",
       "keyHint": "Deja vacío para conservar la clave guardada",
@@ -236,7 +237,7 @@
       "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
       "keyPlaceholder": "Introduce la clave API"
     },
-    "toolsCheckFailed": "Las herramientas locales de ComfyUI no están disponibles ({{reason}}). Es un problema de conexión o inyección de herramientas de la aplicación/sesión, no una prueba de incompatibilidad del dispositivo; no se comprobó el hardware ni se inició ninguna tarea. Reinicia o actualiza OpenH3 y vuelve a intentarlo desde la tarjeta del modelo.",
+    "toolsCheckFailed": "No se pudieron comprobar los componentes de generación local ({{reason}}). Suele ser un problema de conexión de la aplicación, no de compatibilidad del dispositivo. Reinicia la aplicación y vuelve a intentarlo desde la tarjeta del modelo.",
     "cloudVideoSetup": {
       "hint": "Add a cloud video service. H3 supports text, first frame and first/last frames; other services must expose the OpenAI Videos API. Saved connections are checked when generating.",
       "protocol": "Video API protocol",
@@ -263,7 +264,7 @@
     "noLocalModels": "Sin modelos locales",
     "noLocalModelsHint": "No se encontraron modelos locales. Instala o añade uno.",
     "addCloud": "Añadir API en la nube",
-    "inventoryIncomplete": "Ver detalles del análisis",
+    "inventoryIncomplete": "Diagnóstico del análisis (no es un modelo)",
     "inventoryIncompleteHint": "No se pudieron comprobar todas las ubicaciones. Se conservan los modelos detectados. Copia los detalles para el diagnóstico.",
     "addCustomImage": "Añadir servicio de imágenes personalizado",
     "media": {
@@ -279,7 +280,23 @@
       "sizes": "Resolución {{values}}",
       "ratios": "Proporciones {{values}}",
       "referenceLimit": "Este modelo admite hasta {{count}} imágenes de referencia. Elimina {{excess}} o elige un modelo que admita más.",
-      "listSeparator": ", "
+      "listSeparator": ", ",
+      "price": {
+        "image": "Aprox. {{amount}}/imagen",
+        "second": "Aprox. {{amount}}/segundo",
+        "request": "Aprox. {{amount}}/solicitud",
+        "from": "Desde {{price}}"
+      }
+    },
+    "localStates": {
+      "installed": "Instalado",
+      "notInstalled": "No instalado",
+      "repair": "Requiere reparación"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "los componentes de generación aún no están listos",
+      "incomplete": "algunos componentes de generación no están disponibles",
+      "connection": "no se puede conectar con los componentes de generación"
     }
   },
   "aiCreation": "Creación con IA",

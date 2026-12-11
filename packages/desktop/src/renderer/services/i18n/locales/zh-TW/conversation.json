@@ -140,7 +140,7 @@
       "reconnect_agent": "Restart or reconnect the selected agent, then retry.",
       "check_agent_login": "Log in to the selected agent, or refresh its credentials.",
       "check_agent_installation": "Check the agent installation and local command configuration.",
-      "check_agent_version": "請檢查 Agent 協議和版本相容性。",
+      "check_agent_version": "請更新 Agent，使其版本與 OpenH3 相容。",
       "check_local_command": "Install the missing command, or confirm it has been added to PATH.",
       "check_provider_credentials": "Check the model provider API key or account credentials in settings.",
       "check_provider_billing": "Check the model provider balance, credits, or quota.",
@@ -153,7 +153,7 @@
       "aionui": "應用",
       "user_agent": "Agent",
       "user_llm_provider": "模型服務商",
-      "unknown_upstream": "上游"
+      "unknown_upstream": "外部服務"
     },
     "codes": {
       "AIONUI_STREAM_BROKEN": {
@@ -178,7 +178,7 @@
       },
       "USER_AGENT_NOT_INSTALLED": {
         "title": "所選 Agent 未安裝",
-        "body": "請先安裝該 Agent 依賴的 CLI 或應用程式，然後在設定中重新連線。"
+        "body": "請先安裝此 Agent 所需的應用程式，然後在設定中重新連線。"
       },
       "USER_AGENT_STARTUP_FAILED": {
         "title": "所選 Agent 啟動失敗",
@@ -202,43 +202,43 @@
       },
       "USER_AGENT_UNSUPPORTED_METHOD": {
         "title": "所選 Agent 不支援該操作",
-        "body": "Agent 回報請求的 ACP 方法不受支援，或目前不可用。"
+        "body": "所選 Agent 不支援此操作，或此操作目前無法使用。"
       },
       "USER_AGENT_INVALID_PARAMS": {
         "title": "所選 Agent 拒絕了請求",
         "body": "Agent 回報請求參數無效。"
       },
       "USER_AGENT_HANDSHAKE_FAILED": {
-        "title": "Agent 握手失敗",
-        "body": "所選 Agent 未能完成啟動握手。請重新啟動或重新連線該 Agent 後重試。"
+        "title": "無法連線至 Agent",
+        "body": "未能與所選 Agent 建立連線。請重新啟動或重新連線 Agent 後重試。"
       },
       "USER_AGENT_HANDSHAKE_TIMEOUT": {
-        "title": "Agent 握手逾時",
-        "body": "所選 Agent 未在預期時間內完成啟動握手。請確認它沒有卡在啟動或登入流程中，然後重試。"
+        "title": "連線至 Agent 逾時",
+        "body": "未能及時與所選 Agent 建立連線。請確認它是否仍在啟動或等待登入，然後重試。"
       },
       "USER_AGENT_ACP_INIT_FAILED": {
-        "title": "Agent 協議初始化失敗",
-        "body": "應用程式無法和該 Agent 初始化 Agent Client Protocol 會話。"
+        "title": "無法啟動 Agent 工作階段",
+        "body": "OpenH3 無法與所選 Agent 建立工作階段。"
       },
       "USER_AGENT_PROTOCOL_PARSE_ERROR": {
-        "title": "Agent 回報了協議解析錯誤",
-        "body": "所選 Agent 回報某則 ACP/JSON-RPC 訊息無法解析。"
+        "title": "無法識別 Agent 訊息",
+        "body": "Agent 傳回的一則訊息無法識別。請重試；若反覆出現，請更新 Agent。"
       },
       "USER_AGENT_INVALID_REQUEST": {
-        "title": "Agent 回報協議請求無效",
-        "body": "所選 Agent 回報 ACP/JSON-RPC 請求物件無效。"
+        "title": "Agent 無法接受本次請求",
+        "body": "所選 Agent 認為本次請求格式不正確。"
       },
       "USER_AGENT_RESOURCE_NOT_FOUND": {
         "title": "Agent 找不到所需資源",
         "body": "所選 Agent 回報找不到所需資源，例如某個檔案。"
       },
       "USER_AGENT_PROTOCOL_ERROR": {
-        "title": "Agent 回傳了協議錯誤",
-        "body": "所選 Agent 回傳了非標準 ACP 錯誤碼。"
+        "title": "Agent 無法處理本次請求",
+        "body": "所選 Agent 處理本次請求時傳回了錯誤。"
       },
       "USER_AGENT_PROTOCOL_MISMATCH": {
-        "title": "Agent 協議版本不相容",
-        "body": "應用程式和所選 Agent 無法使用相容的 ACP 協議版本。"
+        "title": "Agent 版本不相容",
+        "body": "所選 Agent 版本與 OpenH3 不相容，請更新 Agent 後重試。"
       },
       "USER_AGENT_NO_PREVIOUS_SESSION": {
         "title": "無法恢復上一次 Agent 會話",
@@ -326,8 +326,8 @@
         "bodyWithPath": "目前 Agent 在該工作區路徑下執行失敗。請確認工作區路徑「{{workspacePath}}」確實存在。"
       },
       "UNKNOWN_UPSTREAM_ERROR": {
-        "title": "上游 Agent 或模型服務商出錯",
-        "body": "收到上游錯誤，但暫時無法判斷它來自 Agent、模型服務商、網路還是本機環境。"
+        "title": "Agent 或模型服務未能完成請求",
+        "body": "本次請求出錯，暫時無法確定原因。問題可能出在 Agent、模型服務、網路或本機環境。"
       },
       "MCP_HTTP_RESPONSE_READ_FAILED": {
         "title": "讀取團隊輔助程序回應失敗",
@@ -343,7 +343,7 @@
       },
       "MCP_TCP_READ_FAILED": {
         "title": "讀取本地團隊輔助程序失敗",
-        "body": "OpenH3 無法讀取本地團隊輔助程序的 TCP 回應。請先重試一次，如仍失敗可重新啟動應用。"
+        "body": "OpenH3 無法讀取本機團隊輔助程序的回應。請先重試一次，若仍失敗可重新啟動應用程式。"
       },
       "TEAM_SERVICE_UNAVAILABLE": {
         "title": "團隊服務尚未就緒",
@@ -351,21 +351,22 @@
       },
       "TEAM_ASSISTANT_ID_REQUIRED": {
         "title": "必須先選擇隊友助手",
-        "body": "建立或拉起隊友前，請先從可用助手目錄選擇一個真實 assistant。"
+        "body": "新增或啟動隊友前，請先從助手清單中選擇一個助手。"
       },
       "TEAM_ASSISTANT_NOT_FOUND": {
         "title": "所選助手已不可用",
         "body": "請重新整理助手目錄，然後為這位隊友重新選擇一個助手。"
       },
       "TEAM_ASSISTANT_FIELD_UNSUPPORTED": {
-        "title": "請求仍在使用舊的團隊身份欄位",
-        "body": "這個團隊操作必須使用 assistant_id，不能再使用舊的 backend 或 agent 欄位。"
+        "title": "團隊請求格式已過時",
+        "body": "本次團隊操作使用了舊的請求格式。"
       },
       "USER_LLM_PROVIDER_TOOL_CAPABILITY": {
         "title": "模型工具能力已變更",
         "body": "目前純文字模型無法繼續包含工具的歷史，或已驗證的工具支援已變更。請選擇支援工具的模型或建立新對話。"
       }
-    }
+    },
+    "fallbackBody": "本次請求未能完成。可展開技術詳情查看具體資訊。"
   },
   "workspace": {
     "title": "專案",
@@ -449,6 +450,9 @@
       "terminal": "終端機",
       "explorer": "檔案總管",
       "browser": "瀏覽器"
+    },
+    "search": {
+      "empty": "搜索結果為空"
     }
   },
   "minimap": {
@@ -830,7 +834,9 @@
     "finalizing": "Checking output files",
     "noRecentProgress": "No new progress for over 1 minute; execution may still be active.",
     "cancelHint": "Cancel ends this generation; sampling cannot resume. Stopping chat does not cancel the video task.",
-    "artifactUnavailable": "暫時無法讀取本機影片檔案。應用程式會從已知輸出目錄復原；請確認檔案仍在原位置，然後重試播放。"
+    "artifactUnavailable": "暫時無法讀取本機影片檔案。應用程式會從已知輸出目錄復原；請確認檔案仍在原位置，然後重試播放。",
+    "durationSeconds": "{{seconds}} 秒",
+    "elapsedTime": "{{minutes}} 分 {{seconds}} 秒"
   },
   "generationActions": {
     "forArtifact": "{{fileName}} 的操作",
@@ -881,7 +887,10 @@
     },
     "detecting": "正在偵測裝置並產生安裝計畫",
     "deviceInsufficient": "裝置條件不足，請查看下方具體缺項。",
-    "detectionIncomplete": "環境偵測尚未完成，這不代表裝置不相容。"
+    "detectionIncomplete": "環境偵測尚未完成，這不代表裝置不相容。",
+    "failure": "本輪未完成：{{reason}}",
+    "failureTask": "{{task}}未完成",
+    "failureUnknown": "工作執行出錯"
   },
   "firstClipCloud": {
     "loading": "正在載入雲端連線…",
@@ -895,5 +904,24 @@
     "incompatibleSettings": "這個請求使用了雲端無法重現的本機設定（解析度、模式或種子）。",
     "noCompatibleConnections": "尚未設定相容的雲端連線。請在設定中新增 H3（vllm-h3）連線。",
     "manualPath": "如需在雲端生成，請在輸入框中將來源切換為「雲端」後重新傳送。"
-  }
+  },
+  "toolLabels": {
+    "viewSteps": "查看步驟",
+    "input": "輸入",
+    "output": "輸出",
+    "loading": "正在載入…",
+    "loadFailed": "完整輸出載入失敗",
+    "openh3Tool": "OpenH3 工具",
+    "pending": "等待中",
+    "inProgress": "進行中",
+    "completed": "已完成",
+    "failed": "失敗",
+    "cancelled": "已取消",
+    "fileEdit": "編輯檔案",
+    "fileRead": "讀取檔案",
+    "shellCommand": "執行命令",
+    "unknownFile": "未知檔案",
+    "toolCallId": "工具呼叫 ID"
+  },
+  "creationSettings": "創作設定：{{kind}} · {{source}} · {{model}}"
 }

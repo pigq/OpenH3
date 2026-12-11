@@ -108,7 +108,8 @@ function H3VideoArtifact({
         data-testid='h3-video-parameters'
       >
         <span>
-          {t('conversation.h3Activity.durationLabel')} {metadata ? metadata.duration.toFixed(2) + ' s' : unknown}
+          {t('conversation.h3Activity.durationLabel')}{' '}
+          {metadata ? t('conversation.h3Activity.durationSeconds', { seconds: metadata.duration.toFixed(2) }) : unknown}
         </span>
         <span>
           {t('conversation.h3Activity.qualityLabel')} {metadata ? metadata.width + ' × ' + metadata.height : unknown}
@@ -116,7 +117,10 @@ function H3VideoArtifact({
         <span title={t('conversation.h3Activity.elapsedHint')}>
           {t('conversation.h3Activity.elapsedLabel')}{' '}
           {Number.isFinite(elapsed) && elapsed >= 0
-            ? Math.floor(elapsed / 60) + ' min ' + Math.floor(elapsed % 60) + ' s'
+            ? t('conversation.h3Activity.elapsedTime', {
+                minutes: Math.floor(elapsed / 60),
+                seconds: Math.floor(elapsed % 60),
+              })
             : unknown}
         </span>
       </div>
@@ -175,7 +179,8 @@ export function H3LiveProgress({ job, unavailable }: { job: H3Job; unavailable: 
         </span>
         {Number.isFinite(elapsed) && (
           <span>
-            {t('conversation.h3Activity.elapsedLabel')} {Math.floor(elapsed / 60)} min {elapsed % 60} s
+            {t('conversation.h3Activity.elapsedLabel')}{' '}
+            {t('conversation.h3Activity.elapsedTime', { minutes: Math.floor(elapsed / 60), seconds: elapsed % 60 })}
           </span>
         )}
       </div>

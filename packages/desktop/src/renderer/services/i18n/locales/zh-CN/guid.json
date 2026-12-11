@@ -4,7 +4,7 @@
   "creation": {
     "accountModelUnavailable": "此模型已对当前账号停用，请重新选择模型。",
     "accountInputUnsupported": "请选择支持本次输入的视频模型。使用图片作为首帧时，需要支持图生视频。",
-    "chatDefault": "聊天默认模型",
+    "chatDefault": "创作默认",
     "clearChatDefault": "恢复聊天自动选择",
     "noAccountModels": "账号暂无此类型的模型",
     "retryAccountModels": "账号模型加载失败，点击重试",
@@ -24,7 +24,7 @@
       "installed": "已安装",
       "not-installed": "未安装",
       "no-workflow": "无可用工作流",
-      "configured": "已配置",
+      "configured": "已保存",
       "not-configured": "待配置",
       "unavailable": "状态不可用",
       "checking": "检查中",
@@ -49,12 +49,13 @@
       "open": "去安装",
       "continueRequest": "我已在安装窗口确认模型许可及所需硬件选项。请调用 openh3_h3_install_video_model，action=start，operationId={{id}}，继续原视频生成请求，不要重新提交或更换参数。",
       "continue": "让助手继续",
-      "cancelRequest": "取消创作请求"
+      "cancelRequest": "取消创作请求",
+      "continueVisible": "继续安装并生成视频"
     },
     "toolsUnavailable": "创作工具尚未就绪，请稍后重试。",
     "cloudVideoUnsupported": "云端视频暂未接入，请使用本地视频模型。",
     "cloudSetup": {
-      "hint": "填写自有图片服务的 API 地址、模型和 API Key。保存连接后，实际可用性以生成结果为准。",
+      "hint": "已保存的连接信息。是否可用，以第一次生成结果为准。",
       "provider": "服务商名称",
       "baseUrl": "API 地址",
       "keyHint": "已有配置留空则保留",
@@ -63,7 +64,7 @@
       "saveFailed": "保存失败，请重试。",
       "keyPlaceholder": "填写 API Key"
     },
-    "toolsCheckFailed": "本地 ComfyUI 工具检查失败（{{reason}}）。这是应用/会话工具连接问题，不代表设备不兼容；尚未检测硬件或提交任务。请重启或更新应用，再从模型卡重试。",
+    "toolsCheckFailed": "本地生成组件检查未通过（{{reason}}）。这通常是应用连接问题，不代表设备不兼容。请重启应用后，从模型卡重试。",
     "cloudVideoSetup": {
       "hint": "添加云端视频服务。H3 支持文生、首帧及首尾帧；其他平台需提供 OpenAI Videos 接口。保存连接后，实际可用性以生成结果为准。",
       "protocol": "视频接口协议",
@@ -90,7 +91,7 @@
     "noLocalModels": "未安装本地模型",
     "noLocalModelsHint": "尚未发现本地模型，请先安装或添加",
     "addCloud": "添加云端 API",
-    "inventoryIncomplete": "查看模型扫描详情",
+    "inventoryIncomplete": "扫描诊断（非模型）",
     "inventoryIncompleteHint": "部分路径未完成检测，已识别的模型仍会保留。可复制下面的信息用于排查。",
     "addCustomImage": "添加自定义图片服务",
     "media": {
@@ -106,7 +107,23 @@
       "sizes": "分辨率 {{values}}",
       "ratios": "比例 {{values}}",
       "referenceLimit": "这个模型最多用 {{count}} 张参考图，请删掉 {{excess}} 张，或换一个支持更多参考图的模型。",
-      "listSeparator": "、"
+      "listSeparator": "、",
+      "price": {
+        "image": "约 {{amount}}/张",
+        "second": "约 {{amount}}/秒",
+        "request": "约 {{amount}}/次",
+        "from": "{{price}}起"
+      }
+    },
+    "localStates": {
+      "installed": "已安装",
+      "notInstalled": "未安装",
+      "repair": "需修复"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "生成组件尚未就绪",
+      "incomplete": "部分生成组件不可用",
+      "connection": "无法连接生成组件"
     }
   },
   "templatePlay": "播放 {{title}}",

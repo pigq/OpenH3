@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { REQUIRED_MODULES, collectReferenceKeys, getAllKeys } = require('./generate-i18n-types');
 const i18nConfig = require('../packages/desktop/src/common/config/i18n-config.json');
+const ts = require('typescript');
 
 const LOCALES_DIR = path.resolve(__dirname, '../packages/desktop/src/renderer/services/i18n/locales');
 const I18N_KEYS_DTS = path.resolve(__dirname, '../packages/desktop/src/renderer/services/i18n/i18n-keys.d.ts');
@@ -380,6 +381,92 @@ function checkIndexConfig() {
   logSuccess('i18n configuration check passed');
 }
 
+// Brand names are intentionally identical across locales. Tool names and logs
+// are not inspected: only direct UI copy and accessibility labels are checked.
+const BRAND_NAMES = new Set(['OpenH3', 'MiniMax H3']);
+const UI_ATTRIBUTES = new Set(['alt', 'aria-label', 'title', 'placeholder']);
+const DEFAULT_FILES = [
+  'pages/conversation/Messages/components/MessageToolGroupSummary.tsx',
+  'pages/conversation/Messages/components/MessageToolCall.tsx',
+  'pages/conversation/Messages/acp/MessageAcpToolCall.tsx',
+  'pages/conversation/Messages/components/H3ToolResults.tsx',
+  'pages/conversation/Preview/components/Video/H3GenerationPanel.tsx',
+  'pages/conversation/Preview/components/viewers/DiffViewer.tsx',
+  'pages/conversation/Preview/context/PreviewContext.tsx',
+  'pages/conversation/platforms/useConversationCommandQueue.ts',
+  'pages/guid/components/SkillsMarketBanner.tsx',
+  'pages/guid/components/GuidActionRow.tsx',
+  'components/settings/SettingsModal/contents/AboutModalContent.tsx',
+  'pages/settings/components/SettingsSider.tsx',
+  'pages/settings/components/SettingsPageWrapper.tsx',
+].map((file) => path.join(RENDERER_DIR, file));
+
+function literalParts(node) {
+  if (!node) return [];
+  if (ts.isStringLiteralLike(node)) return [node.text];
+  if (ts.isJsxExpression(node) || ts.isParenthesizedExpression(node)) return literalParts(node.expression);
+  if (ts.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)];
+  if (ts.isConditionalExpression(node)) return [...literalParts(node.whenTrue), ...literalParts(node.whenFalse)];
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    return [...literalParts(node.left), ...literalParts(node.right)];
+  return [];
+}
+
+/** Find untranslated English UI literals without treating protocol data as copy. */
+function findHardcodedUiCopy(fileName, source) {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const findings = [];
+  const add = (node, value, kind) => {
+    const text = value.replace(/\s+/g, ' ').trim();
+    if (!/[A-Za-z]{2,}/.test(text) || BRAND_NAMES.has(text)) return;
+    const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
+    findings.push({ file: fileName, line: line + 1, column: character + 1, kind, text });
+  };
+  const visit = (node) => {
+    if (ts.isJsxText(node)) add(node, node.text, 'text');
+    if (ts.isJsxAttribute(node) && UI_ATTRIBUTES.has(node.name.getText(file))) {
+      for (const value of literalParts(node.initializer)) add(node, value, node.name.getText(file));
+    }
+    if (ts.isJsxExpression(node) && !ts.isJsxAttribute(node.parent)) {
+      for (const value of literalParts(node.expression)) add(node, value, 'text');
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const callee = node.expression;
+      if (
+        callee.expression.getText(file) === 'Message' &&
+        ['error', 'warning', 'info', 'success'].includes(callee.name.text)
+      ) {
+        for (const value of literalParts(node.arguments[0])) add(node, value, 'toast');
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return findings;
+}
+
+function collectFiles(target) {
+  if (!fs.statSync(target).isDirectory()) return /\.[jt]sx?$/.test(target) ? [target] : [];
+  return fs
+    .readdirSync(target, { withFileTypes: true })
+    .flatMap((entry) =>
+      ['node_modules', 'dist', 'out'].includes(entry.name) ? [] : collectFiles(path.join(target, entry.name))
+    );
+}
+
+function checkUiCopy(targets = DEFAULT_FILES) {
+  return targets.flatMap(collectFiles).flatMap((file) => findHardcodedUiCopy(file, fs.readFileSync(file, 'utf8')));
+}
+
+function checkUserFacingCopy() {
+  console.log('\n🗣️ Checking tool and preview UI copy...\n');
+  const findings = checkUiCopy();
+  for (const finding of findings) {
+    logError(`Untranslated ${finding.kind}: ${finding.text} (${finding.file}:${finding.line})`);
+  }
+  if (findings.length === 0) logSuccess('Tool and preview labels, alt/aria labels, and toasts use i18n');
+}
+
 function main() {
   console.log('\n🔍 i18n validation started\n');
   console.log('========================================');
@@ -388,6 +475,7 @@ function main() {
   checkTranslationKeys();
   checkEmptyTranslations();
   checkLiteralKeyUsages();
+  checkUserFacingCopy();
   checkI18nTypeDefinitionInSync();
   checkIndexConfig();
 
@@ -407,4 +495,6 @@ function main() {
   process.exit(0);
 }
 
-main();
+module.exports = { findHardcodedUiCopy, checkUiCopy };
+
+if (require.main === module) main();

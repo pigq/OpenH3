@@ -116,11 +116,52 @@ describe('Managed turn recovery', () => {
     expect(fixture.send).not.toHaveBeenCalled();
   });
 
-  it('recovers a plain historical prompt only for the current turn and selected model', () => {
+  it('preserves exact in-memory agent context when resending an accepted creation request', async () => {
+    const { result } = renderHook(() => useManagedTurnRecovery('conversation', selectedModel, true));
+    act(() =>
+      result.current.setAcceptedSend({
+        conversationId: 'conversation',
+        userMessageId: 'user-1',
+        input: 'Original prompt',
+        files: [],
+        agent_context: 'Private creation settings for this accepted request',
+      })
+    );
+    await act(async () => result.current.recovery?.action.onClick());
+    expect(fixture.send).toHaveBeenCalledExactlyOnceWith({
+      conversation_id: 'conversation',
+      input: 'Original prompt',
+      files: [],
+      sessions: undefined,
+      hidden: true,
+      agent_context: 'Private creation settings for this accepted request',
+    });
+    expect(result.current.draft).toBeUndefined();
+  });
+
+  it('prefills a restored creation prompt without recreating or sending hidden settings', () => {
+    fixture.messages = [
+      {
+        ...userMessage,
+        content: { ...userMessage.content, creation_settings: { kind: 'image', source: 'local', model: 'qwen' } },
+      },
+      tip,
+    ];
+    const { result } = renderHook(() => useManagedTurnRecovery('conversation', selectedModel, true));
+    expect(result.current.recovery?.action.kind).toBe('prefill');
+    act(() => result.current.recovery?.action.onClick());
+    expect(result.current.draft).toEqual({ conversationId: 'conversation', text: 'Original prompt' });
+    expect(fixture.send).not.toHaveBeenCalled();
+  });
+
+  it('prefills a historical prompt without an exact accepted record only for the current turn and selected model', () => {
     const { result, rerender } = renderHook(({ model }) => useManagedTurnRecovery('conversation', model, true), {
       initialProps: { model: selectedModel },
     });
-    expect(result.current.recovery?.action.kind).toBe('resend');
+    expect(result.current.recovery?.action.kind).toBe('prefill');
+    act(() => result.current.recovery?.action.onClick());
+    expect(result.current.draft?.text).toBe('Original prompt');
+    expect(fixture.send).not.toHaveBeenCalled();
     rerender({ model: { ...selectedModel, use_model: 'changed-model' } });
     expect(result.current.recovery).toBeUndefined();
     fixture.messages.push({ ...userMessage, id: 'newer-user' });

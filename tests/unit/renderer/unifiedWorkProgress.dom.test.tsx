@@ -155,6 +155,66 @@ afterEach(() => {
 });
 
 describe('unified work projection', () => {
+  it('matches the message diagnosis for supplier authentication errors without inventing account expiry', () => {
+    const failure: TMessage = {
+      id: 'auth',
+      conversation_id: 'c1',
+      type: 'tips',
+      content: {
+        type: 'error',
+        content: 'Supplier 401',
+        error: { message: 'Supplier 401', code: 'USER_LLM_PROVIDER_AUTH_FAILED' },
+      },
+      model_source: {
+        kind: 'cloud_account',
+        issuer: 'fixture',
+        subject: '42',
+        provider_id: 'official',
+        model: 'model',
+        protocol: 'Responses',
+      },
+    };
+    expect(projectWorkProgress([failure], runtime).failure?.code).toBe('USER_LLM_PROVIDER_GATEWAY_ERROR');
+    if (failure.type !== 'tips') throw new Error('expected error tip');
+    const native: TMessage = {
+      ...failure,
+      content: {
+        ...failure.content,
+        error: { ...failure.content.error!, message: 'Managed account authentication required' },
+      },
+    };
+    expect(projectWorkProgress([native], runtime).failure?.code).toBe('USER_LLM_PROVIDER_AUTH_FAILED');
+    expect(projectWorkProgress([{ ...failure, model_source: null }], runtime).failure?.code).toBe(
+      'USER_LLM_PROVIDER_AUTH_FAILED'
+    );
+  });
+
+  it('projects a current standalone error for both progress hosts without copying raw diagnostics', () => {
+    const failure: TMessage = {
+      id: 'tip',
+      conversation_id: 'c1',
+      type: 'tips',
+      content: {
+        type: 'error',
+        content: 'private stack trace',
+        error: { message: 'private stack trace', code: 'USER_AGENT_PROTOCOL_MISMATCH' },
+      },
+    };
+    const snapshot = projectWorkProgress([failure], runtime);
+    expect(snapshot.failure).toEqual({ tipId: 'tip', code: 'USER_AGENT_PROTOCOL_MISMATCH' });
+    expect(JSON.stringify(snapshot)).not.toContain('private stack trace');
+    const next: TMessage = {
+      id: 'next',
+      conversation_id: 'c1',
+      type: 'text',
+      position: 'right',
+      content: { content: 'Try something else' },
+    };
+    expect(projectWorkProgress([failure, next], runtime).failure).toBeUndefined();
+    expect(projectWorkProgress([failure, { ...next, position: 'left' }], runtime).failure).toBeUndefined();
+    expect(projectWorkProgress([{ ...failure, hidden: true }], runtime).failure).toBeUndefined();
+  });
+
   it('tracks the submitted H3 job instead of marking GPU work complete with its tool call', () => {
     const h3 = { ...createH3Job({ prompt: 'animate a photo' }, jobId), status: 'running' as const };
     const messages = [

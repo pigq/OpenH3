@@ -78,7 +78,7 @@
     "yesAllowAlways": "はい、常に許可",
     "yesAlwaysAllowTool": "はい、{{serverName}} / {{toolName}} を常に許可",
     "yesAlwaysAllowServer": "はい、{{serverName}} の全ツールを常に許可",
-    "no": "いいえ (esc)",
+    "no": "いいえ（Esc）",
     "yesAlwaysAllowCommand": "はい、{{command}} の実行を常に許可",
     "yesAlwaysAllowRead": "はい、ファイルの読み取りを常に許可",
     "yesAlwaysAllowEdit": "はい、ファイルの編集を常に許可",

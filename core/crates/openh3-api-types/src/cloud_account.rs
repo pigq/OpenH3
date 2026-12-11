@@ -614,6 +614,25 @@ pub struct CloudMediaModelV2 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<CloudMediaDuration>,
     pub features: CloudMediaFeatures,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<CloudMediaPrice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudMediaPriceUnit {
+    Image,
+    Second,
+    Request,
+}
+
+/// Current-group display hint supplied by the gateway; the gateway settles final charges.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudMediaPrice {
+    pub unit: CloudMediaPriceUnit,
+    pub usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

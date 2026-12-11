@@ -7,7 +7,15 @@ import H3ToolResults, {
   stripH3PlayerMarkup,
 } from '@/renderer/pages/conversation/Messages/components/H3ToolResults';
 import { resetH3JobsForTest, useH3Jobs } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, values?: { seconds?: number | string; minutes?: number }) => {
+      if (key === 'conversation.h3Activity.durationSeconds') return `${values?.seconds} 秒`;
+      if (key === 'conversation.h3Activity.elapsedTime') return `${values?.minutes} 分 ${values?.seconds} 秒`;
+      return key;
+    },
+  }),
+}));
 const mocks = vi.hoisted(() => ({ get: vi.fn(), close: vi.fn(), events: vi.fn(), cancel: vi.fn() }));
 vi.mock('@/common/chat/document/h3JobApi', () => ({
   h3JobApi: {
@@ -284,9 +292,9 @@ it('shows actual video metadata and persisted elapsed time beneath the player', 
   });
   fireEvent.loadedMetadata(video);
   const parameters = view.getByTestId('h3-video-parameters');
-  expect(parameters.textContent).toContain('4.46 s');
+  expect(parameters.textContent).toContain('4.46 秒');
   expect(parameters.textContent).toContain('608 × 352');
-  expect(parameters.textContent).toContain('1 min 5 s');
+  expect(parameters.textContent).toContain('1 分 5 秒');
 });
 it('does not invent elapsed time for legacy jobs', async () => {
   mocks.get.mockResolvedValue({

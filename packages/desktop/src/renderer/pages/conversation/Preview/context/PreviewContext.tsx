@@ -10,7 +10,8 @@ import type { ChatFileRef, ContentEncoding } from '@/common/types/chatFile';
 import { chatFileRefKey, isChatFileRef } from '@/common/types/chatFile';
 import { emitter } from '@/renderer/utils/emitter';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { BROWSER_BLANK_URL, BROWSER_TAB_FALLBACK_TITLE, MAX_BROWSER_TABS } from '../browser/constants';
+import { useTranslation } from 'react-i18next';
+import { BROWSER_BLANK_URL, MAX_BROWSER_TABS } from '../browser/constants';
 import { isBrowserMcpActivity, isBrowserMcpSettled } from '../browser/agentActivity';
 import { maybeNotifyFirstAgentBrowserUse } from '../browser/firstUseNotice';
 import { listPersistedPreviewScopeKeys, previewScopeStorageKey, type PreviewScopeKey } from './previewScope';
@@ -531,6 +532,7 @@ const persistScopeState = (scope: string, state: PersistedScopeState): void => {
 };
 
 export const PreviewProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t: translate } = useTranslation();
   // State starts empty; the active scope's persisted state is loaded on the first
   // `closePreviewIfScopeChanged` (per-project restore, see switchScope below).
   const [isOpen, setIsOpen] = useState(false);
@@ -785,12 +787,12 @@ export const PreviewProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // Tab title: Prefer file_name and extract actual filename from title
       const fallbackTitle = (() => {
         // 根据内容类型设置默认标题 / Set default title based on content type
-        if (type === 'markdown') return 'Markdown';
-        if (type === 'diff') return 'Diff';
-        if (type === 'code') return `${meta?.language || 'Code'}`;
-        if (type === 'image') return 'Image'; // 图片预览默认标题 / Default title for image preview
-        if (type === 'browser') return BROWSER_TAB_FALLBACK_TITLE; // 浏览器 tab 标题稍后跟随页面标题 / Browser tab title follows the page title once loaded
-        return 'Preview';
+        if (type === 'markdown') return translate('preview.fallbackTitles.markdown');
+        if (type === 'diff') return translate('preview.fallbackTitles.diff');
+        if (type === 'code') return meta?.language || translate('preview.code');
+        if (type === 'image') return translate('preview.fallbackTitles.image');
+        if (type === 'browser') return translate('preview.browser.newTab');
+        return translate('preview.preview');
       })();
 
       const title = extractFileName(meta?.file_name) || extractFileName(meta?.title) || fallbackTitle;
@@ -862,7 +864,7 @@ export const PreviewProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setIsOpen(true);
       setOpenRevision((revision) => revision + 1);
     },
-    [extractFileName, findPreviewTabInList]
+    [extractFileName, findPreviewTabInList, translate]
   );
 
   /**

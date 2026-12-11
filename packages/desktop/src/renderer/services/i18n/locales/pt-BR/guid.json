@@ -159,7 +159,7 @@
   "creation": {
     "accountModelUnavailable": "Este modelo não está mais disponível para sua conta. Escolha outro.",
     "accountInputUnsupported": "Escolha um modelo de vídeo compatível com esta entrada. Um quadro inicial exige geração de vídeo a partir de imagem.",
-    "chatDefault": "Padrão do chat",
+    "chatDefault": "Padrão de criação",
     "clearChatDefault": "Usar seleção automática no chat",
     "noAccountModels": "Nenhum modelo da conta para esta tarefa",
     "retryAccountModels": "Falha ao carregar modelos · Tentar novamente",
@@ -171,7 +171,7 @@
       "installed": "Instalado",
       "not-installed": "Não instalado",
       "no-workflow": "Sem fluxo",
-      "configured": "Configurado",
+      "configured": "Salvo",
       "not-configured": "Não configurado",
       "unavailable": "Estado indisponível",
       "checking": "Verificando",
@@ -205,11 +205,12 @@
       "open": "Revisar instalação",
       "continueRequest": "Confirmei a licença do modelo e as opções de hardware necessárias na janela de instalação. Chame openh3_h3_install_video_model com action=start e operationId={{id}} para continuar a solicitação de vídeo original sem reenviá-la nem alterar seus parâmetros.",
       "continue": "Continuar com o assistente",
-      "cancelRequest": "Cancelar solicitação de criação"
+      "cancelRequest": "Cancelar solicitação de criação",
+      "continueVisible": "Continuar a instalação e gerar o vídeo"
     },
     "cloudVideoUnsupported": "O vídeo na nuvem ainda não está conectado. Use um modelo de vídeo local.",
     "cloudSetup": {
-      "hint": "Informe a URL da API, o modelo e a chave de API do seu serviço de imagem. A conexão salva é verificada durante a geração.",
+      "hint": "Dados da conexão salvos. A disponibilidade é confirmada na primeira geração.",
       "provider": "Nome do provedor",
       "baseUrl": "URL da API",
       "keyHint": "Deixe vazio para manter a chave salva",
@@ -218,7 +219,7 @@
       "saveFailed": "Não foi possível salvar. Tente novamente.",
       "keyPlaceholder": "Digite a chave de API"
     },
-    "toolsCheckFailed": "As ferramentas locais do ComfyUI estão indisponíveis ({{reason}}). Isso é um problema de conexão/injeção de ferramentas do aplicativo ou da sessão, não uma indicação de incompatibilidade do dispositivo; o hardware não foi verificado e nenhuma tarefa foi iniciada. Reinicie ou atualize o OpenH3 e tente novamente pelo cartão do modelo.",
+    "toolsCheckFailed": "Não foi possível verificar os componentes de geração local ({{reason}}). Geralmente é um problema de conexão do aplicativo, não de compatibilidade do dispositivo. Reinicie o aplicativo e tente novamente pelo cartão do modelo.",
     "cloudVideoSetup": {
       "hint": "Add a cloud video service. H3 supports text, first frame and first/last frames; other services must expose the OpenAI Videos API. Saved connections are checked when generating.",
       "protocol": "Video API protocol",
@@ -245,7 +246,7 @@
     "noLocalModels": "Sem modelos locais",
     "noLocalModelsHint": "Nenhum modelo local encontrado. Instale ou adicione um.",
     "addCloud": "Adicionar API na nuvem",
-    "inventoryIncomplete": "Detalhes da busca de modelos",
+    "inventoryIncomplete": "Diagnóstico da busca (não é um modelo)",
     "inventoryIncompleteHint": "Alguns locais não puderam ser totalmente verificados. Os modelos encontrados são mantidos. Copie os detalhes para diagnóstico.",
     "addCustomImage": "Adicionar serviço de imagem personalizado",
     "media": {
@@ -261,7 +262,23 @@
       "sizes": "Resolução {{values}}",
       "ratios": "Proporções {{values}}",
       "referenceLimit": "Este modelo aceita até {{count}} imagens de referência. Remova {{excess}} ou escolha um modelo que aceite mais.",
-      "listSeparator": ", "
+      "listSeparator": ", ",
+      "price": {
+        "image": "Aprox. {{amount}}/imagem",
+        "second": "Aprox. {{amount}}/segundo",
+        "request": "Aprox. {{amount}}/solicitação",
+        "from": "A partir de {{price}}"
+      }
+    },
+    "localStates": {
+      "installed": "Instalado",
+      "notInstalled": "Não instalado",
+      "repair": "Precisa de reparo"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "os componentes de geração ainda não estão prontos",
+      "incomplete": "alguns componentes de geração estão indisponíveis",
+      "connection": "não foi possível conectar aos componentes de geração"
     }
   },
   "aiCreation": "Criação com IA",

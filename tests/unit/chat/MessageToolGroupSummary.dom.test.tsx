@@ -82,7 +82,7 @@ describe('MessageToolGroupSummary ACP image output', () => {
     };
 
     render(<MessageToolGroupSummary messages={[message]} />);
-    fireEvent.click(screen.getByText('View Steps · 1'));
+    fireEvent.click(screen.getByText('conversation.toolLabels.viewSteps · 1'));
 
     const image = screen.getByTestId('local-image');
     expect(image).toHaveAttribute('src', '/Users/test/.codex/generated_images/session/ig_test_image.png');
@@ -113,7 +113,7 @@ describe('MessageToolGroupSummary ACP image output', () => {
     };
 
     render(<MessageToolGroupSummary messages={[message]} />);
-    fireEvent.click(screen.getByText('View Steps · 1'));
+    fireEvent.click(screen.getByText('conversation.toolLabels.viewSteps · 1'));
     fireEvent.click(screen.getByLabelText('acp.image.download_aria'));
 
     expect(mockDownloadFileFromPath).toHaveBeenCalledWith(imagePath, 'ig_test_image.png');
@@ -145,7 +145,7 @@ describe('MessageToolGroupSummary ACP image output', () => {
     };
 
     render(<MessageToolGroupSummary messages={[message]} />);
-    fireEvent.click(screen.getByText('View Steps · 1'));
+    fireEvent.click(screen.getByText('conversation.toolLabels.viewSteps · 1'));
     fireEvent.click(screen.getByLabelText('acp.image.download_aria'));
 
     await waitFor(() => {
@@ -179,7 +179,7 @@ describe('MessageToolGroupSummary ACP image output', () => {
     };
 
     render(<MessageToolGroupSummary messages={[message]} />);
-    fireEvent.click(screen.getByText('View Steps · 1'));
+    fireEvent.click(screen.getByText('conversation.toolLabels.viewSteps · 1'));
 
     expect(screen.getByLabelText('acp.image.download_aria')).toBeInTheDocument();
   });
@@ -198,9 +198,27 @@ describe('MessageToolGroupSummary ACP image output', () => {
     };
 
     render(<MessageToolGroupSummary messages={[message]} />);
-    fireEvent.click(screen.getByText('View Steps · 1'));
+    fireEvent.click(screen.getByText('conversation.toolLabels.viewSteps · 1'));
 
     expect(screen.queryByTestId('local-image')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('acp.image.download_aria')).not.toBeInTheDocument();
+  });
+
+  it('renders embedded tools without a second group disclosure and keeps item details collapsible', () => {
+    const message: IMessageToolCall = {
+      id: 'tool-embedded',
+      conversation_id: 'conv-1',
+      type: 'tool_call',
+      content: { call_id: 'tool-embedded', name: 'inspect_scene', args: { scene: 2 }, status: 'completed' },
+    };
+    const view = render(<MessageToolGroupSummary messages={[message]} embedded />);
+
+    expect(screen.queryByText(/View Steps|conversation\.toolLabels\.viewSteps/)).not.toBeInTheDocument();
+    expect(view.container.querySelector('.tool-group-summary__header')).toBeNull();
+    expect(screen.getByText('inspect_scene')).toBeInTheDocument();
+    expect(screen.queryByText('conversation.toolLabels.input')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('inspect_scene'));
+    expect(screen.getByText('conversation.toolLabels.input')).toBeInTheDocument();
+    expect(view.container.querySelector('pre')?.textContent).toContain('"scene": 2');
   });
 });

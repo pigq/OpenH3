@@ -42,6 +42,12 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 import H3GenerationPanel from '@/renderer/pages/conversation/Preview/components/Video/H3GenerationPanel';
 
 describe('H3 generation panel', () => {
+  it('localizes the acceleration label while preserving backend and diagnosis codes', async () => {
+    render(<H3GenerationPanel />);
+    expect(await screen.findByTestId('h3-acceleration-status')).toHaveTextContent(
+      'preview.video.h3Attention: dense (ACCEL_ROOT_NOT_CONFIGURED)'
+    );
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     h3.versions.mockResolvedValue([]);

@@ -99,6 +99,34 @@ describe('useAcpInitialMessage', () => {
     expect(draft.result.current[0]).toBe('');
   });
 
+  it('sends creation instructions separately and derives the title from the user words', async () => {
+    const checkAndUpdateTitle = vi.fn();
+    sessionStorage.setItem(
+      'acp_initial_message_conv-1',
+      JSON.stringify({ input: 'Make a poster', agent_context: 'Use the selected image model; keep all references.' })
+    );
+    sendMessageInvokeMock.mockResolvedValueOnce({ turn_id: 'turn-1', msg_id: 'msg-1', runtime: {} });
+    renderHook(() =>
+      useAcpInitialMessage({
+        conversation_id: 'conv-1',
+        backend: 'codex',
+        setAiProcessing: vi.fn(),
+        resetState: vi.fn(),
+        checkAndUpdateTitle,
+        addOrUpdateMessage: addOrUpdateMessageMock,
+      })
+    );
+    await waitFor(() => expect(sendMessageInvokeMock).toHaveBeenCalledOnce());
+    expect(sendMessageInvokeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: 'Make a poster',
+        agent_context: 'Use the selected image model; keep all references.',
+      })
+    );
+    expect(checkAndUpdateTitle).toHaveBeenCalledWith('conv-1', 'Make a poster');
+    expect(addOrUpdateMessageMock).not.toHaveBeenCalled();
+  });
+
   it('does not clear a replacement same-text draft after its scope was reset during an in-flight send', async () => {
     const draft = renderHook(() => useGuidDraft());
     act(() => draft.result.current[1]('Same prompt'));

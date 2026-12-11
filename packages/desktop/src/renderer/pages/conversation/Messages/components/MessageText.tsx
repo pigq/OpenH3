@@ -252,6 +252,18 @@ const MessageText: React.FC<{
         })}
       >
         <ModelSource message={message} />
+        {isUserMessage && message.content.creation_settings && (
+          <span
+            className='mb-4px text-12px text-t-secondary bg-fill-2 px-6px py-2px rounded-4px'
+            data-testid='message-creation-settings'
+          >
+            {t('conversation.creationSettings', {
+              kind: t(`guid.templateFilters.${message.content.creation_settings.kind}`),
+              source: t(`guid.creation.${message.content.creation_settings.source}`),
+              model: message.content.creation_settings.model,
+            })}
+          </span>
+        )}
         {cronMeta && <MessageCronBadge meta={cronMeta} />}
         {isTeammateMessage && displaySenderName && (
           <div className='flex items-center gap-6px mb-4px'>

@@ -5,7 +5,7 @@
  */
 
 import styles from '../index.module.css';
-import { assistantRuntimeKey, type Assistant } from '@/common/types/agent/assistantTypes';
+import { assistantRuntimeKey, isAionrsAssistant, type Assistant } from '@/common/types/agent/assistantTypes';
 import { Down, Robot } from '@icon-park/react';
 import { Button } from '@arco-design/web-react';
 import { OpenH3SearchInput } from '@/renderer/components/base';
@@ -61,6 +61,7 @@ type AssistantSelectionAreaProps = {
   assistants: Assistant[];
   localeKey: string;
   maxVisibleAssistants?: number;
+  creationContext?: boolean;
   onSelectAssistant: (assistantId: string) => void;
 };
 
@@ -69,6 +70,7 @@ const AssistantSelectionArea: React.FC<AssistantSelectionAreaProps> = ({
   assistants,
   localeKey,
   maxVisibleAssistants = 4,
+  creationContext = false,
   onSelectAssistant,
 }) => {
   const { t } = useTranslation();
@@ -168,6 +170,12 @@ const AssistantSelectionArea: React.FC<AssistantSelectionAreaProps> = ({
   }, []);
 
   const visibleAssistants = useMemo(() => {
+    if (creationContext) {
+      const core =
+        enabledAssistants.find((assistant) => isAionrsAssistant(assistant) && assistant.source === 'generated') ??
+        enabledAssistants.find(isAionrsAssistant);
+      return core ? [core] : [];
+    }
     if (enabledAssistants.length <= visibleLimit || !selectedId) {
       return enabledAssistants.slice(0, visibleLimit);
     }
@@ -178,7 +186,7 @@ const AssistantSelectionArea: React.FC<AssistantSelectionAreaProps> = ({
     }
 
     return [...enabledAssistants.slice(0, visibleLimit - 1), enabledAssistants[selectedIndex]];
-  }, [enabledAssistants, selectedId, visibleLimit]);
+  }, [creationContext, enabledAssistants, selectedId, visibleLimit]);
 
   useLayoutEffect(() => {
     if (visibleLimit <= 1 || !hasTruncatedAssistantLabels(containerRef.current)) {
@@ -193,7 +201,11 @@ const AssistantSelectionArea: React.FC<AssistantSelectionAreaProps> = ({
     const visibleIds = new Set(visibleAssistants.map((assistant) => assistant.id));
     return enabledAssistants.filter((assistant) => !visibleIds.has(assistant.id));
   }, [enabledAssistants, visibleAssistants]);
-  const overflowColumns = widthVisibleLimit;
+  const selectedOverflow = creationContext
+    ? overflowAssistants.find((assistant) => assistant.id === selectedId)
+    : undefined;
+  const selectedOverflowName = selectedOverflow && (selectedOverflow.name_i18n?.[localeKey] || selectedOverflow.name);
+  const overflowColumns = creationContext ? 1 : widthVisibleLimit;
   // Search only earns its row when the unfiltered list is long enough to scan.
   const showOverflowSearch = Math.ceil(overflowAssistants.length / overflowColumns) > 5;
   const managedAgentRuntimeCatalog = useManagedAgentRuntimeCatalog();
@@ -294,7 +306,10 @@ const AssistantSelectionArea: React.FC<AssistantSelectionAreaProps> = ({
   );
 
   return (
-    <div ref={containerRef} className='mt-18px mb-16px w-full'>
+    <div
+      ref={containerRef}
+      className={`mt-18px mb-16px w-full ${creationContext && moreVisible ? styles.creationAssistantDropdownOpen : ''}`}
+    >
       <div className='flex w-full justify-center'>
         <div
           ref={barRef}
@@ -308,11 +323,14 @@ const AssistantSelectionArea: React.FC<AssistantSelectionAreaProps> = ({
             {hasOverflow ? (
               <Button
                 data-testid='assistant-more-btn'
+                data-assistant-selected={selectedOverflow ? 'true' : 'false'}
+                title={selectedOverflowName}
                 type='text'
                 className={`!ms-6px !inline-flex !h-34px !shrink-0 !items-center !gap-4px !rounded-999px !border-none !px-12px !py-8px !text-13px !text-t-secondary opacity-75 transition-opacity hover:opacity-100 ${styles.assistantSelectorInactive}`}
                 onClick={() => setMoreVisible((visible) => !visible)}
               >
                 <span>{t('common.more', { defaultValue: 'More' })}</span>
+                {selectedOverflowName && <span className='max-w-120px truncate'>{selectedOverflowName}</span>}
                 <Down theme='outline' size={14} />
               </Button>
             ) : null}

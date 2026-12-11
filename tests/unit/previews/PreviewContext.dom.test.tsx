@@ -70,6 +70,20 @@ describe('PreviewContext', () => {
     expect(result.current.tabs[0].content_type).toBe('markdown');
   });
 
+  it.each([
+    ['markdown', 'preview.fallbackTitles.markdown'],
+    ['diff', 'preview.fallbackTitles.diff'],
+    ['code', 'preview.code'],
+    ['image', 'preview.fallbackTitles.image'],
+    ['pdf', 'preview.preview'],
+  ] as const)('localizes the fallback title for %s without renaming files', (type, title) => {
+    const { result } = renderHook(() => usePreviewContext(), { wrapper });
+    act(() => result.current.openPreview('content', type));
+    expect(result.current.tabs[0].title).toBe(title);
+    act(() => result.current.openPreview('file content', type, { file_name: 'Original-file.name' }));
+    expect(result.current.activeTab?.title).toBe('Original-file.name');
+  });
+
   // `closePreview` hides the panel and KEEPS the tabs. It used to also empty them,
   // which propagated to storage and wiped the whole project's remembered tab list —
   // see clearPreviewForScope for the discarding variant.

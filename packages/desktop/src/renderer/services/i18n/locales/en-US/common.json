@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "Page error",
     "description": "This page could not be displayed. Reload to continue."
-  }
+  },
+  "fileCount": "Files ({{count}})",
+  "operationFailed": "Operation failed"
 }

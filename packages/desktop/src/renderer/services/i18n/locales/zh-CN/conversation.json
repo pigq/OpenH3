@@ -140,7 +140,7 @@
       "reconnect_agent": "请重启或重新连接所选 Agent 后重试。",
       "check_agent_login": "请先登录所选 Agent，或刷新它的凭证。",
       "check_agent_installation": "请检查 Agent 的安装状态和本地命令配置。",
-      "check_agent_version": "请检查 Agent 协议和版本兼容性。",
+      "check_agent_version": "请更新 Agent，使其版本与 OpenH3 兼容。",
       "check_local_command": "请安装缺失的命令，或确认它已经加入 PATH。",
       "check_provider_credentials": "请在设置中检查模型服务商的 API Key 或账号凭证。",
       "check_provider_billing": "请检查模型服务商的余额、额度或配额。",
@@ -153,7 +153,7 @@
       "aionui": "应用",
       "user_agent": "Agent",
       "user_llm_provider": "模型服务商",
-      "unknown_upstream": "上游"
+      "unknown_upstream": "外部服务"
     },
     "codes": {
       "AIONUI_STREAM_BROKEN": {
@@ -178,7 +178,7 @@
       },
       "USER_AGENT_NOT_INSTALLED": {
         "title": "所选 Agent 未安装",
-        "body": "请先安装该 Agent 依赖的 CLI 或应用，然后在设置中重新连接。"
+        "body": "请先安装该 Agent 所需的应用，然后在设置中重新连接。"
       },
       "USER_AGENT_STARTUP_FAILED": {
         "title": "所选 Agent 启动失败",
@@ -202,43 +202,43 @@
       },
       "USER_AGENT_UNSUPPORTED_METHOD": {
         "title": "所选 Agent 不支持该操作",
-        "body": "Agent 报告请求的 ACP 方法不受支持，或当前不可用。"
+        "body": "所选 Agent 不支持该操作，或该操作当前不可用。"
       },
       "USER_AGENT_INVALID_PARAMS": {
         "title": "所选 Agent 拒绝了请求",
         "body": "Agent 报告请求参数无效。"
       },
       "USER_AGENT_HANDSHAKE_FAILED": {
-        "title": "Agent 握手失败",
-        "body": "所选 Agent 未能完成启动握手。请重启或重新连接该 Agent 后重试。"
+        "title": "无法连接 Agent",
+        "body": "未能与所选 Agent 建立连接。请重启或重新连接 Agent 后重试。"
       },
       "USER_AGENT_HANDSHAKE_TIMEOUT": {
-        "title": "Agent 握手超时",
-        "body": "所选 Agent 未在预期时间内完成启动握手。请确认它没有卡在启动或登录流程中，然后重试。"
+        "title": "连接 Agent 超时",
+        "body": "未能及时与所选 Agent 建立连接。请确认它是否仍在启动或等待登录，然后重试。"
       },
       "USER_AGENT_ACP_INIT_FAILED": {
-        "title": "Agent 协议初始化失败",
-        "body": "应用无法和该 Agent 初始化 Agent Client Protocol 会话。"
+        "title": "无法启动 Agent 会话",
+        "body": "OpenH3 无法与所选 Agent 建立会话。"
       },
       "USER_AGENT_PROTOCOL_PARSE_ERROR": {
-        "title": "Agent 报告了协议解析错误",
-        "body": "所选 Agent 报告某条 ACP/JSON-RPC 消息无法解析。"
+        "title": "无法识别 Agent 消息",
+        "body": "Agent 返回的一条消息无法识别。请重试；反复出现请更新 Agent。"
       },
       "USER_AGENT_INVALID_REQUEST": {
-        "title": "Agent 报告协议请求无效",
-        "body": "所选 Agent 报告 ACP/JSON-RPC 请求对象无效。"
+        "title": "Agent 无法接受本次请求",
+        "body": "所选 Agent 认为本次请求格式不正确。"
       },
       "USER_AGENT_RESOURCE_NOT_FOUND": {
         "title": "Agent 找不到所需资源",
         "body": "所选 Agent 报告找不到所需资源，例如某个文件。"
       },
       "USER_AGENT_PROTOCOL_ERROR": {
-        "title": "Agent 返回了协议错误",
-        "body": "所选 Agent 返回了非标准 ACP 错误码。"
+        "title": "Agent 无法处理本次请求",
+        "body": "所选 Agent 在处理本次请求时返回了错误。"
       },
       "USER_AGENT_PROTOCOL_MISMATCH": {
-        "title": "Agent 协议版本不兼容",
-        "body": "应用和所选 Agent 无法使用兼容的 ACP 协议版本。"
+        "title": "Agent 版本不兼容",
+        "body": "所选 Agent 版本与 OpenH3 不兼容，请更新 Agent 后重试。"
       },
       "USER_AGENT_NO_PREVIOUS_SESSION": {
         "title": "无法恢复上一次 Agent 会话",
@@ -326,8 +326,8 @@
         "bodyWithPath": "当前 Agent 在该工作区路径下运行失败。请确保工作区路径“{{workspacePath}}”真实存在。"
       },
       "UNKNOWN_UPSTREAM_ERROR": {
-        "title": "上游 Agent 或模型服务商出错",
-        "body": "收到上游错误，但暂时无法判断它来自 Agent、模型服务商、网络还是本地环境。"
+        "title": "Agent 或模型服务未能完成请求",
+        "body": "本次请求出错，暂时无法确定原因。问题可能出在 Agent、模型服务、网络或本地环境。"
       },
       "MCP_HTTP_RESPONSE_READ_FAILED": {
         "title": "读取团队辅助进程响应失败",
@@ -343,7 +343,7 @@
       },
       "MCP_TCP_READ_FAILED": {
         "title": "读取本地团队辅助进程失败",
-        "body": "OpenH3 无法读取本地团队辅助进程的 TCP 响应。请先重试一次，如仍失败可重启应用。"
+        "body": "OpenH3 无法读取本地团队辅助进程的响应。请先重试一次，如仍失败可重启应用。"
       },
       "TEAM_SERVICE_UNAVAILABLE": {
         "title": "团队服务尚未就绪",
@@ -351,21 +351,22 @@
       },
       "TEAM_ASSISTANT_ID_REQUIRED": {
         "title": "必须先选择队友助手",
-        "body": "创建或拉起队友前，请先从可用助手目录中选择一个真实的 assistant。"
+        "body": "添加或启动队友前，请先从助手列表中选择一个助手。"
       },
       "TEAM_ASSISTANT_NOT_FOUND": {
         "title": "所选助手已不可用",
         "body": "请刷新助手目录，然后为这个队友重新选择一个助手。"
       },
       "TEAM_ASSISTANT_FIELD_UNSUPPORTED": {
-        "title": "请求仍在使用旧的团队身份字段",
-        "body": "这个团队操作必须使用 assistant_id，不能再使用旧的 backend 或 agent 字段。"
+        "title": "团队请求格式已过时",
+        "body": "本次团队操作使用了旧的请求格式。"
       },
       "USER_LLM_PROVIDER_TOOL_CAPABILITY": {
         "title": "模型工具能力已变化",
         "body": "当前纯文本模型无法继续包含工具的历史，或已验证的工具支持已变化。请选择支持工具的模型或新建对话。"
       }
-    }
+    },
+    "fallbackBody": "本次请求未能完成。可展开技术详情查看具体信息。"
   },
   "workspace": {
     "title": "项目",
@@ -449,6 +450,9 @@
       "terminal": "终端",
       "explorer": "文件资源管理器",
       "browser": "浏览器"
+    },
+    "search": {
+      "empty": "搜索结果为空"
     }
   },
   "minimap": {
@@ -830,7 +834,9 @@
     "finalizing": "正在确认输出文件",
     "noRecentProgress": "超过 1 分钟未收到新进度，暂时无法判断是否卡住。",
     "cancelHint": "取消会终止本次生成，无法从当前采样步继续；停止聊天不会取消视频任务。",
-    "artifactUnavailable": "暂时无法读取本地视频文件。应用会从已知输出目录恢复；请确认文件仍在原位置，然后重试播放。"
+    "artifactUnavailable": "暂时无法读取本地视频文件。应用会从已知输出目录恢复；请确认文件仍在原位置，然后重试播放。",
+    "durationSeconds": "{{seconds}} 秒",
+    "elapsedTime": "{{minutes}} 分 {{seconds}} 秒"
   },
   "generationActions": {
     "forArtifact": "{{fileName}} 的操作",
@@ -881,7 +887,10 @@
     },
     "detecting": "正在检测设备并生成安装计划",
     "deviceInsufficient": "设备条件不足，请查看下方具体缺项。",
-    "detectionIncomplete": "环境检测尚未完成，这不代表设备不兼容。"
+    "detectionIncomplete": "环境检测尚未完成，这不代表设备不兼容。",
+    "failure": "本轮未完成：{{reason}}",
+    "failureTask": "{{task}}未完成",
+    "failureUnknown": "任务执行出错"
   },
   "firstClipCloud": {
     "loading": "正在加载云端连接…",
@@ -895,5 +904,24 @@
     "incompatibleSettings": "这个请求使用了云端无法复现的本地设置（分辨率、模式或种子）。",
     "noCompatibleConnections": "还没有配置兼容的云端连接。请在设置中添加 H3（vllm-h3）连接。",
     "manualPath": "如需在云端生成，请在输入框中把来源切换为「云端」后重新发送。"
-  }
+  },
+  "toolLabels": {
+    "viewSteps": "查看步骤",
+    "input": "输入",
+    "output": "输出",
+    "loading": "正在加载…",
+    "loadFailed": "完整输出加载失败",
+    "openh3Tool": "OpenH3 工具",
+    "pending": "等待中",
+    "inProgress": "进行中",
+    "completed": "已完成",
+    "failed": "失败",
+    "cancelled": "已取消",
+    "fileEdit": "编辑文件",
+    "fileRead": "读取文件",
+    "shellCommand": "运行命令",
+    "unknownFile": "未知文件",
+    "toolCallId": "工具调用 ID"
+  },
+  "creationSettings": "创作设置：{{kind}} · {{source}} · {{model}}"
 }

@@ -20,6 +20,34 @@ afterEach(() => {
 });
 
 describe('native account transport', () => {
+  it('keeps validated v2 display prices through the desktop bridge and strips private price extensions', async () => {
+    const model = { model_id: 'priced', display_name: 'Priced', kind: 'image', modes: ['text_to_image'] };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        success: true,
+        data: {
+          version: 2,
+          account_id: 'u1',
+          account_key: 'public',
+          models: [
+            { ...model, price: { unit: 'image', usd: 0.08, from: true, credentials: 'private' } },
+            { ...model, model_id: 'unpriced', price: { unit: 'future', usd: 0.08 } },
+          ],
+        },
+      })
+    );
+    const client = createCloudAccountClient(() => 33001, 'cap', fetcher);
+    const reply = await client({ operation: 'mediaModelsV2' });
+    expect(reply).toMatchObject({
+      success: true,
+      data: {
+        models: [{ model_id: 'priced', price: { unit: 'image', usd: 0.08, from: true } }, { model_id: 'unpriced' }],
+      },
+    });
+    expect(JSON.stringify(reply)).not.toContain('private');
+    if (!reply.success || !reply.data || !('models' in reply.data)) throw new Error('Expected media catalog');
+    expect(reply.data.models[1]).not.toHaveProperty('price');
+  });
   it('uses the fixed GET operation for a browser v2 media catalog read', async () => {
     vi.stubGlobal('window', { location: { protocol: 'https:', host: 'web.example' } });
     vi.stubGlobal('document', { cookie: '' });

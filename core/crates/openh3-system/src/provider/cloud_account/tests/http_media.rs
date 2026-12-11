@@ -334,6 +334,82 @@ async fn v2_catalog_malformed_feature_disables_only_that_feature() {
 }
 
 #[tokio::test]
+async fn v2_catalog_price_projects_only_reliable_public_display_fields() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let prices = [
+        json!({"unit":"image","usd":0.08}),
+        json!({"unit":"second","usd":0.01,"from":true}),
+        json!({"unit":"request","usd":0.0}),
+        json!({"unit":"image","usd":0.08,"from":false}),
+    ];
+    let mut models: Vec<_> = prices
+        .iter()
+        .enumerate()
+        .map(|(i, price)| {
+            let mut model = v2_models()["models"][0].clone();
+            model["model_id"] = json!(format!("priced-{i}"));
+            model["price"] = price.clone();
+            model["price"]["future_field"] = json!({"token":"raw-inference-secret"});
+            model
+        })
+        .collect();
+    models.push(v2_models()["models"][0].clone());
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(ok(json!({"version":2,"models":models})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), StatusCode::OK).await;
+    assert_eq!(out["data"]["models"].as_array().unwrap().len(), 5);
+    for (i, price) in prices.iter().enumerate() {
+        assert_eq!(&out["data"]["models"][i]["price"], price);
+    }
+    assert!(out["data"]["models"][4].get("price").is_none());
+    assert!(!out.to_string().contains("future_field"));
+}
+
+#[tokio::test]
+async fn v2_catalog_invalid_price_does_not_remove_an_otherwise_valid_model() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let prices = [
+        Value::Null,
+        json!([]),
+        json!("desktop-secret"),
+        json!({}),
+        json!({"unit":"token","usd":0.08}),
+        json!({"unit":"image","usd":"0.08"}),
+        json!({"unit":"image","usd":-0.01}),
+        json!({"unit":"image","usd":9007199254740992u64}),
+        json!({"unit":"image","usd":0.08,"from":null}),
+        json!({"unit":"image","usd":0.08,"from":"true"}),
+    ];
+    let models: Vec<_> = prices
+        .iter()
+        .enumerate()
+        .map(|(i, price)| {
+            let mut model = v2_models()["models"][0].clone();
+            model["model_id"] = json!(format!("unpriced-{i}"));
+            model["price"] = price.clone();
+            model
+        })
+        .collect();
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(ok(json!({"version":2,"models":models})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), StatusCode::OK).await;
+    let models = out["data"]["models"].as_array().unwrap();
+    assert_eq!(models.len(), prices.len());
+    for model in models {
+        assert!(model.get("price").is_none());
+        assert_eq!(model["modes"], json!(["text_to_image", "image_edit"]));
+    }
+}
+
+#[tokio::test]
 async fn v2_uses_the_declared_video_default_and_rejects_catalog_duration_over_3600() {
     let (app, server, _, _) = router(true).await;
     login_app(&app, &server).await;

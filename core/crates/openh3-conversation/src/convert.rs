@@ -271,8 +271,10 @@ fn extract_preview_text(raw_content: &str) -> String {
                 }
             }
             serde_json::Value::Object(map) => {
-                for item in map.values() {
-                    collect_strings(item, bucket);
+                for (key, item) in map {
+                    if key != "creation_settings" {
+                        collect_strings(item, bucket);
+                    }
                 }
             }
             _ => {}
@@ -281,11 +283,18 @@ fn extract_preview_text(raw_content: &str) -> String {
 
     match serde_json::from_str::<serde_json::Value>(raw_content) {
         Ok(parsed) => {
+            let mut parsed = parsed;
+            if let Some(object) = parsed.as_object_mut() {
+                object.remove("creation_settings");
+            }
             let mut bucket = Vec::new();
             collect_strings(&parsed, &mut bucket);
             let joined = bucket.join(" ");
             let normalized = joined.split_whitespace().collect::<Vec<_>>().join(" ");
             if normalized.is_empty() {
+                if parsed.get("content").is_some_and(serde_json::Value::is_string) {
+                    return String::new();
+                }
                 raw_content.split_whitespace().collect::<Vec<_>>().join(" ")
             } else {
                 normalized
@@ -573,6 +582,22 @@ mod tests {
     }
 
     // ── extract_preview_text ───────────────────────────────────────────
+
+    #[test]
+    fn test_extract_preview_text_omits_creation_settings_metadata() {
+        assert_eq!(
+            extract_preview_text(
+                r#"{"content":"A sunrise over the sea","creation_settings":{"kind":"video","source":"local","model":"H3 FP8"}}"#
+            ),
+            "A sunrise over the sea"
+        );
+        assert_eq!(
+            extract_preview_text(
+                r#"{"content":"","creation_settings":{"kind":"video","source":"local","model":"H3 FP8"}}"#
+            ),
+            ""
+        );
+    }
 
     #[test]
     fn test_extract_preview_text_json_array() {

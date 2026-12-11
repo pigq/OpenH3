@@ -112,6 +112,7 @@ const AionrsChat: React.FC<{
             teamRuntime={teamRuntime}
             onSendAccepted={recovery.setAcceptedSend}
             recoveryDraft={recovery.draft}
+            progressRecovery={recovery.recovery}
           />
         </div>
       </ConversationArtifactProvider>

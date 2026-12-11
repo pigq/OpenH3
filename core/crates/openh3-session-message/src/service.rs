@@ -355,6 +355,7 @@ impl SessionMessageService {
     ) -> Result<SendMessageResponse, DeliverAttemptError> {
         let request = SendMessageRequest {
             content,
+            agent_context: None,
             files: Vec::new(),
             // The delivered body is already fully composed; `@@` resolution is
             // a sender-side concern and must not re-run here.

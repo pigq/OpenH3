@@ -110,8 +110,8 @@ pub use cloud_account::{
     CloudMediaCapability, CloudMediaDuration, CloudMediaFeatures, CloudMediaImageInput, CloudMediaImageRequest,
     CloudMediaImageRequestV2, CloudMediaImageSubmission, CloudMediaJob, CloudMediaJobRequest, CloudMediaKind,
     CloudMediaMode, CloudMediaModel, CloudMediaModelV2, CloudMediaModels, CloudMediaModelsV2, CloudMediaOptions,
-    CloudMediaReference, CloudMediaReferenceRole, CloudMediaReferenceV2, CloudMediaSession, CloudMediaStatus,
-    CloudMediaVideoRequest, CloudMediaVideoRequestV2, CloudMediaVideoSubmission,
+    CloudMediaPrice, CloudMediaPriceUnit, CloudMediaReference, CloudMediaReferenceRole, CloudMediaReferenceV2,
+    CloudMediaSession, CloudMediaStatus, CloudMediaVideoRequest, CloudMediaVideoRequestV2, CloudMediaVideoSubmission,
 };
 pub use confirmation::{
     APPROVAL_CHANGED_EVENT, ApprovalCheckQuery, ApprovalCheckResponse, ConfirmRequest, ConfirmationListResponse,
@@ -125,11 +125,11 @@ pub use conversation::{
     ConversationAssistantIdentityResponse, ConversationListResponse, ConversationMcpRuntimeState,
     ConversationMcpRuntimeStatus, ConversationMcpStatus, ConversationMcpStatusKind, ConversationNameUpdatedPayload,
     ConversationResponse, ConversationRuntimeStateKind, ConversationRuntimeSummary, CreateConversationRequest,
-    EnsureConversationRuntimeResponse, ForkCapabilityView, ForkConversationRequest, ListConversationsQuery,
-    ListMessagesQuery, McpRuntimeSnapshot, MessageListResponse, MessageResponse, MessageSearchItem,
-    MessageSearchResponse, MessageSourceBoundPayload, MessageStatusChangedPayload, PersistedMessageStreamPayload,
-    PromptCapabilityView, SearchMessagesQuery, SendMessageRequest, SendMessageResponse, SessionRef,
-    UpdateConversationArtifactRequest, UpdateConversationRequest,
+    CreationSettings, EnsureConversationRuntimeResponse, ForkCapabilityView, ForkConversationRequest,
+    ListConversationsQuery, ListMessagesQuery, McpRuntimeSnapshot, MessageListResponse, MessageResponse,
+    MessageSearchItem, MessageSearchResponse, MessageSourceBoundPayload, MessageStatusChangedPayload,
+    PersistedMessageStreamPayload, PromptCapabilityView, SearchMessagesQuery, SendMessageRequest, SendMessageResponse,
+    SessionRef, UpdateConversationArtifactRequest, UpdateConversationRequest,
 };
 pub use conversation_tools::{
     CONVERSATION_TOOLS_SCHEMA_VERSION, ConversationCliEnvelope, ConversationCliMeta, ConversationCreateAssistant,

@@ -38,7 +38,7 @@ function isH3StatusTool(item: NormalizedToolCall): boolean {
 function displayToolName(item: NormalizedToolCall, translate: (key: string) => string): string {
   const name = item.name.replace(/^aionui_/, 'openh3_');
   if (name === H3_STATUS_TOOL || name === H3_GENERATE_TOOL) return translate('conversation.h3Activity.title');
-  return /^(?:openh3|aionui)_/.test(item.name) ? 'OpenH3 tool' : item.name;
+  return /^(?:openh3|aionui)_/.test(item.name) ? translate('conversation.toolLabels.openh3Tool') : item.name;
 }
 
 const ToolItemDetail: React.FC<{ item: NormalizedToolCall }> = ({ item }) => {
@@ -116,17 +116,17 @@ const ToolItemDetail: React.FC<{ item: NormalizedToolCall }> = ({ item }) => {
       </div>
       {expanded && hasDetail && (
         <div className='tool-detail-panel m-l-20px m-t-4px'>
-          {loadingFull && <div className='tool-detail-label'>Loading...</div>}
-          {loadError && <div className='tool-detail-label'>Failed to load full output</div>}
+          {loadingFull && <div className='tool-detail-label'>{t('conversation.toolLabels.loading')}</div>}
+          {loadError && <div className='tool-detail-label'>{t('conversation.toolLabels.loadFailed')}</div>}
           {displayItem.input && (
             <div className='tool-detail-section'>
-              <div className='tool-detail-label'>Input</div>
+              <div className='tool-detail-label'>{t('conversation.toolLabels.input')}</div>
               <pre className='tool-detail-content'>{displayItem.input}</pre>
             </div>
           )}
           {displayItem.output && (
             <div className='tool-detail-section'>
-              <div className='tool-detail-label'>Output</div>
+              <div className='tool-detail-label'>{t('conversation.toolLabels.output')}</div>
               <pre className='tool-detail-content'>{displayItem.output}</pre>
             </div>
           )}
@@ -156,7 +156,10 @@ const ToolItemDetail: React.FC<{ item: NormalizedToolCall }> = ({ item }) => {
   );
 };
 
-const MessageToolGroupSummary: React.FC<{ messages: ToolMessage[] }> = ({ messages }) => {
+const MessageToolGroupSummary: React.FC<{ messages: ToolMessage[]; embedded?: boolean }> = ({
+  messages,
+  embedded = false,
+}) => {
   const { t } = useTranslation();
   const allTools = useMemo(() => normalizeToolMessages(messages), [messages]);
   const h3StatusCount = allTools.filter(isH3StatusTool).length;
@@ -170,22 +173,24 @@ const MessageToolGroupSummary: React.FC<{ messages: ToolMessage[] }> = ({ messag
 
   return (
     <div className='tool-group-summary'>
-      <div className='tool-group-summary__header' onClick={() => setShowMore(!showMore)}>
-        <span className='tool-group-summary__icon'>
-          {hasRunning ? <Spin size={12} /> : <Checklist theme='outline' size='14' />}
-        </span>
-        <span className='tool-group-summary__label'>
-          {h3StatusCount > 0 && tools.length === 0
-            ? `${t('conversation.h3Activity.title')} · ${h3StatusCount}`
-            : `View Steps ${tools.length > 0 ? `· ${tools.length}` : ''}`}
-        </span>
-        {tools.length > 0 && (
-          <span className={`tool-group-summary__arrow${showMore ? ' tool-group-summary__arrow--open' : ''}`}>
-            <Right theme='outline' size='12' />
+      {!embedded && (
+        <div className='tool-group-summary__header' onClick={() => setShowMore(!showMore)}>
+          <span className='tool-group-summary__icon'>
+            {hasRunning ? <Spin size={12} /> : <Checklist theme='outline' size='14' />}
           </span>
-        )}
-      </div>
-      {showMore && tools.length > 0 && (
+          <span className='tool-group-summary__label'>
+            {h3StatusCount > 0 && tools.length === 0
+              ? `${t('conversation.h3Activity.title')} · ${h3StatusCount}`
+              : `${t('conversation.toolLabels.viewSteps')}${tools.length > 0 ? ` · ${tools.length}` : ''}`}
+          </span>
+          {tools.length > 0 && (
+            <span className={`tool-group-summary__arrow${showMore ? ' tool-group-summary__arrow--open' : ''}`}>
+              <Right theme='outline' size='12' />
+            </span>
+          )}
+        </div>
+      )}
+      {(embedded || showMore) && tools.length > 0 && (
         <div className='tool-group-summary__body'>
           {tools.map((item) => (
             <ToolItemDetail key={item.key} item={item} />

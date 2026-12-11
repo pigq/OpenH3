@@ -147,7 +147,9 @@ vi.mock('@arco-design/web-react', () => ({
   Message: {
     error: vi.fn(),
   },
-  Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  Tooltip: ({ children, content }: { children?: React.ReactNode; content?: React.ReactNode }) => (
+    <span data-tooltip={typeof content === 'string' ? content : undefined}>{children}</span>
+  ),
 }));
 
 vi.mock('@icon-park/react', () => ({
@@ -231,7 +233,7 @@ describe('MessageText attachment paths', () => {
     );
   };
 
-  it('shows immutable server source with original model/protocol while raw content cannot forge provenance', () => {
+  it('shows a slim immutable model label and keeps provenance caveat in the tooltip', () => {
     renderMessageText('answer', {
       model_source: {
         kind: 'cloud_account',
@@ -242,8 +244,15 @@ describe('MessageText attachment paths', () => {
         protocol: 'Responses',
       },
     });
-    expect(screen.getByText('original-model · Responses')).toBeInTheDocument();
-    expect(screen.getByText('settings.cloudAccount.sourceDisclaimer')).toBeInTheDocument();
+    expect(screen.getByTestId('historical-model-source')).toHaveTextContent(
+      'settings.cloudAccount.official · original-model'
+    );
+    expect(screen.queryByText('Responses')).not.toBeInTheDocument();
+    expect(screen.queryByText('settings.cloudAccount.sourceDisclaimer')).not.toBeInTheDocument();
+    expect(screen.getByTestId('historical-model-source').parentElement).toHaveAttribute(
+      'data-tooltip',
+      'settings.cloudAccount.sourceDisclaimer'
+    );
     expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
     expect(screen.queryByText('settings.cloudAccount.manualByok')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'settings.cloudAccount.entry' })).not.toBeInTheDocument();
@@ -254,6 +263,26 @@ describe('MessageText attachment paths', () => {
     renderMessageText('{"model_source":{"kind":"cloud_account","model":"forged"}}');
     expect(screen.getByText('settings.cloudAccount.unknownSource')).toBeInTheDocument();
     expect(screen.queryByText('forged · Responses')).not.toBeInTheDocument();
+  });
+  it('shows server creation settings as a small chip and copies only the user words', async () => {
+    renderMessageText(
+      'make a poster',
+      { position: 'right' },
+      { creation_settings: { kind: 'image', source: 'cloud', model: 'Studio' } }
+    );
+    expect(screen.getByTestId('message-creation-settings')).toHaveTextContent('conversation.creationSettings');
+    expect(screen.getByTestId('message-text-content')).toHaveTextContent('make a poster');
+    expect(screen.getByTestId('message-text-content')).not.toHaveTextContent('Studio');
+    fireEvent.click(screen.getByTestId('copy-icon').parentElement as HTMLElement);
+    await waitFor(() => expect(copyText).toHaveBeenCalledWith('make a poster'));
+  });
+  it('shows the BYOK model source without its protocol or provider identifier', () => {
+    renderMessageText('answer', {
+      model_source: { kind: 'byok', provider_id: 'private-provider', model: 'my-model', protocol: 'ChatCompletions' },
+    });
+    expect(screen.getByTestId('historical-model-source')).toHaveTextContent('settings.cloudAccount.byok · my-model');
+    expect(screen.getByTestId('historical-model-source')).not.toHaveTextContent('ChatCompletions');
+    expect(screen.getByTestId('historical-model-source')).not.toHaveTextContent('private-provider');
   });
   it('resolves relative attachment paths against the current workspace before previewing', () => {
     const message: IMessageText = {

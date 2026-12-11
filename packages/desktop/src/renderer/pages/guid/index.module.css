@@ -514,6 +514,11 @@
   z-index: 1;
 }
 
+/* Keep the open assistant menu above the input card's sibling stacking context. */
+.creationComposer > .creationAssistantDropdownOpen {
+  z-index: 2;
+}
+
 .creationPage .heroHeader {
   margin-bottom: 28px;
 }

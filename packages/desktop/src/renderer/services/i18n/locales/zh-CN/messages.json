@@ -78,7 +78,7 @@
     "yesAllowAlways": "是，始终允许",
     "yesAlwaysAllowTool": "是，始终允许 {{serverName}} / {{toolName}}",
     "yesAlwaysAllowServer": "是，始终允许 {{serverName}} 的所有工具",
-    "no": "否 (esc)",
+    "no": "否（Esc）",
     "yesAlwaysAllowCommand": "是，始终允许运行 {{command}}",
     "yesAlwaysAllowRead": "是，始终允许读取文件",
     "yesAlwaysAllowEdit": "是，始终允许编辑文件",

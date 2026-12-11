@@ -78,7 +78,7 @@
     "yesAllowAlways": "بله، همیشه اجازه بده",
     "yesAlwaysAllowTool": "بله، {{serverName}} / {{toolName}} همیشه مجاز باشد",
     "yesAlwaysAllowServer": "بله، همه ابزارهای {{serverName}} همیشه مجاز باشند",
-    "no": "خیر (esc)",
+    "no": "خیر (Esc)",
     "yesAlwaysAllowCommand": "بله، اجرای {{command}} همیشه مجاز باشد",
     "yesAlwaysAllowRead": "بله، خواندن فایل‌ها همیشه مجاز باشد",
     "yesAlwaysAllowEdit": "بله، ویرایش فایل‌ها همیشه مجاز باشد",

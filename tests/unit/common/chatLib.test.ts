@@ -300,6 +300,29 @@ describe('normalizeAgentStreamError', () => {
 });
 
 describe('normalizeTextMessageContent', () => {
+  it.each([false, true])('retains only public creation settings from object/JSON content (JSON=%s)', (serialized) => {
+    const raw = {
+      content: 'My own prompt',
+      creation_settings: { kind: 'image', source: 'cloud', model: 'Studio', secret: 'discard' },
+    };
+    expect(normalizeTextMessageContent(serialized ? JSON.stringify(raw) : raw)).toEqual({
+      content: 'My own prompt',
+      creation_settings: { kind: 'image', source: 'cloud', model: 'Studio' },
+    });
+  });
+  it.each([
+    null,
+    'image',
+    { kind: 'audio', source: 'cloud', model: 'Studio' },
+    { kind: 'image', source: 'other', model: 'Studio' },
+    { kind: 'image', source: 'cloud', model: '' },
+    { kind: 'image', source: 'cloud', model: 'x'.repeat(257) },
+    { kind: 'image', source: 'cloud', model: 'model\ncontext' },
+  ])('ignores malformed creation metadata without changing user words (%j)', (creation_settings) => {
+    expect(normalizeTextMessageContent({ content: 'My own prompt', creation_settings })).toEqual({
+      content: 'My own prompt',
+    });
+  });
   it('normalizes snake_case team metadata from an object payload', () => {
     expect(
       normalizeTextMessageContent({

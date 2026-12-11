@@ -9,7 +9,14 @@ vi.mock('@/renderer/pages/conversation/PlanBar/workProgress', () => ({
   useWorkProgress: f.useWorkProgress,
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: Record<string, unknown>) =>
+      key === 'conversation.workProgress.failure'
+        ? `本轮未完成：${values?.reason}`
+        : key === 'conversation.workProgress.failureTask'
+          ? `${values?.task}未完成`
+          : key,
+  }),
 }));
 
 import WorkProgressBar from '@/renderer/pages/conversation/PlanBar/WorkProgressBar';
@@ -83,12 +90,87 @@ it('background task running with isProcessing=false still shows running label', 
   expect(screen.getByText('Generate image')).toBeInTheDocument();
 });
 
-it('failed: shows failed status label even when agent is idle', () => {
+it('failed: shows the unfinished task reason even when agent is idle', () => {
   f.useWorkProgress.mockReturnValue(
     snap({ tasks: [{ id: 't1', title: 'Install', kind: 'install', status: 'failed' }] })
   );
   render(<WorkProgressBar conversationId='c1' />);
-  expect(screen.getByText('conversation.workProgress.statuses.failed')).toBeInTheDocument();
+  expect(screen.getByText('本轮未完成：Install未完成')).toBeInTheDocument();
+});
+
+it('shows a classified reason without tasks and reuses only the matching recovery action', () => {
+  f.useWorkProgress.mockReturnValue(snap({ failure: { tipId: 'failure', code: 'USER_AGENT_PROTOCOL_MISMATCH' } }));
+  const onClick = vi.fn();
+  const recovery = { tipId: 'failure', action: { kind: 'resend' as const, onClick, disabled: true, loading: false } };
+  const { rerender } = render(<WorkProgressBar conversationId='c1' recovery={recovery} />);
+  expect(
+    screen.getByText('本轮未完成：conversation.agentError.codes.USER_AGENT_PROTOCOL_MISMATCH.title')
+  ).toBeVisible();
+  const resend = screen.getByRole('button', { name: 'conversation.agentError.managedRecovery.resend' });
+  expect(resend).toBeDisabled();
+  fireEvent.click(resend);
+  expect(onClick).not.toHaveBeenCalled();
+  rerender(
+    <WorkProgressBar conversationId='c1' recovery={{ ...recovery, action: { ...recovery.action, disabled: false } }} />
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'conversation.agentError.managedRecovery.resend' }));
+  expect(onClick).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('status')).toHaveTextContent('本轮未完成：');
+  rerender(<WorkProgressBar conversationId='c1' recovery={{ ...recovery, tipId: 'old-failure' }} />);
+  expect(
+    screen.queryByRole('button', { name: 'conversation.agentError.managedRecovery.resend' })
+  ).not.toBeInTheDocument();
+});
+
+it('keeps fill-in-composer recovery distinct from resending and has no invented retry', () => {
+  f.useWorkProgress.mockReturnValue(snap({ failure: { tipId: 'failure' } }));
+  const onClick = vi.fn();
+  const { rerender } = render(
+    <WorkProgressBar
+      conversationId='c1'
+      recovery={{ tipId: 'failure', action: { kind: 'prefill', onClick, disabled: false, loading: false } }}
+    />
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'conversation.agentError.managedRecovery.prefill' }));
+  expect(onClick).toHaveBeenCalledTimes(1);
+  expect(
+    screen.queryByRole('button', { name: 'conversation.agentError.managedRecovery.resend' })
+  ).not.toBeInTheDocument();
+  rerender(<WorkProgressBar conversationId='c1' />);
+  expect(
+    screen.queryByRole('button', { name: 'conversation.agentError.managedRecovery.prefill' })
+  ).not.toBeInTheDocument();
+});
+
+it('does not expose raw task diagnostics as a failure reason', () => {
+  f.useWorkProgress.mockReturnValue(
+    snap({
+      tasks: [{ id: 't1', title: '', kind: 'task', status: 'failed', detail: 'private/path stack ECONNREFUSED' }],
+    })
+  );
+  render(<WorkProgressBar conversationId='c1' />);
+  expect(screen.getByText('本轮未完成：conversation.workProgress.failureUnknown')).toBeVisible();
+  expect(screen.queryByText(/ECONNREFUSED/)).not.toBeInTheDocument();
+});
+
+it('keeps failed terminal commands out of the compact failure reason', () => {
+  f.useWorkProgress.mockReturnValue(
+    snap({ tasks: [{ id: 'terminal', title: 'run --token private-key', kind: 'background', status: 'failed' }] })
+  );
+  render(<WorkProgressBar conversationId='c1' />);
+  expect(screen.getByText('本轮未完成：conversation.workProgress.failureUnknown')).toBeVisible();
+  expect(screen.queryByText(/private-key/)).not.toBeInTheDocument();
+});
+
+it('uses the failed task summary when an unclassified turn error has no safe reason', () => {
+  f.useWorkProgress.mockReturnValue(
+    snap({
+      failure: { tipId: 'failure' },
+      tasks: [{ id: 'check', title: '', summaryKey: 'confirmModel', kind: 'task', status: 'failed' }],
+    })
+  );
+  render(<WorkProgressBar conversationId='c1' />);
+  expect(screen.getByText('本轮未完成：conversation.workProgress.summaries.confirmModel未完成')).toBeVisible();
 });
 
 it('interrupted: shows interrupted status label', () => {

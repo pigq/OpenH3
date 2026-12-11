@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "ページエラー",
     "description": "このページを表示できませんでした。再読み込みして続行してください。"
-  }
+  },
+  "fileCount": "ファイル（{{count}}）",
+  "operationFailed": "操作に失敗しました"
 }

@@ -30,6 +30,44 @@ const catalog = (models: unknown[]) => ({
   secret_unknown: 'strip me',
 });
 describe('public account media v2', () => {
+  it('preserves only the optional current-group display price fields, including zero and starting prices', () => {
+    const prices = [
+      { unit: 'image', usd: 0.08 },
+      { unit: 'second', usd: 0.01, from: true },
+      { unit: 'request', usd: 0 },
+      { unit: 'image', usd: 0.08, from: false },
+    ];
+    const result = accountMediaCatalogV2.parse(
+      catalog(prices.map((price, i) => ({ ...model, model_id: `priced-${i}`, price: { ...price, token: 'private' } })))
+    );
+    expect(result.models.map((selected) => selected.price)).toEqual(prices);
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(accountMediaCatalogV2.parse(catalog([model])).models[0]).not.toHaveProperty('price');
+  });
+  it('drops malformed display prices without removing the model or inventing a replacement price', () => {
+    const prices = [
+      null,
+      [],
+      'private',
+      {},
+      { unit: 'token', usd: 0.08 },
+      { unit: 'image', usd: '0.08' },
+      { unit: 'image', usd: -0.01 },
+      { unit: 'image', usd: NaN },
+      { unit: 'image', usd: Infinity },
+      { unit: 'image', usd: Number.MAX_SAFE_INTEGER + 1 },
+      { unit: 'image', usd: 0.08, from: null },
+      { unit: 'image', usd: 0.08, from: 'true' },
+    ];
+    const result = accountMediaCatalogV2.parse(
+      catalog(prices.map((price, i) => ({ ...model, model_id: `unpriced-${i}`, price })))
+    );
+    expect(result.models).toHaveLength(prices.length);
+    for (const selected of result.models) {
+      expect(selected.modes).toEqual(model.modes);
+      expect(selected).not.toHaveProperty('price');
+    }
+  });
   it('isolates invalid models and unknown modes/fields while applying local transport ceilings', () => {
     const result = accountMediaCatalogV2.parse(
       catalog([

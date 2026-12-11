@@ -529,6 +529,8 @@ describe('MessageTips — FeedbackButton wiring', () => {
     const { container } = render(<MessageTips message={buildTips('error', '<strong>boom</strong>')} />);
 
     expect(container.querySelector('strong')).not.toBeInTheDocument();
+    expect(screen.queryByText('<strong>boom</strong>')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /common.technical_details/ }));
     expect(screen.getByText('<strong>boom</strong>')).toBeInTheDocument();
   });
 
@@ -728,15 +730,21 @@ describe('MessageTips — FeedbackButton wiring', () => {
     );
 
     expect(screen.getByText('Agent')).toBeInTheDocument();
-    expect(screen.getByText('Agent reported a protocol parse error')).toBeInTheDocument();
-    expect(screen.getByText(/reported that an ACP\/JSON-RPC message could not be parsed/)).toBeInTheDocument();
+    expect(screen.getByText('An agent message could not be read')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'One message from the agent could not be read. Try again; if it keeps happening, update the agent.'
+      )
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Suggestion:/)).not.toBeInTheDocument();
     expect(screen.queryByText('settings.oneClickFeedback')).not.toBeInTheDocument();
-    expect(screen.getByText(/USER_AGENT_PROTOCOL_PARSE_ERROR/)).toBeInTheDocument();
+    expect(screen.queryByText(/USER_AGENT_PROTOCOL_PARSE_ERROR/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /common.technical_details/ }));
+    expect(screen.getByText(/USER_AGENT_PROTOCOL_PARSE_ERROR/)).toBeVisible();
     expect(screen.queryByText('backend protocol fallback')).not.toBeInTheDocument();
   });
 
-  it('expands classified error technical details by default', () => {
+  it('keeps classified error technical details collapsed until requested', () => {
     render(
       <MessageTips
         message={buildTips('error', 'raw provider 401', {
@@ -751,12 +759,51 @@ describe('MessageTips — FeedbackButton wiring', () => {
     );
 
     const detailsToggle = screen.getByRole('button', { name: /common.technical_details/ });
-    expect(detailsToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(detailsToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/Provider returned 401/)).not.toBeInTheDocument();
+    fireEvent.click(detailsToggle);
     expect(screen.getByText(/Provider returned 401/)).toBeInTheDocument();
   });
+
+  it.each(['{"error":"private raw diagnostic"}', 'private raw diagnostic'])(
+    'keeps unstructured error diagnostics collapsed: %s',
+    (content) => {
+      render(<MessageTips message={buildTips('error', content)} />);
+      expect(screen.getByText(enConversation.agentError.fallbackTitle)).toBeVisible();
+      expect(screen.queryByText(/private raw diagnostic/)).not.toBeInTheDocument();
+      const toggle = screen.getByRole('button', { name: /common.technical_details/ });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(toggle);
+      expect(screen.getByText(/private raw diagnostic/)).toBeVisible();
+    }
+  );
 });
 
 describe('agent error locale copy', () => {
+  it('uses actionable, plain protocol error copy and complete failure summaries in every locale', () => {
+    const localeDir = path.join(process.cwd(), 'packages/desktop/src/renderer/services/i18n/locales');
+    for (const localeName of supportedLocaleNames) {
+      const locale = JSON.parse(readFileSync(path.join(localeDir, localeName, 'conversation.json'), 'utf8'));
+      expect(locale.workProgress.failure, localeName).toContain('{{reason}}');
+      expect(locale.workProgress.failureTask, localeName).toContain('{{task}}');
+      expect(locale.workProgress.failureUnknown?.trim(), localeName).toBeTruthy();
+      expect(locale.agentError.fallbackBody?.trim(), localeName).toBeTruthy();
+      for (const [code, copy] of Object.entries<Record<string, string>>(locale.agentError.codes)) {
+        expect(`${copy.title}\n${copy.body}`, `${localeName} ${code}`).not.toMatch(
+          /ACP|JSON-RPC|Agent Client Protocol|\bTCP\b|assistant_id|\bbackend\b/
+        );
+      }
+    }
+    const zh = JSON.parse(readFileSync(path.join(localeDir, 'zh-CN', 'conversation.json'), 'utf8'));
+    expect(zh.workProgress.failure).toBe('本轮未完成：{{reason}}');
+    expect(zh.agentError.codes.USER_AGENT_PROTOCOL_MISMATCH.body).toBe(
+      '所选 Agent 版本与 OpenH3 不兼容，请更新 Agent 后重试。'
+    );
+    expect(zh.agentError.codes.USER_AGENT_PROTOCOL_PARSE_ERROR.body).toBe(
+      'Agent 返回的一条消息无法识别。请重试；反复出现请更新 Agent。'
+    );
+  });
+
   it('defines empty-turn info tip copy in every locale', () => {
     const localeDir = path.join(process.cwd(), 'packages/desktop/src/renderer/services/i18n/locales');
 
@@ -846,11 +893,9 @@ describe('agent error locale copy', () => {
       'USER_AGENT_UNSUPPORTED_METHOD',
       'USER_AGENT_INVALID_PARAMS',
       'USER_AGENT_ACP_INIT_FAILED',
-      'USER_AGENT_PROTOCOL_PARSE_ERROR',
       'USER_AGENT_INVALID_REQUEST',
       'USER_AGENT_RESOURCE_NOT_FOUND',
       'USER_AGENT_PROTOCOL_ERROR',
-      'USER_AGENT_PROTOCOL_MISMATCH',
     ];
     const speculativeFragments = [
       /update/i,

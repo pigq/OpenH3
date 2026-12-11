@@ -5,16 +5,19 @@
  */
 
 import React from 'react';
+import { Button } from '@arco-design/web-react';
 import { Down, Right } from '@icon-park/react';
 import { useTranslation } from 'react-i18next';
 import { useWorkProgress } from '@/renderer/pages/conversation/PlanBar/workProgress';
 import type { WorkTask } from '@/renderer/pages/conversation/PlanBar/workProgress';
-import { summarizeWorkProgress, visibleWorkRows } from './summarizeWorkProgress';
+import { summarizeWorkProgress, visibleWorkRows, workProgressFailureReason } from './summarizeWorkProgress';
+import type { ManagedRecoveryAction } from '../Messages/components/MessageTips';
 import GenerationQueue from '@/renderer/pages/conversation/runtime/GenerationCard/GenerationQueue';
 import styles from './WorkProgressBar.module.css';
 
 type WorkProgressBarProps = {
   conversationId: string;
+  recovery?: { tipId: string; action: ManagedRecoveryAction };
 };
 
 const THUMB_HEIGHT = 28;
@@ -48,7 +51,7 @@ const GenerationThumb: React.FC<{ task: WorkTask; running: boolean }> = ({ task,
  * Replaces the right-column WorkProgress panel for non-project conversations.
  * Renders nothing while there are no active tasks.
  */
-const WorkProgressBar: React.FC<WorkProgressBarProps> = ({ conversationId }) => {
+const WorkProgressBar: React.FC<WorkProgressBarProps> = ({ conversationId, recovery }) => {
   const { t } = useTranslation();
   const [expanded, setExpanded] = React.useState(false);
   const snapshot = useWorkProgress(conversationId);
@@ -61,12 +64,17 @@ const WorkProgressBar: React.FC<WorkProgressBarProps> = ({ conversationId }) => 
   const current = visibleWorkRows(snapshot.tasks.filter((item) => !item.historical));
   const history = visibleWorkRows(snapshot.tasks.filter((item) => item.historical));
   const leaves = current.flatMap((task) => (task.children?.length ? task.children : [task]));
-  if (!snapshot.tasks.length) return null;
-  const statusText = overview.task
-    ? taskLabel(overview.task)
-    : overview.status === 'history' || overview.status === 'partial'
-      ? t(`conversation.workProgress.${overview.status}`)
-      : t(`conversation.workProgress.statuses.${overview.status}`);
+  if (!snapshot.tasks.length && !snapshot.failure) return null;
+  const action =
+    overview.status === 'failed' && snapshot.failure?.tipId === recovery?.tipId ? recovery?.action : undefined;
+  const statusText =
+    overview.status === 'failed'
+      ? t('conversation.workProgress.failure', { reason: workProgressFailureReason(snapshot, t) })
+      : overview.task
+        ? taskLabel(overview.task)
+        : overview.status === 'history' || overview.status === 'partial'
+          ? t(`conversation.workProgress.${overview.status}`)
+          : t(`conversation.workProgress.statuses.${overview.status}`);
   const meter = overview.meter;
   const measurement =
     meter?.unit === 'percent'
@@ -82,53 +90,73 @@ const WorkProgressBar: React.FC<WorkProgressBarProps> = ({ conversationId }) => 
       className={`${styles.bar} shrink-0 px-12px pt-4px pb-6px`}
     >
       {/* Summary row */}
-      <div
-        role='button'
-        tabIndex={0}
-        aria-expanded={expanded}
-        aria-label={[
-          overview.media && t('conversation.workProgress.kinds.generation'),
-          statusText,
-          measurement,
-          expanded ? t('conversation.planBar.collapse') : t('conversation.planBar.expand'),
-        ]
-          .filter(Boolean)
-          .join(' · ')}
-        className='flex items-center gap-10px px-12px py-8px rd-12px bg-2 cursor-pointer select-none text-t-secondary hover:text-t-primary transition-colors'
-        onClick={toggle}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggle();
-          }
-        }}
-      >
-        {expanded ? <Down size={13} /> : <Right size={13} />}
-        <GenerationQueue tasks={leaves} />
-        <span
-          className={`text-13px font-[500] truncate min-w-0 max-w-240px ${overview.status === 'failed' ? 'text-danger' : 'text-t-primary'}`}
+      <div className='flex items-center gap-8px'>
+        <div
+          role={snapshot.tasks.length ? 'button' : 'status'}
+          tabIndex={snapshot.tasks.length ? 0 : undefined}
+          aria-expanded={snapshot.tasks.length ? expanded : undefined}
+          aria-label={[
+            overview.media && overview.status !== 'failed' && t('conversation.workProgress.kinds.generation'),
+            statusText,
+            measurement,
+            snapshot.tasks.length && (expanded ? t('conversation.planBar.collapse') : t('conversation.planBar.expand')),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          className={`flex flex-1 min-w-0 items-center gap-10px px-12px py-8px rd-12px bg-2 select-none text-t-secondary ${snapshot.tasks.length ? 'cursor-pointer hover:text-t-primary transition-colors' : ''}`}
+          onClick={snapshot.tasks.length ? toggle : undefined}
+          onKeyDown={(e) => {
+            if (snapshot.tasks.length && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              toggle();
+            }
+          }}
         >
-          {overview.media && <>{t('conversation.workProgress.kinds.generation')} · </>}
-          {statusText}
-        </span>
-        {meter && (
-          <>
-            <div
-              role='progressbar'
-              aria-label={overview.task ? taskLabel(overview.task) : t('conversation.planBar.title')}
-              aria-valuemin={0}
-              aria-valuemax={meter.max}
-              aria-valuenow={meter.value}
-              aria-valuetext={measurement}
-              className={`${styles.track} rd-full bg-3 overflow-hidden`}
-            >
+          {!!snapshot.tasks.length && (expanded ? <Down size={13} /> : <Right size={13} />)}
+          <GenerationQueue tasks={leaves} />
+          <span
+            className={`text-13px font-[500] min-w-0 ${overview.status === 'failed' ? 'text-danger [word-break:break-word]' : 'text-t-primary truncate max-w-240px'}`}
+          >
+            {overview.media && overview.status !== 'failed' && (
+              <>{t('conversation.workProgress.kinds.generation')} · </>
+            )}
+            {statusText}
+          </span>
+          {meter && (
+            <>
               <div
-                className='h-full rd-full bg-primary transition-all duration-300'
-                style={{ width: `${(meter.value / meter.max) * 100}%` }}
-              />
-            </div>
-            <span className='text-12px tabular-nums shrink-0'>{measurement}</span>
-          </>
+                role='progressbar'
+                aria-label={overview.task ? taskLabel(overview.task) : t('conversation.planBar.title')}
+                aria-valuemin={0}
+                aria-valuemax={meter.max}
+                aria-valuenow={meter.value}
+                aria-valuetext={measurement}
+                className={`${styles.track} rd-full bg-3 overflow-hidden`}
+              >
+                <div
+                  className='h-full rd-full bg-primary transition-all duration-300'
+                  style={{ width: `${(meter.value / meter.max) * 100}%` }}
+                />
+              </div>
+              <span className='text-12px tabular-nums shrink-0'>{measurement}</span>
+            </>
+          )}
+        </div>
+        {action && (
+          <Button
+            className='shrink-0'
+            type='text'
+            size='small'
+            disabled={action.disabled}
+            loading={action.loading}
+            onClick={action.onClick}
+          >
+            {t(
+              action.kind === 'resend'
+                ? 'conversation.agentError.managedRecovery.resend'
+                : 'conversation.agentError.managedRecovery.prefill'
+            )}
+          </Button>
         )}
       </div>
 

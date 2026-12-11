@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "페이지 오류",
     "description": "이 페이지를 표시할 수 없습니다. 다시 불러와 계속하세요."
-  }
+  },
+  "fileCount": "파일 ({{count}})",
+  "operationFailed": "작업에 실패했습니다"
 }

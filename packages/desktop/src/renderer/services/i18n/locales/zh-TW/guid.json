@@ -159,7 +159,7 @@
   "creation": {
     "accountModelUnavailable": "此模型已無法供目前帳號使用，請重新選擇模型。",
     "accountInputUnsupported": "請選擇支援此輸入的影片模型。使用圖片作為首幀時，需要支援圖生影片。",
-    "chatDefault": "聊天預設模型",
+    "chatDefault": "創作預設",
     "clearChatDefault": "恢復聊天自動選擇",
     "noAccountModels": "帳號尚無此類型的模型",
     "retryAccountModels": "無法載入帳號模型，點擊重試",
@@ -171,7 +171,7 @@
       "installed": "已安裝",
       "not-installed": "未安裝",
       "no-workflow": "無可用工作流程",
-      "configured": "已設定",
+      "configured": "已儲存",
       "not-configured": "待設定",
       "unavailable": "狀態無法取得",
       "checking": "檢查中",
@@ -205,11 +205,12 @@
       "open": "檢視安裝內容",
       "continueRequest": "我已在安裝視窗確認模型授權及所需硬體選項。請呼叫 openh3_h3_install_video_model，action=start，operationId={{id}}，繼續原始影片生成請求，不要重新提交或變更參數。",
       "continue": "讓助手繼續",
-      "cancelRequest": "取消創作請求"
+      "cancelRequest": "取消創作請求",
+      "continueVisible": "繼續安裝並生成影片"
     },
     "cloudVideoUnsupported": "雲端影片尚未接入，請使用本機影片模型。",
     "cloudSetup": {
-      "hint": "填寫自有圖片服務的 API 網址、模型和 API Key。儲存連線後，實際可用性以生成結果為準。",
+      "hint": "已儲存的連線資訊。是否可用，以第一次生成結果為準。",
       "provider": "服務商名稱",
       "baseUrl": "API 位址",
       "keyHint": "已有設定留空則保留",
@@ -218,7 +219,7 @@
       "saveFailed": "儲存失敗，請重試。",
       "keyPlaceholder": "填寫 API Key"
     },
-    "toolsCheckFailed": "本機 ComfyUI 工具檢查失敗（{{reason}}）。這是應用程式／工作階段工具連線問題，不代表裝置不相容；尚未檢查硬體或提交任務。請重新啟動或更新應用程式，再從模型卡重試。",
+    "toolsCheckFailed": "本機生成元件檢查未通過（{{reason}}）。這通常是應用程式連線問題，不代表裝置不相容。請重新啟動應用程式後，從模型卡重試。",
     "cloudVideoSetup": {
       "hint": "Add a cloud video service. H3 supports text, first frame and first/last frames; other services must expose the OpenAI Videos API. Saved connections are checked when generating.",
       "protocol": "Video API protocol",
@@ -245,7 +246,7 @@
     "noLocalModels": "尚未安裝本機模型",
     "noLocalModelsHint": "尚未找到本機模型，請先安裝或新增",
     "addCloud": "新增雲端 API",
-    "inventoryIncomplete": "查看模型掃描詳情",
+    "inventoryIncomplete": "掃描診斷（非模型）",
     "inventoryIncompleteHint": "部分路徑未完成偵測，已識別的模型仍會保留。可複製以下資訊協助排查。",
     "addCustomImage": "新增自訂圖片服務",
     "media": {
@@ -261,7 +262,23 @@
       "sizes": "解析度 {{values}}",
       "ratios": "比例 {{values}}",
       "referenceLimit": "這個模型最多使用 {{count}} 張參考圖，請刪除 {{excess}} 張，或換一個支援更多參考圖的模型。",
-      "listSeparator": "、"
+      "listSeparator": "、",
+      "price": {
+        "image": "約 {{amount}}/張",
+        "second": "約 {{amount}}/秒",
+        "request": "約 {{amount}}/次",
+        "from": "{{price}}起"
+      }
+    },
+    "localStates": {
+      "installed": "已安裝",
+      "notInstalled": "未安裝",
+      "repair": "需修復"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "生成元件尚未就緒",
+      "incomplete": "部分生成元件無法使用",
+      "connection": "無法連線至生成元件"
     }
   },
   "aiCreation": "AI 創作",

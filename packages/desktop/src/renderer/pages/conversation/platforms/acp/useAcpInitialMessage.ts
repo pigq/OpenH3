@@ -120,6 +120,7 @@ export const useAcpInitialMessage = ({
         void checkAndUpdateTitle(conversation_id, input);
         const result = await ipcBridge.acpConversation.sendMessage.invoke({
           input,
+          ...(typeof initialMessage.agent_context === 'string' ? { agent_context: initialMessage.agent_context } : {}),
           conversation_id: conversation_id,
           files,
         });

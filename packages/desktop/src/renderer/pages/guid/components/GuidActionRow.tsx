@@ -607,7 +607,7 @@ const GuidActionRow: React.FC<GuidActionRowProps> = ({
                   className={'!max-w-max'}
                   content={<span className='whitespace-break-spaces'>{getCleanFileNames(files).join('\n')}</span>}
                 >
-                  <span className='text-t-primary'>File({files.length})</span>
+                  <span className='text-t-primary'>{t('common.fileCount', { count: files.length })}</span>
                 </Tooltip>
               )}
             </span>
@@ -639,7 +639,7 @@ const GuidActionRow: React.FC<GuidActionRowProps> = ({
                     className={'!max-w-max'}
                     content={<span className='whitespace-break-spaces'>{getCleanFileNames(files).join('\n')}</span>}
                   >
-                    <span className='text-t-primary'>File({files.length})</span>
+                    <span className='text-t-primary'>{t('common.fileCount', { count: files.length })}</span>
                   </Tooltip>
                 )}
               </span>

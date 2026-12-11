@@ -73,6 +73,7 @@ impl ChannelMessageService {
         // `conversation_id` + stream events instead of a client-provided id.
         let req = SendMessageRequest {
             content: text.to_owned(),
+            agent_context: None,
             files: vec![],
             // Channel traffic has no `@@` picker, so never any session refs.
             sessions: vec![],

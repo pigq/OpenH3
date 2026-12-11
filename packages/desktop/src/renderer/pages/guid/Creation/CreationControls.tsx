@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { Button, Dropdown, Menu, Message, Modal } from '@arco-design/web-react';
-import { Check, Down, Magic, Plus, SettingConfig } from '@icon-park/react';
+import { Check, Down, Info, Magic, Plus, SettingConfig } from '@icon-park/react';
 import { useTranslation } from 'react-i18next';
 import type { useAccountMedia } from './useAccountMedia';
 import { ACCOUNT_MEDIA_BUDGET, accountMediaId } from '@/common/chat/document/creation/accountMedia';
 import { imageExts } from '@/renderer/services/FileService';
+import { formatCurrency } from '@/renderer/services/i18n/format';
 import CloudModelSetup from './CloudModelSetup';
 import CloudVideoSetup from './CloudVideoSetup';
 import type {
@@ -36,7 +37,7 @@ export default function CreationControls({
   accountMedia,
   files = [],
 }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [configuring, setConfiguring] = useState<CreationModel>();
   const [saving, setSaving] = useState(false);
@@ -100,6 +101,17 @@ export default function CreationControls({
               : 0;
     return modeCap > 0 ? Math.min(media.image_input.max_count, budget.max_count, modeCap) : undefined;
   };
+  const priceHint = (item: CreationModel): string | undefined => {
+    const price = item.source === 'cloud' ? item.accountMedia?.price : undefined;
+    if (!price) return undefined;
+    const amount = formatCurrency(price.usd, 'USD', i18n.language, {
+      currencyDisplay: 'narrowSymbol',
+      minimumFractionDigits: 0,
+      ...(price.usd > 0 && price.usd < 0.000001 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 6 }),
+    });
+    const label = t(`guid.creation.media.price.${price.unit}`, { amount });
+    return price.from === true ? t('guid.creation.media.price.from', { price: label }) : label;
+  };
   const providerName = (item: CreationModel, detailed = false) => {
     const media = item.accountMedia;
     if (!media) {
@@ -125,21 +137,31 @@ export default function CreationControls({
                 ? t('guid.creation.media.referenceCount', { count })
                 : t('guid.creation.media.modes.multi_reference_video')),
           ].filter(Boolean);
-    return labels.join(' · ') || undefined;
+    return [...labels, priceHint(item)].filter(Boolean).join(' · ') || undefined;
+  };
+  const stateName = (item: CreationModel): string => {
+    if (item.source === 'cloud')
+      return item.id === defaultId ? t('guid.creation.chatDefault') : t(`guid.creation.states.${item.state}`);
+    if (['installed', 'downloaded', 'loadable', 'verified'].includes(item.state))
+      return t('guid.creation.localStates.installed');
+    if (item.state === 'not-installed') return t('guid.creation.localStates.notInstalled');
+    if (['invalid', 'no-workflow'].includes(item.state)) return t('guid.creation.localStates.repair');
+    return t(`guid.creation.states.${item.state}`);
   };
   const currentMaxReferences = maxReferences(model);
   const media = model.accountMedia;
   const listSeparator = t('guid.creation.media.listSeparator');
-  const ratioHint = media?.ratios.length
-    ? t('guid.creation.media.ratios', { values: media.ratios.join(listSeparator) })
-    : undefined;
+  const ratioHint =
+    media && (media.kind === 'video' || media.modes.includes('image_edit')) && media.ratios.length
+      ? t('guid.creation.media.ratios', { values: media.ratios.join(listSeparator) })
+      : undefined;
   const resolutions = media?.sizes.filter((size) => !/\d\s*[x×]\s*\d/i.test(size)) ?? [];
   const sizeHint =
     media?.kind === 'video' && resolutions.length
       ? t('guid.creation.media.sizes', { values: resolutions.join('/') })
       : undefined;
   const hints =
-    media && (media.kind === 'video' || media.modes.includes('image_edit'))
+    media && (media.kind === 'video' || media.modes.includes('image_edit') || media.price)
       ? [
           providerName(model, true),
           media.kind === 'video' &&
@@ -187,11 +209,7 @@ export default function CreationControls({
         <span className={styles.modelName}>{modelName(item)}</span>
         {providerName(item) && <span className={styles.providerName}>{providerName(item)}</span>}
       </span>
-      {item.source === 'cloud' && (
-        <span className={styles.state}>
-          {item.id === defaultId ? t('guid.creation.chatDefault') : t(`guid.creation.states.${item.state}`)}
-        </span>
-      )}
+      <span className={styles.state}>{stateName(item)}</span>
     </Menu.Item>
   );
   return (
@@ -250,6 +268,7 @@ export default function CreationControls({
             {selection.source === 'local' && inventoryError && (
               <Menu.Item
                 key='inventory-diagnostics'
+                data-testid='creation-inventory-diagnostics'
                 onClick={() => {
                   setOpen(false);
                   Modal.info({
@@ -263,6 +282,7 @@ export default function CreationControls({
                   });
                 }}
               >
+                <Info theme='outline' size='14' />
                 {t('guid.creation.inventoryIncomplete')}
               </Menu.Item>
             )}
@@ -362,9 +382,7 @@ export default function CreationControls({
           <span className={styles.modelContent}>
             <Magic theme='outline' size='14' />
             <span className={styles.modelName}>{modelName(model)}</span>
-            {!emptyLocal && (model.source === 'cloud' || !model.profileId) && (
-              <span className={styles.triggerState}>{t(`guid.creation.states.${model.state}`)}</span>
-            )}
+            {!emptyLocal && <span className={styles.triggerState}>{stateName(model)}</span>}
             <Down theme='outline' size='14' strokeWidth={4} className={open ? styles.arrowOpen : styles.arrow} />
           </span>
         </Button>
