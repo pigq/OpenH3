@@ -23,6 +23,10 @@ import {
   accountCreationSelected,
   accountVideo,
   canCheckAccountDefault,
+  accountMediaCapabilities,
+  accountMediaDescription,
+  ACCOUNT_MEDIA_AGENT_RULES,
+  accountMediaFailure,
 } from '../../services/media/cloud/accountMediaTool';
 
 const envValue = (canonical: string, legacy: string): string | undefined =>
@@ -315,19 +319,43 @@ function managedH3Selected(): boolean {
 
 function registerCloudVideoTools(server: McpServer) {
   const accountInput = process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1' || accountCreationSelected('video');
-  const inputSchema = accountInput
-    ? cloudVideoInputSchema.omit({ seed: true, aspectRatio: true }).extend({
-        duration: z.number().int().positive().max(3600).optional(),
-        imagePaths: z.array(z.string().min(1)).max(1).default([]),
-      })
-    : cloudVideoInputSchema.extend({ duration: z.number().finite().positive().max(3600).optional() });
-  const inputGuide = accountInput
-    ? 'Generate a video using the selected account model. Send the prompt, optional whole seconds as duration, and width and height together for a specific size. For models that support image-to-video, provide at most one workspace image path as the first frame.'
-    : 'Generate a cloud video using the connection selected in the client. Provide prompt, optional duration/width/height/seed, and ordered absolute imagePaths. H3 supports text, first frame or first+last frame (at most two images); deployed H3 does not support Ref2VA, video or audio inputs. H3 defaults to 4.4 seconds and 24fps; explicit sizes require short side 768 and multiples of 32. OpenAI video and account models support at most one image and seconds/size; omit seed and aspectRatio.';
+  const inputSchema = cloudVideoInputSchema.extend({
+    duration: z.number().finite().positive().max(3600).optional(),
+    imagePaths: z.array(z.string().min(1)).max(9).default([]),
+    aspectRatio: z.string().min(1).max(32).optional(),
+    size: z.string().min(1).max(256).optional(),
+    mode: z
+      .enum(['text_to_video', 'first_frame_to_video', 'first_last_frame_to_video', 'multi_reference_video'])
+      .optional(),
+    referenceRoles: z
+      .array(z.enum(['first_frame', 'last_frame', 'reference']))
+      .max(9)
+      .optional(),
+    audio: z.boolean().optional(),
+  });
+  const accountGuide = ACCOUNT_MEDIA_AGENT_RULES;
   registerProductTool(
     server,
+    'openh3_account_video_capabilities',
+    'Read the selected cloud account video model and public capability catalog before generating. ' + accountGuide,
+    {},
+    async () => {
+      try {
+        return toolResult((await accountMediaCapabilities('video')) ?? { unselected: true });
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
+      }
+    }
+  );
+  const inputGuide = accountInput
+    ? 'Generate a video using the selected account model. Send the prompt, optional whole seconds as duration, and width and height together for a specific size. Pass all attached workspace image paths in order and explicit referenceRoles or mode when the user specifies first/last/reference roles. Read the current model catalog for its limits.'
+    : 'Generate a cloud video using the connection selected in the client. Provide prompt, optional duration/width/height/seed, and ordered absolute imagePaths. H3 supports text, first frame or first+last frame (at most two images); deployed H3 does not support Ref2VA, video or audio inputs. H3 defaults to 4.4 seconds and 24fps; explicit sizes require short side 768 and multiples of 32. Direct OpenAI video connections support one image and seconds/size. Account models follow their capability catalog.';
+  const generation = registerProductTool(
+    server,
     'openh3_cloud_video_generate',
-    inputGuide +
+    accountGuide +
+      ' ' +
+      inputGuide +
       ' Never install or start local ComfyUI for a cloud selection. Returns cloudVideoJobId and job; retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
     {
       input: inputSchema,
@@ -363,9 +391,19 @@ function registerCloudVideoTools(server: McpServer) {
           job,
           stopPolling: job.status !== 'queued' && job.status !== 'running',
           automaticRetryAllowed: false,
+          ...('mediaAdjustments' in job
+            ? {
+                adjustments: job.mediaAdjustments,
+                instruction:
+                  'Tell the user which requested values were adjusted and their actual values, in their language.',
+              }
+            : {}),
         });
       } catch (error) {
-        return toolError('Cloud video generation failed', error);
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: 'Cloud video generation failed: ' + accountMediaFailure(error) }],
+        };
       }
     }
   );
@@ -392,6 +430,16 @@ function registerCloudVideoTools(server: McpServer) {
       }
     }
   );
+  return () => {
+    void accountMediaDescription('video')
+      .then((description) =>
+        generation.updateDescription(
+          description +
+            ' Generate video with the selected account or connection. Preserve submissionId, query the same job until terminal, and never resubmit to monitor.'
+        )
+      )
+      .catch(() => {});
+  };
 }
 
 async function main() {
@@ -406,9 +454,10 @@ async function main() {
             : 'For local model installation tasks, a card supplies the user target, curated knowledge and acceptance criteria. The Agent owns the plan and execution, just as for a direct chat installation. Inspect existing profiles/environment and read openh3_comfy_model_guide for the selected family. Use command, file and web tools to reuse, install or repair according to actual evidence. openh3_comfy_install is an optional fixed-recipe executor, never a prerequisite or the only permitted path. Inspect saved operations before working; do not start competing processes while managed state is active or unknown. After a confirmed terminal installer failure, continue the goal using permitted general tools. Register a real component set as downloaded, then use openh3_comfy_profiles revalidate for representative generation. Validation results return to this conversation. After success call openh3_comfy_installation_complete to expose the verified model in the application. Guide recipes are knowledge, not proof of compatibility. Preserve selected model weights/precision, any explicitly fixed workflow, current approvals, source access, hashes, original parameters and other environments. In automatic mode a selected profile anchors the model: resolve intent and reference roles, reuse or prepare a supported workflow, then generate through the resolved profile. Keep all requested references and settings. Keep ordered media references for FastH3-Omni and full scene captions for FLUX. Even for a single output, keep working after submission: retain the job ID, monitor the same job to its terminal result with status waitMs=30000, inspect outputs and continue all authorized work before the final answer. Revalidation follows the same rule. UI cards and application callbacks supplement monitoring; queued/running states are not completed delivery. A bounded wait expiring means continue monitoring the same ID. Diagnose failures and continue permitted repair under the current approval mode. Never resubmit to monitor progress or claim submission or downloaded files as verified success.',
     }
   );
-  registerCloudVideoTools(server);
+  const refreshAccountGuide = registerCloudVideoTools(server);
   if (process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1') {
     await server.connect(new StdioServerTransport());
+    refreshAccountGuide();
     return;
   }
   registerResearchTools(server);
@@ -1074,6 +1123,7 @@ async function main() {
     }
   );
   await server.connect(new StdioServerTransport());
+  refreshAccountGuide();
 }
 main().catch((error) => {
   console.error('[VideoMediaMCP] Fatal error:', error);

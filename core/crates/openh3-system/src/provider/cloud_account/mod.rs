@@ -33,6 +33,36 @@ pub enum CloudAccountError {
     Protocol,
     #[error("Media catalog unavailable")]
     MediaCatalogMissing,
+    #[error("Media catalog v2 unavailable")]
+    MediaCatalogV2Unavailable,
+    #[error("Invalid media input")]
+    MediaInputInvalid,
+    #[error("Unsupported media reference count")]
+    MediaReferenceCountUnsupported,
+    #[error("Unsupported media reference format")]
+    MediaReferenceFormatUnsupported,
+    #[error("Media reference exceeds the byte budget")]
+    MediaReferenceTooLarge,
+    #[error("Unsupported media size")]
+    MediaSizeUnsupported,
+    #[error("Unsupported media ratio")]
+    MediaRatioUnsupported,
+    #[error("Unsupported media duration")]
+    MediaDurationUnsupported,
+    #[error("Unsupported media option")]
+    MediaOptionUnsupported,
+    #[error("Media runtime required")]
+    MediaRuntimeRequired,
+    #[error("Media scope mismatch")]
+    MediaScopeMismatch,
+    #[error("Media account changed")]
+    MediaAccountChanged,
+    #[error("Media request rate limited")]
+    MediaRateLimited { retry_after: Option<u64> },
+    #[error("Media upstream unavailable")]
+    MediaUpstream,
+    #[error("Invalid media gateway response")]
+    MediaProtocol,
     #[error("Selected media model unavailable")]
     MediaModelUnavailable,
     #[error("Selected media model does not support this input")]

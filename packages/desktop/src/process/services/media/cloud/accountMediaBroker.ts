@@ -2,7 +2,18 @@ import { z } from 'zod';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { verifiedLoopbackFetch } from './accountMediaChannel';
 import type { RemoteVideoJob } from '@/common/chat/document/creation/cloudVideo';
-import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
+import {
+  accountMediaId,
+  accountMediaCatalog,
+  accountMediaCatalogV2,
+  accountMediaMode,
+  accountMediaRole,
+  normalizeAccountMediaInput,
+  ACCOUNT_MEDIA_BUDGET,
+  type AccountMediaCatalogAny,
+  type AccountMediaInputV2,
+} from '@/common/chat/document/creation/accountMedia';
+import { decodeImageDataUrl } from '@/common/chat/document/creation/imagesApi';
 
 export const mediaKind = z.enum(['image', 'video']);
 export const mediaTarget = z
@@ -28,13 +39,29 @@ export const frameSchema = z
 export const generationSchema = z
   .object({
     prompt: z.string().trim().min(1).max(32000),
-    size: z
-      .string()
-      .regex(/^[1-9]\d{0,3}x[1-9]\d{0,3}$/)
-      .refine((v) => v.split('x').every((n) => Number(n) <= 4096))
-      .optional(),
+    size: z.string().min(1).max(256).optional(),
     seconds: z.number().int().positive().max(3600).optional(),
     reference: frameSchema.optional(),
+    mode: accountMediaMode.optional(),
+    ratio: z.string().min(1).max(32).optional(),
+    references: z
+      .array(
+        frameSchema
+          .extend({
+            data: z
+              .string()
+              .min(4)
+              .max(Math.ceil((4 * 1024 * 1024) / 3) * 4),
+            role: accountMediaRole,
+          })
+          .strict()
+      )
+      .max(9)
+      .optional(),
+    options: z
+      .object({ seed: z.number().int().min(0).max(2147483647).optional(), audio: z.boolean().optional() })
+      .strict()
+      .optional(),
   })
   .strict();
 export type AccountGeneration = z.infer<typeof generationSchema>;
@@ -129,6 +156,10 @@ export class AccountMediaBroker {
       body ? JSON.stringify(body) : undefined
     );
     if (!response.ok) {
+      if (path === 'media-models-v2' && [404, 405].includes(response.status)) {
+        await response.body?.cancel();
+        throw Object.assign(new Error('CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE'), { status: response.status });
+      }
       const error: unknown = await response.json().catch((): null => null);
       const e = error as { code?: unknown; error?: { code?: unknown } } | null;
       const code = e?.code ?? e?.error?.code;
@@ -200,12 +231,73 @@ export class AccountMediaBroker {
       throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
   }
 
-  image(target: BoundMediaTarget, input: Pick<AccountGeneration, 'prompt' | 'size'>) {
-    return this.call('media/image', { ...input, binding: target.binding, model: target.modelId });
+  async catalog(target: BoundMediaTarget): Promise<AccountMediaCatalogAny> {
+    let catalog: AccountMediaCatalogAny;
+    try {
+      catalog = accountMediaCatalogV2.parse(await result(await this.call('media-models-v2')));
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE') throw error;
+      catalog = accountMediaCatalog.parse(await result(await this.call('media-models')));
+    }
+    if (catalog.account_key !== target.accountId) throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
+    await this.assertAccount(target);
+    return catalog;
+  }
+
+  private async validated(
+    target: BoundMediaTarget,
+    kind: MediaKind,
+    input: AccountGeneration
+  ): Promise<AccountGeneration> {
+    if (!input.mode) {
+      if (
+        input.references !== undefined ||
+        input.ratio !== undefined ||
+        input.options !== undefined ||
+        (input.size !== undefined && !/^[1-9]\d{0,3}x[1-9]\d{0,3}$/.test(input.size))
+      )
+        throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
+      return input;
+    }
+    if (input.reference !== undefined) throw new Error('CLOUD_MEDIA_INPUT_INVALID');
+    const catalog = await this.catalog(target);
+    if (!('version' in catalog)) throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
+    const model = catalog.models.find((value) => value.model_id === target.modelId && value.kind === kind);
+    if (!model) throw new Error('CLOUD_MEDIA_MODEL_UNAVAILABLE');
+    const resolved = normalizeAccountMediaInput(model, input as AccountMediaInputV2);
+    if (resolved.adjustments.length) throw new Error('CLOUD_MEDIA_CATALOG_CHANGED');
+    const normalized = resolved.input;
+    const budget = ACCOUNT_MEDIA_BUDGET[kind];
+    let total = 0;
+    for (const ref of normalized.references ?? []) {
+      if (ref.data.length > Math.ceil(budget.max_bytes / 3) * 4) throw new Error('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
+      const decoded = decodeImageDataUrl(`data:${ref.mime_type};base64,${ref.data}`);
+      total += decoded.bytes.length;
+      if (decoded.bytes.length > Math.min(budget.max_bytes, model.image_input?.max_bytes ?? 0))
+        throw new Error('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
+    }
+    if (total > Math.min(budget.max_total_bytes, model.image_input?.max_total_bytes ?? budget.max_total_bytes))
+      throw new Error('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
+    return normalized;
+  }
+
+  async image(target: BoundMediaTarget, input: AccountGeneration) {
+    const validated = await this.validated(target, 'image', input);
+    return this.call('media/image', { ...validated, binding: target.binding, model: target.modelId });
   }
   async video(target: BoundMediaTarget, input: AccountGeneration): Promise<RemoteVideoJob> {
+    const validated = await this.validated(target, 'video', input).catch((error: unknown) => {
+      throw Object.assign(
+        new Error(
+          error instanceof Error && /^CLOUD_[A-Z0-9_]+$/.test(error.message)
+            ? error.message
+            : 'CLOUD_MEDIA_INPUT_INVALID'
+        ),
+        { status: 422 }
+      );
+    });
     const job = receipt.parse(
-      await result(await this.call('media/video', { ...input, binding: target.binding, model: target.modelId }))
+      await result(await this.call('media/video', { ...validated, binding: target.binding, model: target.modelId }))
     );
     return { id: job.job_id, status: job.status };
   }

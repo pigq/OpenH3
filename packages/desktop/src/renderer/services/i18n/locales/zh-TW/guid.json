@@ -209,15 +209,14 @@
     },
     "cloudVideoUnsupported": "雲端影片尚未接入，請使用本機影片模型。",
     "cloudSetup": {
-      "hint": "內建目錄提供模型與介面預設。請使用自己的 API Key，亦可新增自訂服務商。已設定代表連線資訊已儲存，實際可用性以生成結果為準。",
-      "catalog": "內建模型目錄",
-      "custom": "自訂服務商",
+      "hint": "填寫自有圖片服務的 API 網址、模型和 API Key。儲存連線後，實際可用性以生成結果為準。",
       "provider": "服務商名稱",
       "baseUrl": "API 位址",
-      "keyHint": "輸入自己的 Key；已有設定留空則保留",
+      "keyHint": "已有設定留空則保留",
       "advanced": "管理所有服務商",
-      "invalid": "請填寫名稱、有效位址、Key 與支援的圖片模型（如 gpt-image-2.5-all）。",
-      "saveFailed": "儲存失敗，請重試。"
+      "invalid": "請填寫名稱、有效的 API 網址、Key 和支援的圖片模型。",
+      "saveFailed": "儲存失敗，請重試。",
+      "keyPlaceholder": "填寫 API Key"
     },
     "toolsCheckFailed": "本機 ComfyUI 工具檢查失敗（{{reason}}）。這是應用程式／工作階段工具連線問題，不代表裝置不相容；尚未檢查硬體或提交任務。請重新啟動或更新應用程式，再從模型卡重試。",
     "cloudVideoSetup": {
@@ -247,7 +246,23 @@
     "noLocalModelsHint": "尚未找到本機模型，請先安裝或新增",
     "addCloud": "新增雲端 API",
     "inventoryIncomplete": "查看模型掃描詳情",
-    "inventoryIncompleteHint": "部分路徑未完成偵測，已識別的模型仍會保留。可複製以下資訊協助排查。"
+    "inventoryIncompleteHint": "部分路徑未完成偵測，已識別的模型仍會保留。可複製以下資訊協助排查。",
+    "addCustomImage": "新增自訂圖片服務",
+    "media": {
+      "modes": {
+        "image_edit": "可改圖",
+        "first_frame_to_video": "圖生影片",
+        "first_last_frame_to_video": "首尾幀",
+        "multi_reference_video": "多參考"
+      },
+      "referenceCount": "最多 {{count}} 張參考圖",
+      "duration": "時長{{min}}–{{max}}秒",
+      "fixedDuration": "時長{{seconds}}秒",
+      "sizes": "解析度 {{values}}",
+      "ratios": "比例 {{values}}",
+      "referenceLimit": "這個模型最多使用 {{count}} 張參考圖，請刪除 {{excess}} 張，或換一個支援更多參考圖的模型。",
+      "listSeparator": "、"
+    }
   },
   "aiCreation": "AI 創作",
   "aiCreationSubtitle": "把想像變成作品",

@@ -227,15 +227,14 @@
     },
     "cloudVideoUnsupported": "Cloud-Video ist noch nicht angebunden. Verwenden Sie ein lokales Videomodell.",
     "cloudSetup": {
-      "hint": "Das Verzeichnis bietet Modell- und API-Vorlagen. Verwenden Sie Ihren eigenen API Key oder einen eigenen Anbieter. Konfiguriert bedeutet gespeichert; die Verfügbarkeit zeigt sich bei der Generierung.",
-      "catalog": "Integrierter Modellkatalog",
-      "custom": "Eigener Anbieter",
+      "hint": "Geben Sie API-URL, Modell und API-Schlüssel Ihres Bilddienstes ein. Die gespeicherte Verbindung wird bei der Generierung geprüft.",
       "provider": "Anbietername",
       "baseUrl": "API-URL",
-      "keyHint": "Eigener Schlüssel; leer lassen, um den vorhandenen zu behalten",
+      "keyHint": "Leer lassen, um den gespeicherten Schlüssel zu behalten",
       "advanced": "Alle Anbieter verwalten",
-      "invalid": "Name, gültige URL, Schlüssel und unterstütztes Bildmodell eingeben (z. B. gpt-image-2.5-all).",
-      "saveFailed": "Speichern fehlgeschlagen. Erneut versuchen."
+      "invalid": "Geben Sie einen Namen, eine gültige API-URL, einen API-Schlüssel und ein unterstütztes Bildmodell ein.",
+      "saveFailed": "Speichern fehlgeschlagen. Erneut versuchen.",
+      "keyPlaceholder": "API-Schlüssel eingeben"
     },
     "toolsCheckFailed": "Die lokalen ComfyUI-Tools sind nicht verfügbar ({{reason}}). Dies ist ein App-/Sitzungsproblem bei der Tool-Einbindung und kein Hinweis auf inkompatible Hardware; Hardware wurde nicht geprüft und kein Auftrag gestartet. Starte oder aktualisiere OpenH3 und versuche es über die Modellkarte erneut.",
     "cloudVideoSetup": {
@@ -265,7 +264,23 @@
     "noLocalModelsHint": "Keine lokalen Modelle gefunden. Zuerst installieren oder hinzufügen.",
     "addCloud": "Cloud-API hinzufügen",
     "inventoryIncomplete": "Details des Modellscans",
-    "inventoryIncompleteHint": "Einige Speicherorte konnten nicht vollständig geprüft werden. Erkannte Modelle bleiben erhalten. Kopieren Sie die Details zur Diagnose."
+    "inventoryIncompleteHint": "Einige Speicherorte konnten nicht vollständig geprüft werden. Erkannte Modelle bleiben erhalten. Kopieren Sie die Details zur Diagnose.",
+    "addCustomImage": "Eigenen Bilddienst hinzufügen",
+    "media": {
+      "modes": {
+        "image_edit": "Bildbearbeitung",
+        "first_frame_to_video": "Bild zu Video",
+        "first_last_frame_to_video": "Erstes und letztes Bild",
+        "multi_reference_video": "Mehrere Referenzen"
+      },
+      "referenceCount": "Referenzbilder: bis zu {{count}}",
+      "duration": "Dauer {{min}}–{{max}} s",
+      "fixedDuration": "Dauer {{seconds}} s",
+      "sizes": "Auflösung {{values}}",
+      "ratios": "Seitenverhältnisse {{values}}",
+      "referenceLimit": "Dieses Modell unterstützt bis zu {{count}} Referenzbilder. Entfernen Sie {{excess}} oder wählen Sie ein Modell mit höherem Limit.",
+      "listSeparator": ", "
+    }
   },
   "aiCreation": "KI-Erstellung",
   "aiCreationSubtitle": "Verwirkliche deine Ideen",

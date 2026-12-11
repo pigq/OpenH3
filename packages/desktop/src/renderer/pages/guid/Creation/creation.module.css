@@ -332,6 +332,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.capabilityHint,
+.referenceLimit {
+  flex: 1 0 100%;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-2);
+  overflow-wrap: anywhere;
+}
+.referenceLimit {
+  color: rgb(var(--orange-7));
+}
 .menu :global(.arco-dropdown-menu-item) {
   display: flex;
   align-items: center;

@@ -29,6 +29,10 @@ import {
   accountCreationSelected,
   accountImage,
   canCheckAccountDefault,
+  accountMediaCapabilities,
+  accountMediaDescription,
+  ACCOUNT_MEDIA_AGENT_RULES,
+  accountMediaFailure,
 } from '../../services/media/cloud/accountMediaTool';
 import type { TemplateSnapshot } from '@/common/contentCatalog/snapshot';
 
@@ -125,11 +129,34 @@ async function main() {
     version: '1.0.0',
   });
 
+  const accountGuide = ACCOUNT_MEDIA_AGENT_RULES;
+  registerProductTool(
+    server,
+    'openh3_account_image_capabilities',
+    'Read the selected cloud account image model and public capability catalog before generating or editing. ' +
+      accountGuide,
+    {},
+    async () => {
+      try {
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify((await accountMediaCapabilities('image')) ?? { unselected: true }),
+            },
+          ],
+        };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
+      }
+    }
+  );
   const registerImageGenerationTool = (name: string) =>
     registerProductTool(
       server,
       name,
-      'Generate or edit an actual image. A bound creation session keeps its selected source and model. Ordinary chats use the configured image provider or automatically choose a compatible installed local image workflow if no cloud image model is configured. Pass all input images and preserve requested dimensions or aspect ratio by specifying width and height for local generation. Preserve exact text in the prompt. For named local models or specific reference roles (identity, style, structure, masks), use openh3_comfy_profiles, openh3_comfy_resolve_workflow and openh3_comfy_generate instead. On no matching workflow, inspect and prepare local routes with the comfyui-local skill under current permissions before treating configuration as a blocker. When a local job is queued, retain comfyJobId, use openh3_comfy_job_status waitMs=30000 until terminal, and deliver the actual result.',
+      accountGuide +
+        ' Generate or edit an actual image. A bound creation session keeps its selected source and model. Ordinary chats use the configured image provider or automatically choose a compatible installed local image workflow if no cloud image model is configured. Pass all input images and preserve requested dimensions or aspect ratio by specifying width and height for local generation. Preserve exact text in the prompt. For named local models or specific reference roles (identity, style, structure, masks), use openh3_comfy_profiles, openh3_comfy_resolve_workflow and openh3_comfy_generate instead. On no matching workflow, inspect and prepare local routes with the comfyui-local skill under current permissions before treating configuration as a blocker. When a local job is queued, retain comfyJobId, use openh3_comfy_job_status waitMs=30000 until terminal, and deliver the actual result.',
       {
         prompt: z
           .string()
@@ -148,6 +175,19 @@ async function main() {
           .positive()
           .optional()
           .describe('Local image width in pixels. For a 3:4 portrait, for example, pass 768.'),
+        size: z.string().max(256).optional().describe('Cloud account output size from the selected model catalog.'),
+        aspectRatio: z
+          .string()
+          .max(32)
+          .optional()
+          .describe('Cloud account aspect ratio from the selected model catalog.'),
+        seed: z
+          .number()
+          .int()
+          .min(0)
+          .max(2147483647)
+          .optional()
+          .describe('Cloud account seed; only when the catalog explicitly supports it.'),
         height: z
           .number()
           .int()
@@ -155,7 +195,7 @@ async function main() {
           .optional()
           .describe('Local image height in pixels. For a 3:4 portrait at width 768, pass 1024.'),
       },
-      async ({ prompt, image_uris, width, height }) => {
+      async ({ prompt, image_uris, width, height, size, aspectRatio, seed }) => {
         const dimensions = { width, height };
         const requestId = envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID');
         let resolvedCloudSelection = false;
@@ -163,7 +203,11 @@ async function main() {
         try {
           if (accountCreationSelected('image') || canCheckAccountDefault('image')) {
             if (accountCreationSelected('image') && !requestId?.trim()) throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
-            const generated = await accountImage(prompt, image_uris, width, height);
+            const generated = await accountImage(prompt, image_uris, width, height, undefined, {
+              size,
+              ratio: aspectRatio,
+              seed,
+            });
             if (generated) return generated;
           }
           if (process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1') throw new Error('CLOUD_MEDIA_NOT_SELECTED');
@@ -173,7 +217,7 @@ async function main() {
             content: [
               {
                 type: 'text' as const,
-                text: `Cloud image generation failed: ${error instanceof Error ? error.message : String(error)}`,
+                text: `Cloud image generation failed: ${accountMediaFailure(error)}`,
               },
             ],
           };
@@ -290,10 +334,18 @@ async function main() {
       }
     );
 
-  registerImageGenerationTool('openh3_image_generation');
+  const generation = registerImageGenerationTool('openh3_image_generation');
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  void accountMediaDescription('image')
+    .then((description) =>
+      generation.updateDescription(
+        description +
+          ' Generate or edit an image with the selected model. Read capabilities for current allowed values.'
+      )
+    )
+    .catch(() => {});
 }
 
 main().catch((error) => {

@@ -29,6 +29,17 @@ vi.mock('swr', () => ({
 }));
 
 describe('local ComfyUI profile selection', () => {
+  it('keeps an empty cloud image catalog unconfigured without inventing a provider model', () => {
+    localStorage.setItem('creation.selection', JSON.stringify({ source: 'cloud', kind: 'image', modelIds: {} }));
+    const { result } = renderHook(() => useCreationModels(true));
+    expect(result.current.models).toEqual([]);
+    expect(result.current.model).toMatchObject({
+      id: 'empty:cloud-image',
+      name: '',
+      state: 'not-configured',
+      available: false,
+    });
+  });
   it('keeps a saved account choice unavailable when its catalog is missing, without exposing the previous account model', () => {
     const id = 'account-media:["previous-issuer","private-image"]';
     localStorage.setItem(

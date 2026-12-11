@@ -50,6 +50,7 @@ pub fn route_label(path: &str) -> &'static str {
         "/api/cloud-account/wallet" => "cloud.wallet",
         "/api/cloud-account/models" => "cloud.models",
         "/api/cloud-account/media-models" => "cloud.media-models",
+        "/api/cloud-account/media-models-v2" => "cloud.media-models-v2",
         "/api/cloud-account/media/session" => "cloud.media-session",
         "/api/cloud-account/media/challenge" => "cloud.media-challenge",
         "/api/cloud-account/media/image" => "cloud.media-image",
@@ -131,6 +132,7 @@ fn native_capability_matches(expected: &str, actual: &str, label: &str) -> bool 
         label,
         "cloud.media-session"
             | "cloud.media-models"
+            | "cloud.media-models-v2"
             | "cloud.media-image"
             | "cloud.media-video"
             | "cloud.media-status"
@@ -279,6 +281,27 @@ fn result<T: Serialize>(value: Result<T, CloudAccountError>) -> Response {
                 Transport => (StatusCode::SERVICE_UNAVAILABLE, "CLOUD_TRANSPORT"),
                 Protocol => (StatusCode::BAD_GATEWAY, "CLOUD_PROTOCOL"),
                 MediaCatalogMissing => (StatusCode::SERVICE_UNAVAILABLE, "CLOUD_MEDIA_UNAVAILABLE"),
+                MediaCatalogV2Unavailable => (StatusCode::NOT_FOUND, "CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE"),
+                MediaInputInvalid => (StatusCode::BAD_REQUEST, "CLOUD_MEDIA_INPUT_INVALID"),
+                MediaReferenceCountUnsupported => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED",
+                ),
+                MediaReferenceFormatUnsupported => (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED",
+                ),
+                MediaReferenceTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "CLOUD_MEDIA_REFERENCE_TOO_LARGE"),
+                MediaSizeUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MEDIA_SIZE_UNSUPPORTED"),
+                MediaRatioUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MEDIA_RATIO_UNSUPPORTED"),
+                MediaDurationUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MEDIA_DURATION_UNSUPPORTED"),
+                MediaOptionUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MEDIA_OPTION_UNSUPPORTED"),
+                MediaRuntimeRequired => (StatusCode::BAD_REQUEST, "CLOUD_MEDIA_RUNTIME_REQUIRED"),
+                MediaScopeMismatch => (StatusCode::FORBIDDEN, "CLOUD_MEDIA_SCOPE_MISMATCH"),
+                MediaAccountChanged => (StatusCode::FORBIDDEN, "CLOUD_MEDIA_ACCOUNT_CHANGED"),
+                MediaRateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "CLOUD_MEDIA_RATE_LIMITED"),
+                MediaUpstream => (StatusCode::BAD_GATEWAY, "CLOUD_MEDIA_UPSTREAM"),
+                MediaProtocol => (StatusCode::BAD_GATEWAY, "CLOUD_MEDIA_PROTOCOL"),
                 MediaModelUnavailable => (StatusCode::FORBIDDEN, "CLOUD_MEDIA_MODEL_UNAVAILABLE"),
                 MediaCapabilityUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MEDIA_CAPABILITY_UNSUPPORTED"),
                 MediaJobNotFound => (StatusCode::NOT_FOUND, "CLOUD_MEDIA_JOB_NOT_FOUND"),
@@ -291,6 +314,9 @@ fn result<T: Serialize>(value: Result<T, CloudAccountError>) -> Response {
             };
             let mut response = failure(status, code);
             if let RateLimited {
+                retry_after: Some(seconds),
+            }
+            | MediaRateLimited {
                 retry_after: Some(seconds),
             } = error
             {
@@ -317,6 +343,7 @@ async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request
             | "cloud.wallet"
             | "cloud.models"
             | "cloud.media-models"
+            | "cloud.media-models-v2"
             | "cloud.media-session"
     );
     if label == "cloud.unknown" {
@@ -355,8 +382,8 @@ async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request
         return failure(StatusCode::BAD_REQUEST, "CLOUD_INPUT_INVALID");
     }
     let body_limit = match label {
-        "cloud.media-video" => 12 * 1024 * 1024,
-        "cloud.media-image" => 1024 * 1024,
+        "cloud.media-video" => 32 * 1024 * 1024,
+        "cloud.media-image" => 24 * 1024 * 1024,
         _ => 16384,
     };
     let Ok(body) = to_bytes(request.into_body(), body_limit).await else {
@@ -382,12 +409,18 @@ async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request
         "cloud.wallet" => result(service.wallet(&owner).await),
         "cloud.models" => result(service.models(&owner).await),
         "cloud.media-models" => result(service.media_models(&owner).await),
+        "cloud.media-models-v2" => result(service.media_models_v2(&owner).await),
         "cloud.media-session" => result(service.media_session(&owner).await),
         "cloud.media-image" => match decode(&body) {
-            Ok(input) => binary(service.generate_image(&owner, input).await),
+            Ok(CloudMediaImageSubmission::V1(input)) => binary(service.generate_image(&owner, input).await),
+            Ok(CloudMediaImageSubmission::V2(input)) => binary(service.generate_image_v2(&owner, input).await),
             Err(error) => result::<()>(Err(error)),
         },
-        "cloud.media-video" => call!(create_video),
+        "cloud.media-video" => match decode(&body) {
+            Ok(CloudMediaVideoSubmission::V1(input)) => result(service.create_video(&owner, input).await),
+            Ok(CloudMediaVideoSubmission::V2(input)) => result(service.create_video_v2(&owner, input).await),
+            Err(error) => result::<()>(Err(error)),
+        },
         "cloud.media-status" => call!(video_status),
         "cloud.media-content" => match decode(&body) {
             Ok(input) => binary(service.video_content(&owner, input).await),

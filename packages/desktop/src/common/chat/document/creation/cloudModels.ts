@@ -3,27 +3,14 @@ import { isImageGenSupported } from '@/common/utils/imageModelAllowlist';
 import type { CreationKind, CreationModel } from './creation';
 import type { PublicVideoConnection } from './cloudVideo';
 import { H3_CLOUD_BASE_URL } from './cloudVideo';
-import { accountMediaId, type AccountMediaCatalog } from './accountMedia';
-
-/** Public connection presets. Credentials are supplied by the user. */
-export const CLOUD_IMAGE_PRESETS = [
-  { id: 'apiyi', name: 'APIYi', platform: 'openai', base_url: 'https://api.apiyi.com/v1', model: 'gpt-image-2.5-all' },
-  { id: 'gemini', name: 'Google Gemini', platform: 'gemini', base_url: '', model: 'gemini-2.5-flash-image' },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    platform: 'OpenRouter',
-    base_url: 'https://openrouter.ai/api/v1',
-    model: 'google/gemini-2.5-flash-image',
-  },
-] as const;
+import { accountMediaId, type AccountMediaCatalog, type AccountMediaCatalogV2 } from './accountMedia';
 
 /** Merge the author's public directory with enabled user providers. */
 export function cloudCreationModels(
   providers: IProvider[],
   kind: CreationKind,
   videoConnections: PublicVideoConnection[] = [],
-  account?: AccountMediaCatalog
+  account?: AccountMediaCatalog | AccountMediaCatalogV2
 ): CreationModel[] {
   const accountModels: CreationModel[] = account
     ? account.models
@@ -31,7 +18,7 @@ export function cloudCreationModels(
         .map((model) => ({
           id: accountMediaId(account.account_key, model.model_id),
           name: model.display_name,
-          capabilities: model.capabilities,
+          ...('modes' in model ? { accountMedia: model } : { capabilities: model.capabilities }),
           kind,
           source: 'cloud',
           state: 'configured',
@@ -84,27 +71,5 @@ export function cloudCreationModels(
           })
         )
     );
-  return [
-    ...accountModels,
-    ...configured,
-    ...CLOUD_IMAGE_PRESETS.filter(
-      (preset) =>
-        !configured.some(
-          (item) =>
-            item.name === preset.model &&
-            item.provider?.platform === preset.platform &&
-            (item.provider?.base_url ?? '').replace(/\/+$/, '') === preset.base_url
-        )
-    ).map(
-      (preset): CreationModel => ({
-        id: `preset::${preset.id}`,
-        presetId: preset.id,
-        name: preset.model,
-        kind,
-        source: 'cloud',
-        state: 'not-configured',
-        available: false,
-      })
-    ),
-  ];
+  return [...accountModels, ...configured];
 }

@@ -767,6 +767,7 @@ const GuidPage: React.FC = () => {
             model={creation.model}
             inventoryError={creation.inventoryError}
             accountMedia={creation.accountMedia}
+            files={displayFilePaths}
             onChange={(update) => {
               setCreationIntent(undefined);
               creation.setSelection(update);

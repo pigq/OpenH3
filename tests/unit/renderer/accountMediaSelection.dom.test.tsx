@@ -7,15 +7,18 @@ import { useAccountMedia } from '@/renderer/pages/guid/Creation/useAccountMedia'
 
 const api = vi.hoisted(() => ({
   read: vi.fn(),
+  readV2: vi.fn(),
   defaults: vi.fn(),
   setDefault: vi.fn(),
   accountId: 'u1',
+  epoch: 0,
 }));
 vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/Provider', () => ({
   useOptionalCloudAccount: () => ({
     session: { state: 'connected', account: { id: api.accountId } },
-    scope: api.accountId,
-    readOwned: api.read,
+    scope: `${api.accountId}:${api.epoch}`,
+    readOwned: (request: { operation: string }) =>
+      request.operation === 'mediaModelsV2' ? api.readV2(request) : api.read(request),
     captureScope: () => () => true,
   }),
 }));
@@ -36,19 +39,63 @@ const reply = (account_id: string, models: unknown[]) => ({
   success: true,
   data: { account_id, account_key: 'issuer-a-' + account_id, models },
 });
+const replyV2 = (account_id: string, model_id: string) => ({
+  success: true,
+  data: {
+    version: 2,
+    account_id,
+    account_key: 'issuer-a-' + account_id,
+    models: [{ model_id, display_name: model_id, kind: 'image', modes: ['text_to_image'] }],
+  },
+});
 
 describe('account media selection for ordinary chats', () => {
   beforeEach(() => {
     api.accountId = 'u1';
+    api.epoch = 0;
     api.read.mockReset();
+    api.readV2.mockReset().mockResolvedValue({ success: false, code: 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE' });
     api.defaults.mockReset().mockResolvedValue({});
     api.setDefault.mockReset().mockResolvedValue({ ok: true });
+  });
+  it('probes v2 first and uses a v2 catalog without requesting v1', async () => {
+    api.readV2.mockResolvedValue({
+      success: true,
+      data: {
+        version: 2,
+        account_id: 'u1',
+        account_key: 'issuer-a-u1',
+        models: [{ ...fixture, capabilities: undefined, modes: ['text_to_image'], sizes: [], ratios: [] }],
+      },
+    });
+    const { result } = renderHook(() => useAccountMedia(true, true, 'image'), { wrapper });
+    await waitFor(() => expect(result.current.catalogState).toBe('available'));
+    expect(api.readV2).toHaveBeenCalledExactlyOnceWith({ operation: 'mediaModelsV2' });
+    expect(api.read).not.toHaveBeenCalled();
+    expect(result.current.catalog).toHaveProperty('version', 2);
+  });
+  it.each(['CLOUD_UNAUTHORIZED', 'CLOUD_RATE_LIMITED', 'CLOUD_PROTOCOL', 'CLOUD_TRANSPORT'])(
+    'does not turn a v2 %s failure into a legacy catalog',
+    async (code) => {
+      api.readV2.mockResolvedValue({ success: false, code });
+      api.read.mockResolvedValue(reply('u1', [fixture]));
+      const { result } = renderHook(() => useAccountMedia(true, true, 'image'), { wrapper });
+      await waitFor(() => expect(result.current.catalogState).toBe('unavailable'));
+      expect(api.read).not.toHaveBeenCalled();
+    }
+  );
+  it('keeps malformed v2 data unavailable without using v1', async () => {
+    api.readV2.mockResolvedValue(reply('u1', [fixture]));
+    const { result } = renderHook(() => useAccountMedia(true, true, 'image'), { wrapper });
+    await waitFor(() => expect(result.current.catalogState).toBe('unavailable'));
+    expect(api.read).not.toHaveBeenCalled();
   });
   it('shows an empty catalog without selecting a paid model or changing the Agent', async () => {
     api.read.mockResolvedValue(reply('u1', []));
     const { result } = renderHook(() => useAccountMedia(true, true, 'image'), { wrapper });
     await waitFor(() => expect(result.current.catalogState).toBe('empty'));
     expect(api.read).toHaveBeenCalledWith({ operation: 'mediaModels' });
+    expect(api.readV2).toHaveBeenCalledWith({ operation: 'mediaModelsV2' });
     expect(api.setDefault).not.toHaveBeenCalled();
   });
   it('pins only the selected media kind; rejects mismatched capabilities and stale account choices', async () => {
@@ -122,6 +169,25 @@ describe('account media selection for ordinary chats', () => {
     await act(async () => finish(reply('u1', [])));
     expect(result.current.catalog?.account_id).toBe('u2');
     expect(result.current.catalogState).toBe('available');
+  });
+  it('reprobes after the same account logs in again and fences the old v2 response', async () => {
+    let finish!: (value: ReturnType<typeof replyV2>) => void;
+    api.readV2.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const { result, rerender } = renderHook(() => useAccountMedia(true, true, 'image'), { wrapper });
+    await waitFor(() => expect(api.readV2).toHaveBeenCalledOnce());
+    api.epoch++;
+    api.readV2.mockResolvedValue(replyV2('u1', 'current-session'));
+    rerender();
+    await waitFor(() => expect(result.current.catalog?.models[0].model_id).toBe('current-session'));
+    await act(async () => finish(replyV2('u1', 'previous-session')));
+    expect(result.current.catalog?.models[0].model_id).toBe('current-session');
+    expect(api.readV2).toHaveBeenCalledTimes(2);
+    expect(api.read).not.toHaveBeenCalled();
   });
   it.each(['empty', 'rate-limited'] as const)(
     'shares %s catalog freshness across new-chat navigation',

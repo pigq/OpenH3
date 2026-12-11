@@ -4,7 +4,11 @@ import { useOptionalCloudAccount } from '@/renderer/components/settings/Settings
 import { MODEL_CATALOG_REFRESH_SPACING } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/freshness';
 import { isElectronDesktop } from '@/renderer/utils/platform';
 import { cloudVideoApi } from '@/common/chat/document/creation/cloudVideoApi';
-import { accountMediaCatalog, accountMediaRef } from '@/common/chat/document/creation/accountMedia';
+import {
+  accountMediaCatalog,
+  accountMediaCatalogV2,
+  accountMediaRef,
+} from '@/common/chat/document/creation/accountMedia';
 import type { CreationKind } from '@/common/chat/document/creation/creation';
 
 /** Keep account creation choices separate from the Agent's text catalog and manual API connections. */
@@ -21,13 +25,15 @@ export function useAccountMedia(enabled: boolean, cloudMenu: boolean, kind: Crea
       const read = { scope: account.scope, nextAt: Date.now() + MODEL_CATALOG_REFRESH_SPACING, pending: true };
       lastRead.current = read;
       try {
-        const result = await account.readOwned({ operation: 'mediaModels' });
+        const probe = await account.readOwned({ operation: 'mediaModelsV2' });
+        const legacy = probe?.success === false && probe.code === 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE';
+        const result = legacy ? await account.readOwned({ operation: 'mediaModels' }) : probe;
         if (result?.success === false && result.code === 'CLOUD_RATE_LIMITED')
           read.nextAt = Math.max(
             read.nextAt,
             Date.now() + (result.retry_after ?? result.details?.retry_after ?? 60) * 1000
           );
-        const parsed = result?.success && accountMediaCatalog.safeParse(result.data);
+        const parsed = result?.success && (legacy ? accountMediaCatalog : accountMediaCatalogV2).safeParse(result.data);
         if (!parsed || !parsed.success || parsed.data.account_id !== accountId)
           throw new Error('CLOUD_MEDIA_CATALOG_UNAVAILABLE');
         return { catalog: parsed.data, nextAt: read.nextAt };

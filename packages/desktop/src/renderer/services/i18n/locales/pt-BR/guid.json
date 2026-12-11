@@ -209,15 +209,14 @@
     },
     "cloudVideoUnsupported": "O vídeo na nuvem ainda não está conectado. Use um modelo de vídeo local.",
     "cloudSetup": {
-      "hint": "O catálogo fornece modelos e endereços predefinidos. Use sua própria API Key ou um provedor personalizado. Configurado indica conexão salva; a geração confirma a disponibilidade.",
-      "catalog": "Catálogo integrado",
-      "custom": "Provedor personalizado",
+      "hint": "Informe a URL da API, o modelo e a chave de API do seu serviço de imagem. A conexão salva é verificada durante a geração.",
       "provider": "Nome do provedor",
       "baseUrl": "URL da API",
-      "keyHint": "Sua chave; deixe vazio para manter a existente",
+      "keyHint": "Deixe vazio para manter a chave salva",
       "advanced": "Gerenciar todos os provedores",
-      "invalid": "Informe nome, URL válida, chave e modelo de imagem compatível (ex.: gpt-image-2.5-all).",
-      "saveFailed": "Não foi possível salvar. Tente novamente."
+      "invalid": "Informe um nome, uma URL de API válida, uma chave de API e um modelo de imagem compatível.",
+      "saveFailed": "Não foi possível salvar. Tente novamente.",
+      "keyPlaceholder": "Digite a chave de API"
     },
     "toolsCheckFailed": "As ferramentas locais do ComfyUI estão indisponíveis ({{reason}}). Isso é um problema de conexão/injeção de ferramentas do aplicativo ou da sessão, não uma indicação de incompatibilidade do dispositivo; o hardware não foi verificado e nenhuma tarefa foi iniciada. Reinicie ou atualize o OpenH3 e tente novamente pelo cartão do modelo.",
     "cloudVideoSetup": {
@@ -247,7 +246,23 @@
     "noLocalModelsHint": "Nenhum modelo local encontrado. Instale ou adicione um.",
     "addCloud": "Adicionar API na nuvem",
     "inventoryIncomplete": "Detalhes da busca de modelos",
-    "inventoryIncompleteHint": "Alguns locais não puderam ser totalmente verificados. Os modelos encontrados são mantidos. Copie os detalhes para diagnóstico."
+    "inventoryIncompleteHint": "Alguns locais não puderam ser totalmente verificados. Os modelos encontrados são mantidos. Copie os detalhes para diagnóstico.",
+    "addCustomImage": "Adicionar serviço de imagem personalizado",
+    "media": {
+      "modes": {
+        "image_edit": "Edita imagens",
+        "first_frame_to_video": "Imagem para vídeo",
+        "first_last_frame_to_video": "Primeiro e último quadros",
+        "multi_reference_video": "Várias referências"
+      },
+      "referenceCount": "Referências: até {{count}}",
+      "duration": "Duração {{min}}–{{max}} s",
+      "fixedDuration": "Duração {{seconds}} s",
+      "sizes": "Resolução {{values}}",
+      "ratios": "Proporções {{values}}",
+      "referenceLimit": "Este modelo aceita até {{count}} imagens de referência. Remova {{excess}} ou escolha um modelo que aceite mais.",
+      "listSeparator": ", "
+    }
   },
   "aiCreation": "Criação com IA",
   "aiCreationSubtitle": "Transforme sua imaginação em algo novo",

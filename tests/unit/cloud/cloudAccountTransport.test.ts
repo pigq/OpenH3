@@ -12,6 +12,7 @@ import { browserCloudCheckout, validCloudCheckoutUrl } from '@/common/adapter/ht
 import type { CloudTopupCreateInput, CloudTopupOrder } from '@/common/types/platform/cloudAccount';
 import { BackendHttpError, httpRequest } from '@/common/adapter/httpBridge';
 import { buildSpawnEnv } from '../../../packages/web-host/src/backend-launcher';
+import { requestCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/transport';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -19,6 +20,56 @@ afterEach(() => {
 });
 
 describe('native account transport', () => {
+  it('uses the fixed GET operation for a browser v2 media catalog read', async () => {
+    vi.stubGlobal('window', { location: { protocol: 'https:', host: 'web.example' } });
+    vi.stubGlobal('document', { cookie: '' });
+    const data = { version: 2, account_id: 'u1', account_key: 'public', models: [] };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ success: true, data }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await requestCloudAccount({ operation: 'mediaModelsV2' })).toEqual({ success: true, data });
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/cloud-account/media-models-v2',
+      expect.objectContaining({ method: 'GET' })
+    );
+  });
+  it('projects a tolerant v2 catalog and keeps unavailable distinct from malformed responses', async () => {
+    const model = { model_id: 'fixture', display_name: 'Fixture', kind: 'image', modes: ['text_to_image', 'future'] };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        success: true,
+        data: {
+          version: 2,
+          account_id: 'u1',
+          account_key: 'public',
+          models: [model, { invalid: true }],
+          binding: 'core-only',
+        },
+      })
+    );
+    const client = createCloudAccountClient(() => 33001, 'cap', fetcher);
+    expect(await client({ operation: 'mediaModelsV2' })).toEqual({
+      success: true,
+      data: {
+        version: 2,
+        account_id: 'u1',
+        account_key: 'public',
+        models: [{ ...model, modes: ['text_to_image'], sizes: [], ratios: [] }],
+      },
+    });
+    expect(fetcher.mock.calls[0][0]).toBe('http://127.0.0.1:33001/api/cloud-account/media-models-v2');
+    fetcher.mockResolvedValueOnce(Response.json({ code: 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE' }, { status: 404 }));
+    expect(await client({ operation: 'mediaModelsV2' })).toMatchObject({
+      success: false,
+      code: 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE',
+    });
+    fetcher.mockResolvedValueOnce(Response.json({ success: true, data: { version: 3, models: [] } }));
+    expect(await client({ operation: 'mediaModelsV2' })).toMatchObject({ success: false, code: 'CLOUD_PROTOCOL' });
+    fetcher.mockResolvedValueOnce(Response.json({ code: 'CLOUD_NOT_FOUND' }, { status: 404 }));
+    expect(await client({ operation: 'mediaModelsV2' })).toMatchObject({
+      success: false,
+      code: 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE',
+    });
+  });
   it('reads a full media catalog and projects only account ID and public model fields to the desktop', async () => {
     const models = Array.from({ length: 2048 }, (_, i) => ({
       model_id: String(i).padEnd(255, 'a'),

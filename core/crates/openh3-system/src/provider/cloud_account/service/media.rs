@@ -4,6 +4,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, future::Future, time::Duration};
 
+#[path = "media_v2.rs"]
+mod v2;
+
 const MIB: usize = 1024 * 1024;
 const IMAGE_LIMIT: usize = 32 * MIB;
 const REFERENCE_LIMIT: usize = 8 * MIB;

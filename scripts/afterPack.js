@@ -11,6 +11,7 @@ const {
 const {
   verifyBundledOpenH3CoreResources,
 } = require('../packages/shared-scripts/src/verify-bundled-openh3-core-resources');
+const { verifySharpRuntime } = require('../packages/shared-scripts/src/prepare-sharp-runtime');
 
 /**
  * afterPack hook for electron-builder
@@ -25,6 +26,11 @@ function resolveResourcesDir(electronPlatformName, appOutDir, packager) {
 }
 
 function verifyBundledResources(resourcesDir, electronPlatformName, targetArch) {
+  verifySharpRuntime({
+    destination: path.join(resourcesDir, 'app.asar.unpacked', 'out/main/node_modules'),
+    platform: electronPlatformName,
+    arch: targetArch,
+  });
   const result = verifyBundledOpenH3CoreResources({
     resourcesDir,
     electronPlatformName,
