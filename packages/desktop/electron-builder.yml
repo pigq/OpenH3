@@ -102,6 +102,9 @@ files:
   - 'out/**/react-syntax-highlighter_languages_highlight_{javascript,typescript,python,java,cpp,c,html,css,json,xml,yaml,shell,bash,dockerfile,sql,markdown,go,rust,php}'
   # Ensure vendor chunks from manual splitting are included
   - 'out/renderer/**/vendor-*.js'
+  # Standalone Node MCP servers need Sharp's physical runtime closure, including @img.
+  # Re-include it after the global native-package exclusions above.
+  - 'out/main/node_modules/**/*'
   # Remap viteStaticCopy output (out/main/static/)
   # to root-level directories inside the asar, so runtime path resolution stays simple.
   - from: out/main/static
@@ -243,6 +246,7 @@ asarUnpack:
   - 'out/main/media-service.js'
   - 'out/main/h3-install-worker.js'
   - 'out/main/team-mcp-stdio.js'
+  - 'out/main/node_modules/**/*'
 
 # Compression level: normal for faster builds, maximum for smallest size
 # Note: electron-builder doesn't support YAML template syntax for env vars

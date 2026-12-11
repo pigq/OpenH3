@@ -178,7 +178,13 @@ export class CloudVideoService {
     if (ref !== this.accountSelection(kind, scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     return target;
   }
-  async submitAccount(scope: AccountScope, runtime: MediaRuntime, submissionId: string, input: AccountGeneration) {
+  async submitAccount(
+    scope: AccountScope,
+    runtime: MediaRuntime,
+    submissionId: string,
+    input: AccountGeneration,
+    expectedTarget?: MediaTarget
+  ) {
     const requestId = scope.requestId ?? scope.conversationId;
     const matches = (r: RecordJob) =>
       'account' in r &&
@@ -192,6 +198,11 @@ export class CloudVideoService {
       return publicJob(prior);
     }
     const account = await this.resolveAccount('video', scope, runtime);
+    if (
+      input.mode &&
+      (!expectedTarget || expectedTarget.accountId !== account.accountId || expectedTarget.modelId !== account.modelId)
+    )
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     const duplicate = this.state.jobs.find(matches);
     if (duplicate) return publicJob(duplicate);
     const [width, height] = input.size?.split('x').map(Number) ?? [];

@@ -100,6 +100,339 @@ async fn catalog(server: &MockServer) {
         .mount(server)
         .await;
 }
+
+#[tokio::test]
+async fn v2_catalog_is_tolerant_per_model_and_derives_identity_locally() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/openh3/media-models/v2"))
+        .and(header("authorization", "Bearer desktop-secret"))
+        .respond_with(ok(json!({
+            "version": 2,
+            "account_id": "42",
+            "account_key": "gateway-controlled-key",
+            "future_root_field": true,
+            "models": [
+                {
+                    "model_id": "image-v2",
+                    "display_name": "Image V2",
+                    "kind": "image",
+                    "modes": ["text_to_image", "image_edit", "future_mode"],
+                    "image_input": {
+                        "max_count": 8,
+                        "mime_types": ["image/png", "image/jpeg", "image/webp"],
+                        "max_bytes": 99999999,
+                        "max_total_bytes": 99999999,
+                        "roles": ["reference"]
+                    },
+                    "sizes": ["1024x1024"],
+                    "ratios": ["1:1"],
+                    "features": {"seed": true, "future_feature": true},
+                    "future_model_field": {"ignored": true}
+                },
+                {"model_id":"future-only","display_name":"Future","kind":"image","modes":["future_mode"]},
+                {"model_id":"secret","display_name":"raw-inference-secret","kind":"video","modes":["text_to_video"]},
+                {"model_id":"duplicate","display_name":"One","kind":"image","modes":["text_to_image"]},
+                {"model_id":"duplicate","display_name":"Two","kind":"image","modes":["text_to_image"]},
+                {"model_id": 7,"display_name":"Bad","kind":"image","modes":["text_to_image"]}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let catalog =
+        response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), StatusCode::OK).await["data"].clone();
+    assert_eq!(catalog["version"], 2);
+    assert_eq!(catalog["account_id"], "42");
+    assert_ne!(catalog["account_key"], "gateway-controlled-key");
+    assert_eq!(catalog["account_key"].as_str().unwrap().len(), 64);
+    assert_eq!(catalog.as_object().unwrap().len(), 4);
+    assert_eq!(catalog["models"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["models"][0]["model_id"], "image-v2");
+    assert_eq!(catalog["models"][0]["modes"], json!(["text_to_image", "image_edit"]));
+    assert_eq!(catalog["models"][0]["image_input"]["max_count"], 4);
+    assert_eq!(catalog["models"][0]["image_input"]["max_bytes"], 4 * 1024 * 1024);
+    assert_eq!(catalog["models"][0]["image_input"]["max_total_bytes"], 16 * 1024 * 1024);
+    assert!(!catalog.to_string().contains("gateway-controlled-key"));
+    assert!(!catalog.to_string().contains("raw-inference-secret"));
+}
+
+#[tokio::test]
+async fn only_v2_missing_or_html_spa_responses_are_reported_as_unavailable() {
+    for upstream in [
+        ResponseTemplate::new(404),
+        ResponseTemplate::new(405),
+        // Dashboard mount copied from gateway web/index.html; unknown pages are not proof of absence.
+        ResponseTemplate::new(200).set_body_raw(
+            "<!doctype html><html><body><div id=\"root\" translate=\"no\" class=\"notranslate\"></div></body></html>",
+            "text/html; charset=utf-8",
+        ),
+    ] {
+        let (app, server, _, _) = router(true).await;
+        login_app(&app, &server).await;
+        Mock::given(path("/api/openh3/media-models/v2"))
+            .respond_with(upstream)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = response(
+            &app,
+            request("GET", "/media-models-v2", "", &[MEDIA]),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        assert_eq!(result["code"], "CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE");
+        let paths: Vec<_> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|request| request.url.path().to_owned())
+            .filter(|path| path.contains("media-models"))
+            .collect();
+        assert_eq!(paths, ["/api/openh3/media-models/v2"]);
+    }
+}
+
+#[tokio::test]
+async fn v2_catalog_auth_rate_transport_and_malformed_responses_are_not_absence() {
+    for (upstream, status, code) in [
+        (
+            ResponseTemplate::new(401)
+                .set_body_json(json!({"success":false,"code":"authentication_failed","message":"SENTINEL"})),
+            StatusCode::UNAUTHORIZED,
+            "CLOUD_AUTH_REQUIRED",
+        ),
+        (
+            ResponseTemplate::new(429).set_body_string("private"),
+            StatusCode::TOO_MANY_REQUESTS,
+            "CLOUD_RATE_LIMITED",
+        ),
+        (
+            ResponseTemplate::new(503).set_body_string("private"),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CLOUD_TRANSPORT",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_string("not-json"),
+            StatusCode::BAD_GATEWAY,
+            "CLOUD_PROTOCOL",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_raw(
+                "<html><div id=\"root\"></div><form><input type=\"password\"></form></html>",
+                "text/html",
+            ),
+            StatusCode::BAD_GATEWAY,
+            "CLOUD_PROTOCOL",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_raw("<html>Unexpected HTML</html>", "text/html"),
+            StatusCode::BAD_GATEWAY,
+            "CLOUD_PROTOCOL",
+        ),
+        (
+            ResponseTemplate::new(302).insert_header("location", "/login"),
+            StatusCode::BAD_GATEWAY,
+            "CLOUD_PROTOCOL",
+        ),
+    ] {
+        let (app, server, _, _) = router(true).await;
+        login_app(&app, &server).await;
+        Mock::given(path("/api/openh3/media-models/v2"))
+            .respond_with(upstream)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), status).await;
+        assert_eq!(result["code"], code);
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.url.path().contains("media-models"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn v2_catalog_rejects_invalid_root_identity_and_excessive_model_count() {
+    for extra in [
+        json!({"account_id":null}),
+        json!({"account_id":"different-account"}),
+        json!({"account_key":null}),
+        json!({"account_key":"desktop-secret"}),
+        json!({"version":3}),
+        json!({"models":vec![json!({});2049]}),
+    ] {
+        let (app, server, _, _) = router(true).await;
+        login_app(&app, &server).await;
+        let mut catalog = json!({"version":2,"models":[]});
+        catalog
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        Mock::given(path("/api/openh3/media-models/v2"))
+            .respond_with(ok(catalog))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = response(
+            &app,
+            request("GET", "/media-models-v2", "", &[MEDIA]),
+            StatusCode::BAD_GATEWAY,
+        )
+        .await;
+        assert_eq!(result["code"], "CLOUD_PROTOCOL");
+    }
+}
+
+#[tokio::test]
+async fn v2_catalog_invalid_image_input_only_removes_dependent_modes() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let mut model = v2_models()["models"][0].clone();
+    model["image_input"] = json!({"max_count":4,"max_bytes":4194304,"mime_types":["image/png"],"roles":["reference"]});
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(ok(json!({"version":2,"models":[model]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), StatusCode::OK).await;
+    assert_eq!(out["data"]["models"][0]["modes"], json!(["text_to_image"]));
+    assert!(out["data"]["models"][0].get("image_input").is_none());
+}
+
+#[tokio::test]
+async fn v2_catalog_malformed_feature_disables_only_that_feature() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let mut model = v2_models()["models"][0].clone();
+    model["features"] =
+        json!({"seed":"untrusted","audio":true,"future": {"anything":true},"input_video":true,"input_audio":true});
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(ok(json!({"version":2,"models":[model]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), StatusCode::OK).await;
+    assert_eq!(out["data"]["models"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        out["data"]["models"][0]["modes"],
+        json!(["text_to_image", "image_edit"])
+    );
+    assert_eq!(
+        out["data"]["models"][0]["features"],
+        json!({"seed":false,"audio":false,"input_video":false,"input_audio":false})
+    );
+}
+
+#[tokio::test]
+async fn v2_uses_the_declared_video_default_and_rejects_catalog_duration_over_3600() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    mount_v2_catalog(&server).await;
+    let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+    Mock::given(path("/v1/videos"))
+        .and(body_json(
+            json!({"model":"vid-v2","prompt":"fixture","mode":"text_to_video","seconds":5}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"task_default","status":"queued"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let input =
+        json!({"binding":session["data"]["binding"],"model":"vid-v2","prompt":"fixture","mode":"text_to_video"});
+    response(
+        &app,
+        request("POST", "/media/video", &input.to_string(), &POST_HEADERS),
+        StatusCode::OK,
+    )
+    .await;
+
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let mut catalog = v2_models();
+    catalog["models"][1]["duration"]["max_seconds"] = json!(3601);
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(ok(catalog))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = response(&app, request("GET", "/media-models-v2", "", &[MEDIA]), StatusCode::OK).await;
+    assert_eq!(out["data"]["models"].as_array().unwrap().len(), 1);
+    assert_eq!(out["data"]["models"][0]["kind"], "image");
+}
+
+#[tokio::test]
+async fn v2_native_errors_preserve_only_the_fixed_allowlist_without_paid_replay() {
+    for (remote_status, remote_code, status, code) in [
+        (
+            422,
+            "CLOUD_MEDIA_CAPABILITY_UNSUPPORTED",
+            422,
+            "CLOUD_MEDIA_CAPABILITY_UNSUPPORTED",
+        ),
+        (
+            422,
+            "CLOUD_MEDIA_DURATION_UNSUPPORTED",
+            422,
+            "CLOUD_MEDIA_DURATION_UNSUPPORTED",
+        ),
+        (403, "CLOUD_MEDIA_ACCOUNT_CHANGED", 403, "CLOUD_MEDIA_ACCOUNT_CHANGED"),
+        (402, "CLOUD_MEDIA_QUOTA", 402, "CLOUD_MEDIA_QUOTA"),
+        (429, "CLOUD_MEDIA_RATE_LIMITED", 429, "CLOUD_MEDIA_RATE_LIMITED"),
+        (503, "CLOUD_MEDIA_UPSTREAM", 502, "CLOUD_MEDIA_UPSTREAM"),
+        (422, "SENTINEL_PRIVATE_SECRET", 400, "CLOUD_INPUT_INVALID"),
+    ] {
+        let (app, server, _, _) = router(true).await;
+        login_app(&app, &server).await;
+        mount_v2_catalog(&server).await;
+        let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+        Mock::given(path("/v1/videos"))
+            .respond_with(
+                ResponseTemplate::new(remote_status)
+                    .set_body_json(json!({"error":{"code":remote_code,"message":"SENTINEL"}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let input =
+            json!({"binding":session["data"]["binding"],"model":"vid-v2","prompt":"fixture","mode":"text_to_video"});
+        let result = response(
+            &app,
+            request("POST", "/media/video", &input.to_string(), &POST_HEADERS),
+            StatusCode::from_u16(status).unwrap(),
+        )
+        .await;
+        assert_eq!(result["code"], code);
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.url.path().starts_with("/v1/"))
+                .count(),
+            1
+        );
+        assert!(
+            !server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.url.path() == "/api/openh3/media-models")
+        );
+    }
+}
+
 async fn bytes(app: &Router, path: &str, body: Value, mime: &str) -> Vec<u8> {
     let r = app
         .clone()
@@ -110,6 +443,359 @@ async fn bytes(app: &Router, path: &str, body: Value, mime: &str) -> Vec<u8> {
     assert_eq!(r.headers()["content-type"], mime);
     assert_eq!(r.headers()["cache-control"], "no-store");
     to_bytes(r.into_body(), 65536).await.unwrap().to_vec()
+}
+
+fn v2_models() -> Value {
+    json!({"version":2,"models":[
+        {"model_id":"img-v2","display_name":"Image","kind":"image",
+         "modes":["text_to_image","image_edit"],
+         "image_input":{"max_count":4,"max_bytes":4194304,"max_total_bytes":16777216,
+             "mime_types":["image/png","image/jpeg","image/webp"],"roles":["reference"]},
+         "sizes":["1024x1024"],"ratios":["1:1"],"features":{"seed":true}},
+        {"model_id":"vid-v2","display_name":"Video","kind":"video",
+         "modes":["text_to_video","first_frame_to_video","first_last_frame_to_video","multi_reference_video"],
+         "image_input":{"max_count":9,"max_bytes":4194304,"max_total_bytes":25165824,
+             "mime_types":["image/png","image/jpeg","image/webp"],"roles":["reference","first_frame","last_frame"]},
+         "sizes":["768P","2K"],"ratios":["16:9","adaptive"],
+         "duration":{"default_seconds":5,"min_seconds":4,"max_seconds":15,"options_seconds":[4,5,8,15]},
+         "features":{"audio":true}}
+    ]})
+}
+
+async fn mount_v2_catalog(server: &MockServer) {
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(ok(v2_models()))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn v2_image_edit_and_video_keep_all_references_order_and_pinned_parameters() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    mount_v2_catalog(&server).await;
+    let view = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+    let binding = &view["data"]["binding"];
+    let first = json!({"mime_type":"image/png","data":STANDARD.encode(b"\x89PNG\r\n\x1a\nfirst"),"role":"reference"});
+    let last = json!({"mime_type":"image/jpeg","data":STANDARD.encode([0xff,0xd8,0xff,1,2,3]),"role":"reference"});
+    let png = b"\x89PNG\r\n\x1a\noutput";
+    Mock::given(path("/v1/images/edits"))
+        .and(method("POST"))
+        .and(header("authorization", "Bearer raw-inference-secret"))
+        .and(body_json(
+            json!({"model":"img-v2","prompt":"edit","mode":"image_edit","size":"1024x1024",
+            "ratio":"1:1","references":[first,last],"options":{"seed":7},"n":1,"response_format":"b64_json"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{"b64_json":STANDARD.encode(png)}]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        bytes(
+            &app,
+            "/media/image",
+            json!({"binding":binding,"model":"img-v2","prompt":"edit",
+        "mode":"image_edit","size":"1024x1024","ratio":"1:1","references":[first,last],"options":{"seed":7}}),
+            "image/png"
+        )
+        .await,
+        png
+    );
+
+    let mut frames = vec![first, last];
+    frames[0]["role"] = json!("first_frame");
+    frames[1]["role"] = json!("last_frame");
+    Mock::given(path("/v1/videos"))
+        .and(method("POST"))
+        .and(header("authorization", "Bearer raw-inference-secret"))
+        .and(body_json(
+            json!({"model":"vid-v2","prompt":"move","mode":"first_last_frame_to_video",
+            "size":"768P","ratio":"adaptive","seconds":8,"references":frames,"options":{"audio":true}}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"task_v2","status":"queued"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let created = response(
+        &app,
+        request(
+            "POST",
+            "/media/video",
+            &json!({"binding":binding,"model":"vid-v2","prompt":"move",
+        "mode":"first_last_frame_to_video","size":"768P","ratio":"adaptive","seconds":8,
+        "references":frames,"options":{"audio":true}})
+            .to_string(),
+            &POST_HEADERS,
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(created["data"]["status"], "queued");
+    assert_ne!(created["data"]["job_id"], "task_v2");
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path() == "/api/openh3/media-models")
+    );
+}
+
+#[tokio::test]
+async fn v2_invalid_parameters_are_rejected_before_any_paid_request() {
+    let cases = [
+        (
+            "/media/image",
+            json!({"model":"img-v2","mode":"image_edit"}),
+            422,
+            "CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED",
+        ),
+        (
+            "/media/image",
+            json!({"model":"img-v2","mode":"text_to_image","ratio":"3:2"}),
+            422,
+            "CLOUD_MEDIA_RATIO_UNSUPPORTED",
+        ),
+        (
+            "/media/image",
+            json!({"model":"img-v2","mode":"text_to_image","size":"auto"}),
+            422,
+            "CLOUD_MEDIA_SIZE_UNSUPPORTED",
+        ),
+        (
+            "/media/image",
+            json!({"model":"img-v2","mode":"text_to_image","options":{"audio":false}}),
+            422,
+            "CLOUD_MEDIA_OPTION_UNSUPPORTED",
+        ),
+        (
+            "/media/video",
+            json!({"model":"vid-v2","mode":"text_to_video","seconds":6}),
+            422,
+            "CLOUD_MEDIA_DURATION_UNSUPPORTED",
+        ),
+        (
+            "/media/video",
+            json!({"model":"vid-v2","mode":"text_to_video","seconds":0}),
+            422,
+            "CLOUD_MEDIA_DURATION_UNSUPPORTED",
+        ),
+        (
+            "/media/video",
+            json!({"model":"vid-v2","mode":"text_to_video","options":{"seed":7}}),
+            422,
+            "CLOUD_MEDIA_OPTION_UNSUPPORTED",
+        ),
+        (
+            "/media/video",
+            json!({"model":"vid-v2","mode":"image_edit"}),
+            422,
+            "CLOUD_MEDIA_CAPABILITY_UNSUPPORTED",
+        ),
+        (
+            "/media/image",
+            json!({"model":"img-v2","mode":"text_to_image","reference":{"data":"bad"}}),
+            400,
+            "CLOUD_INPUT_INVALID",
+        ),
+        (
+            "/media/video",
+            json!({"model":"vid-v2","ratio":"16:9"}),
+            400,
+            "CLOUD_INPUT_INVALID",
+        ),
+    ];
+    for (endpoint, mut input, status, code) in cases {
+        let (app, server, _, _) = router(true).await;
+        login_app(&app, &server).await;
+        mount_v2_catalog(&server).await;
+        let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+        input["binding"] = session["data"]["binding"].clone();
+        input["prompt"] = json!("fixture");
+        let result = response(
+            &app,
+            request("POST", endpoint, &input.to_string(), &POST_HEADERS),
+            StatusCode::from_u16(status).unwrap(),
+        )
+        .await;
+        assert_eq!(result["code"], code);
+        assert!(
+            !server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.url.path().starts_with("/v1/"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn v2_reference_roles_mime_base64_and_per_image_limits_are_authoritative() {
+    let png = STANDARD.encode(b"\x89PNG\r\n\x1a\nfixture");
+    let mut oversized = vec![0; 4 * 1024 * 1024 + 1];
+    oversized[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    for (mode, references, status, code) in [
+        (
+            "first_last_frame_to_video",
+            json!([
+            {"mime_type":"image/png","data":png,"role":"last_frame"},
+            {"mime_type":"image/png","data":png,"role":"first_frame"}]),
+            400,
+            "CLOUD_MEDIA_INPUT_INVALID",
+        ),
+        (
+            "multi_reference_video",
+            json!([{"mime_type":"image/png","data":png,"role":"first_frame"}]),
+            400,
+            "CLOUD_MEDIA_INPUT_INVALID",
+        ),
+        (
+            "first_frame_to_video",
+            json!([{"mime_type":"image/jpeg","data":png,"role":"first_frame"}]),
+            415,
+            "CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED",
+        ),
+        (
+            "first_frame_to_video",
+            json!([{"mime_type":"image/png","data":format!("{png}\n"),"role":"first_frame"}]),
+            400,
+            "CLOUD_MEDIA_INPUT_INVALID",
+        ),
+        (
+            "first_frame_to_video",
+            json!([{"mime_type":"image/png","data":STANDARD.encode(oversized),"role":"first_frame"}]),
+            413,
+            "CLOUD_MEDIA_REFERENCE_TOO_LARGE",
+        ),
+        (
+            "multi_reference_video",
+            json!(
+                (0..10)
+                    .map(|_| json!({"mime_type":"image/png","data":png,"role":"reference"}))
+                    .collect::<Vec<_>>()
+            ),
+            422,
+            "CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED",
+        ),
+    ] {
+        let (app, server, _, _) = router(true).await;
+        login_app(&app, &server).await;
+        mount_v2_catalog(&server).await;
+        let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+        let input = json!({"binding":session["data"]["binding"],"model":"vid-v2","prompt":"fixture","mode":mode,"references":references});
+        let result = response(
+            &app,
+            request("POST", "/media/video", &input.to_string(), &POST_HEADERS),
+            StatusCode::from_u16(status).unwrap(),
+        )
+        .await;
+        assert_eq!(result["code"], code);
+        assert!(
+            !server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.url.path().starts_with("/v1/"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn media_json_body_limits_are_exactly_24_and_32_mib() {
+    for (endpoint, limit) in [("/media/image", 24 * 1024 * 1024), ("/media/video", 32 * 1024 * 1024)] {
+        let (app, server, _, _) = router(true).await;
+        // Whitespace is valid transport but has no JSON value; at the exact limit it reaches decoding.
+        let input = " ".repeat(limit);
+        let exact = response(
+            &app,
+            request("POST", endpoint, &input, &POST_HEADERS),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert_eq!(exact["code"], "CLOUD_INPUT_INVALID");
+        let over = response(
+            &app,
+            request("POST", endpoint, &format!("{input} "), &POST_HEADERS),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        assert_eq!(over["code"], "CLOUD_INPUT_INVALID");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn v2_image_accepts_four_exact_4_mib_references_without_truncation() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    mount_v2_catalog(&server).await;
+    let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+    let mut bytes = vec![0; 4 * 1024 * 1024];
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    let encoded = STANDARD.encode(bytes);
+    let references: Vec<_> = (0..4)
+        .map(|_| json!({"mime_type":"image/png","data":encoded,"role":"reference"}))
+        .collect();
+    let output = STANDARD.encode(b"\x89PNG\r\n\x1a\noutput");
+    Mock::given(path("/v1/images/edits"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{"b64_json":output}]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let input = json!({"binding":session["data"]["binding"],"model":"img-v2","prompt":"fixture","mode":"image_edit","references":references});
+    let request_body = input.to_string();
+    assert!(request_body.len() < 24 * 1024 * 1024);
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/media/image", &request_body, &POST_HEADERS))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let requests = server.received_requests().await.unwrap();
+    let outgoing = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/images/edits")
+        .unwrap()
+        .body_json::<Value>()
+        .unwrap();
+    assert_eq!(outgoing["references"].as_array().unwrap().len(), 4);
+    assert_eq!(outgoing["references"][3]["data"], encoded);
+    assert!(outgoing.get("binding").is_none());
+}
+
+#[tokio::test]
+async fn v2_catalog_switch_race_does_not_return_the_old_catalog() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(move |_: &wiremock::Request| {
+            signal.notify_one();
+            ok(v2_models()).set_delay(std::time::Duration::from_millis(500))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let in_flight = tokio::spawn(app.clone().oneshot(request("GET", "/media-models-v2", "", &[MEDIA])));
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    response(
+        &app,
+        request("POST", "/logout", "{}", &[CAP, CSRF[0], CSRF[1], CSRF[2]]),
+        StatusCode::OK,
+    )
+    .await;
+    let result = in_flight.await.unwrap().unwrap();
+    assert_eq!(result.status(), StatusCode::CONFLICT);
+    let body = to_bytes(result.into_body(), 65536).await.unwrap();
+    let result: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(result["code"], "CLOUD_CONFLICT");
+    assert!(result.get("data").is_none());
 }
 
 #[tokio::test]

@@ -8,9 +8,14 @@ export function registerProductTool<Args extends z.ZodRawShape>(
   description: string,
   schema: Args,
   callback: ToolCallback<Args>
-): void {
-  server.tool(name, description, schema, callback);
+): { updateDescription: (description: string) => void } {
+  const tools = [server.tool(name, description, schema, callback)];
   if (name.startsWith('openh3_')) {
-    server.tool(name.replace(/^openh3_/, 'aionui_'), description, schema, callback);
+    tools.push(server.tool(name.replace(/^openh3_/, 'aionui_'), description, schema, callback));
   }
+  return {
+    updateDescription: (next) => {
+      for (const tool of tools) tool?.update({ description: description + ' ' + next });
+    },
+  };
 }

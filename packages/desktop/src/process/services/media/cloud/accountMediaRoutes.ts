@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { generationSchema, mediaKind, mediaTarget } from './accountMediaBroker';
 import type { CloudVideoService } from './CloudVideoService';
+import { ACCOUNT_MEDIA_BUDGET } from '@/common/chat/document/creation/accountMedia';
 
 const scope = z.object({ requestId: z.string().uuid().optional(), conversationId: z.string().min(1).max(256) });
 const bind = mediaTarget.extend({ ...scope.shape, requestId: z.string().uuid(), kind: mediaKind }).strict();
@@ -48,6 +49,25 @@ export async function accountMediaRoutes(
     json(res, 200, { ok: true });
     return true;
   }
+  if (route === 'context' && req.method === 'POST') {
+    const input = scope
+      .extend({ kind: mediaKind, required: z.boolean().optional() })
+      .strict()
+      .parse(await readBody(req, 4096));
+    const selection = { requestId: input.requestId, conversationId: input.conversationId };
+    if (!service.accountSelection(input.kind, selection) && !input.required && !input.requestId) {
+      res.writeHead(204).end();
+      return true;
+    }
+    const runtime = {
+      conversationId: input.conversationId,
+      userId: String(req.headers['x-openh3-user-id'] ?? ''),
+      token: String(req.headers['x-openh3-runtime-token'] ?? ''),
+    };
+    const target = await service.resolveAccount(input.kind, selection, runtime);
+    json(res, 200, { catalog: await service.accountBroker.catalog(target), modelId: target.modelId });
+    return true;
+  }
   if (req.method !== 'POST' || !['image', 'video'].includes(route)) {
     json(res, 404, { error: 'NOT_FOUND' });
     return true;
@@ -60,9 +80,10 @@ export async function accountMediaRoutes(
       hasImageReferences: z.boolean().optional(),
       width: z.number().int().positive().optional(),
       height: z.number().int().positive().optional(),
+      expectedTarget: mediaTarget.optional(),
     })
     .strict()
-    .parse(await readBody(req, route === 'image' ? 160000 : 12 * 1024 * 1024));
+    .parse(await readBody(req, ACCOUNT_MEDIA_BUDGET[route as 'image' | 'video'].body_bytes));
   const runtime = {
     conversationId: input.conversationId,
     userId: typeof req.headers['x-openh3-user-id'] === 'string' ? req.headers['x-openh3-user-id'] : '',
@@ -74,12 +95,23 @@ export async function accountMediaRoutes(
       res.writeHead(204).end();
       return true;
     }
-    if (input.hasImageReferences || input.input.seconds !== undefined || input.input.reference)
+    if (
+      (!input.input.mode && (input.hasImageReferences || input.input.references?.length)) ||
+      input.input.seconds !== undefined ||
+      input.input.reference
+    )
       throw new Error('CLOUD_MEDIA_IMAGE_INPUT_UNSUPPORTED');
     if ((input.width === undefined) !== (input.height === undefined)) throw new Error('CLOUD_MEDIA_SIZE_PAIR_REQUIRED');
     const target = await service.resolveAccount('image', selection, runtime);
+    if (
+      input.input.mode &&
+      (!input.expectedTarget ||
+        input.expectedTarget.accountId !== target.accountId ||
+        input.expectedTarget.modelId !== target.modelId)
+    )
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     const response = await service.accountBroker.image(target, {
-      prompt: input.input.prompt,
+      ...input.input,
       size: input.width && input.height ? `${input.width}x${input.height}` : input.input.size,
     });
     const mime = response.headers.get('content-type')?.split(';')[0].trim();
@@ -93,7 +125,7 @@ export async function accountMediaRoutes(
     }
   } else {
     if (!input.submissionId) throw new Error('CLOUD_MEDIA_SUBMISSION_ID_REQUIRED');
-    const job = await service.submitAccount(selection, runtime, input.submissionId, input.input);
+    const job = await service.submitAccount(selection, runtime, input.submissionId, input.input, input.expectedTarget);
     json(res, 202, job);
   }
   return true;

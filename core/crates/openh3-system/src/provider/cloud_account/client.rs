@@ -80,6 +80,30 @@ impl Gateway {
         {
             return Err(Error::MediaCatalogMissing);
         }
+        if path == "media-models/v2" {
+            if matches!(status, 404 | 405) {
+                return Err(Error::MediaCatalogV2Unavailable);
+            }
+            if status == 200
+                && response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|header| header.to_str().ok())
+                    .is_some_and(|header| {
+                        header
+                            .split(';')
+                            .next()
+                            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+                    })
+            {
+                let bytes = bounded_bytes(response, 65536).await?;
+                return Err(if legacy_media_spa(&bytes) {
+                    Error::MediaCatalogV2Unavailable
+                } else {
+                    Error::Protocol
+                });
+            }
+        }
         let retry_after = response
             .headers()
             .get("retry-after")
@@ -109,7 +133,7 @@ impl Gateway {
         let limit = if status == 200 {
             match path {
                 "models" => 8 * 1024 * 1024,
-                "media-models" => 8 * 1024 * 1024,
+                "media-models" | "media-models/v2" => 8 * 1024 * 1024,
                 "wallet" => 512 * 1024,
                 "usage" => 2 * 1024 * 1024,
                 "topup/options" | "topup/orders" => 128 * 1024,
@@ -174,20 +198,33 @@ impl Gateway {
             .await
             .map_err(|_| Error::Transport)?;
         if !response.status().is_success() {
-            return Err(match response.status().as_u16() {
+            let status = response.status().as_u16();
+            let v2 = body.is_some_and(|body| body.get("mode").is_some());
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .and_then(retry_after_seconds);
+            let error = if v2 || status == 402 {
+                let bytes = bounded_bytes(response, 65536).await?;
+                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+            } else {
+                None
+            };
+            let code = error
+                .as_ref()
+                .and_then(|value| value.pointer("/error/code"))
+                .and_then(|value| value.as_str());
+            if v2 && let Some(error) = code.and_then(|code| v2_media_error(status, code, retry_after)) {
+                return Err(error);
+            }
+            return Err(match status {
                 400 | 413 | 422 => Error::Input,
                 401 => Error::Authentication,
                 402 => {
                     // Only the configured gateway's local wallet classification
                     // identifies a shortfall. Supplier payment errors are redacted.
-                    let bytes = bounded_bytes(response, 65536).await?;
-                    let error = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-                    if error
-                        .as_ref()
-                        .and_then(|v| v.pointer("/error/code"))
-                        .and_then(|v| v.as_str())
-                        == Some("native_insufficient_balance")
-                    {
+                    if code == Some("native_insufficient_balance") {
                         Error::MediaQuota
                     } else {
                         Error::Policy
@@ -204,6 +241,50 @@ impl Gateway {
         }
         bounded_bytes(response, limit).await
     }
+}
+
+/// The legacy dashboard shell has an empty root mount (gateway web/index.html).
+/// Unknown HTML, sign-in forms and password pages are not proof that v2 is absent.
+fn legacy_media_spa(bytes: &[u8]) -> bool {
+    let Ok(html) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let html = html.to_ascii_lowercase();
+    if !html.contains("<html") || html.contains("<form") || html.contains("password") {
+        return false;
+    }
+    html.split("<div").skip(1).any(|element| {
+        element.split_once('>').is_some_and(|(attributes, body)| {
+            attributes
+                .split_ascii_whitespace()
+                .any(|attribute| matches!(attribute, "id=\"root\"" | "id='root'"))
+                && body.trim_start().starts_with("</div>")
+        })
+    })
+}
+
+/// Only these protocol constants can cross the boundary; remote messages and arbitrary codes never do.
+fn v2_media_error(status: u16, code: &str, retry_after: Option<u64>) -> Option<Error> {
+    Some(match (status, code) {
+        (403 | 404, "CLOUD_MEDIA_MODEL_UNAVAILABLE") => Error::MediaModelUnavailable,
+        (422, "CLOUD_MEDIA_CAPABILITY_UNSUPPORTED") => Error::MediaCapabilityUnsupported,
+        (400, "CLOUD_MEDIA_INPUT_INVALID") => Error::MediaInputInvalid,
+        (422, "CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED") => Error::MediaReferenceCountUnsupported,
+        (415 | 422, "CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED") => Error::MediaReferenceFormatUnsupported,
+        (413, "CLOUD_MEDIA_REFERENCE_TOO_LARGE") => Error::MediaReferenceTooLarge,
+        (422, "CLOUD_MEDIA_SIZE_UNSUPPORTED") => Error::MediaSizeUnsupported,
+        (422, "CLOUD_MEDIA_RATIO_UNSUPPORTED") => Error::MediaRatioUnsupported,
+        (422, "CLOUD_MEDIA_DURATION_UNSUPPORTED") => Error::MediaDurationUnsupported,
+        (422, "CLOUD_MEDIA_OPTION_UNSUPPORTED") => Error::MediaOptionUnsupported,
+        (400, "CLOUD_MEDIA_RUNTIME_REQUIRED") => Error::MediaRuntimeRequired,
+        (403, "CLOUD_MEDIA_SCOPE_MISMATCH") => Error::MediaScopeMismatch,
+        (403, "CLOUD_MEDIA_ACCOUNT_CHANGED") => Error::MediaAccountChanged,
+        (402, "CLOUD_MEDIA_QUOTA") => Error::MediaQuota,
+        (429, "CLOUD_MEDIA_RATE_LIMITED") => Error::MediaRateLimited { retry_after },
+        (502 | 503, "CLOUD_MEDIA_UPSTREAM") => Error::MediaUpstream,
+        (502 | 503, "CLOUD_MEDIA_PROTOCOL") => Error::MediaProtocol,
+        _ => return None,
+    })
 }
 
 fn retry_after_seconds(value: &str) -> Option<u64> {

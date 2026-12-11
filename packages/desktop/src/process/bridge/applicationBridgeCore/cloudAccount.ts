@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
-import { accountMediaCatalog } from '@/common/chat/document/creation/accountMedia';
+import { accountMediaCatalog, accountMediaCatalogV2 } from '@/common/chat/document/creation/accountMedia';
 import type { CloudAccountRequest, CloudAccountResponse } from '@/common/types/platform/cloudAccount';
 import {
   cloudCheckout,
@@ -21,6 +21,7 @@ const operations = {
   wallet: ['GET', 'wallet', []],
   models: ['GET', 'models', []],
   mediaModels: ['GET', 'media-models', []],
+  mediaModelsV2: ['GET', 'media-models-v2', []],
   usage: ['POST', 'usage', ['page', 'page_size', 'start_time', 'end_time', 'model', 'device_id']],
   logout: ['POST', 'logout', []],
   emailCode: ['POST', 'email-code', ['email', 'purpose']],
@@ -195,6 +196,10 @@ export function createCloudAccountClient(
         redirect: 'error',
         signal: AbortSignal.timeout(25000),
       });
+      if (request.operation === 'mediaModelsV2' && [404, 405].includes(response.status)) {
+        await response.body?.cancel();
+        return safeCloudError({ code: 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE' });
+      }
       // Finite per-operation success limits; errors and credentials stay 64 KiB.
       const body = await readCloudJson(response, cloudSuccessLimit(operation.path));
       if (request.operation.startsWith('topup') && originalEpoch !== epoch)
@@ -208,9 +213,12 @@ export function createCloudAccountClient(
         return safeCloudError(null);
       if (request.operation.startsWith('topup') && originalEpoch !== epoch)
         return safeCloudError({ code: 'CLOUD_CONFLICT' });
-      if (request.operation === 'mediaModels') {
+      if (request.operation === 'mediaModels' || request.operation === 'mediaModelsV2') {
         if (originalEpoch !== epoch) return safeCloudError({ code: 'CLOUD_CONFLICT' });
-        const catalog = accountMediaCatalog.safeParse(body.data);
+        const catalog =
+          request.operation === 'mediaModelsV2'
+            ? accountMediaCatalogV2.safeParse(body.data)
+            : accountMediaCatalog.safeParse(body.data);
         return catalog.success ? { success: true, data: catalog.data } : safeCloudError({ code: 'CLOUD_PROTOCOL' });
       }
       if (request.operation === 'topupCreateAndOpen') {

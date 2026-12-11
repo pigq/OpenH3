@@ -209,15 +209,14 @@
     },
     "cloudVideoUnsupported": "La vidéo cloud n’est pas encore connectée. Utilisez un modèle vidéo local.",
     "cloudSetup": {
-      "hint": "Le catalogue fournit des modèles et adresses prédéfinis. Utilisez votre propre API Key ou un fournisseur personnalisé. Configuré signifie que la connexion est enregistrée ; la génération confirme sa disponibilité.",
-      "catalog": "Catalogue intégré",
-      "custom": "Fournisseur personnalisé",
+      "hint": "Saisissez l’URL de l’API, le modèle et la clé API de votre service d’images. La connexion enregistrée est vérifiée lors de la génération.",
       "provider": "Nom du fournisseur",
       "baseUrl": "URL de l’API",
-      "keyHint": "Votre clé ; laisser vide pour conserver la clé existante",
+      "keyHint": "Laissez vide pour conserver la clé enregistrée",
       "advanced": "Gérer tous les fournisseurs",
-      "invalid": "Saisissez un nom, une URL valide, une clé et un modèle image compatible (ex. gpt-image-2.5-all).",
-      "saveFailed": "Échec de l’enregistrement. Réessayez."
+      "invalid": "Saisissez un nom, une URL d’API valide, une clé API et un modèle d’images compatible.",
+      "saveFailed": "Échec de l’enregistrement. Réessayez.",
+      "keyPlaceholder": "Saisissez la clé API"
     },
     "toolsCheckFailed": "Les outils ComfyUI locaux sont indisponibles ({{reason}}). Il s’agit d’un problème d’injection des outils dans l’application/la session, et non d’une incompatibilité de l’appareil ; aucun contrôle matériel ni aucune tâche n’a été lancé. Redémarrez ou mettez à jour OpenH3, puis réessayez depuis la carte du modèle.",
     "cloudVideoSetup": {
@@ -247,7 +246,23 @@
     "noLocalModelsHint": "Aucun modèle local trouvé. Installez ou ajoutez un modèle.",
     "addCloud": "Ajouter une API cloud",
     "inventoryIncomplete": "Détails de la recherche de modèles",
-    "inventoryIncompleteHint": "Certains emplacements n’ont pas pu être entièrement vérifiés. Les modèles détectés sont conservés. Copiez les détails pour le diagnostic."
+    "inventoryIncompleteHint": "Certains emplacements n’ont pas pu être entièrement vérifiés. Les modèles détectés sont conservés. Copiez les détails pour le diagnostic.",
+    "addCustomImage": "Ajouter un service d’images personnalisé",
+    "media": {
+      "modes": {
+        "image_edit": "Retouche d’images",
+        "first_frame_to_video": "Image vers vidéo",
+        "first_last_frame_to_video": "Première et dernière images",
+        "multi_reference_video": "Plusieurs références"
+      },
+      "referenceCount": "Références : jusqu’à {{count}}",
+      "duration": "Durée {{min}}–{{max}} s",
+      "fixedDuration": "Durée {{seconds}} s",
+      "sizes": "Résolution {{values}}",
+      "ratios": "Proportions {{values}}",
+      "referenceLimit": "Ce modèle accepte jusqu’à {{count}} images de référence. Retirez-en {{excess}} ou choisissez un modèle qui en accepte davantage.",
+      "listSeparator": ", "
+    }
   },
   "aiCreation": "Création par IA",
   "aiCreationSubtitle": "Donnez vie à votre imagination",

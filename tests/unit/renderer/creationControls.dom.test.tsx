@@ -1,13 +1,26 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import i18next from 'i18next';
+import zhCN from '@/renderer/services/i18n/locales/zh-CN/guid.json';
 import type { CreationModel } from '@/common/chat/document/creation/creation';
 import CreationControls from '@/renderer/pages/guid/Creation/CreationControls';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/renderer/pages/guid/Creation/CloudModelSetup', () => ({ default: () => null }));
+const translation = vi.hoisted(() => ({ actual: undefined as ((key: string, values?: object) => string) | undefined }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, values?: object) =>
+      translation.actual?.(key, values) ?? (values ? `${key}:${JSON.stringify(values)}` : key),
+  }),
+}));
+vi.mock('@/renderer/pages/guid/Creation/CloudModelSetup', () => ({
+  default: ({ model }: { model: CreationModel }) => <div data-testid='custom-image-setup'>{model.provider?.name}</div>,
+}));
 
 describe('creation model selection', () => {
+  beforeEach(() => {
+    translation.actual = undefined;
+  });
   const existing: CreationModel = {
     id: 'legacy-h3',
     name: 'Existing H3',
@@ -110,7 +123,9 @@ describe('creation model selection', () => {
       />
     );
     fireEvent.click(screen.getByTestId('creation-model-selector'));
-    const choice = await screen.findByRole('menuitem', { name: /Clip.*guid.comfy.workflows.tasks.image-to-video/ });
+    const choice = await screen.findByRole('menuitem', {
+      name: /Clip.*guid.creation.media.modes.first_frame_to_video/,
+    });
     expect(refresh).toHaveBeenCalledWith(false);
     fireEvent.click(screen.getByRole('menuitem', { name: 'settings.cloudAccount.refreshCatalog' }));
     expect(refresh).toHaveBeenLastCalledWith();
@@ -161,5 +176,307 @@ describe('creation model selection', () => {
     );
     expect(screen.getByRole('menuitem', { name: 'guid.creation.manageLocal' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /H3/ })).not.toBeInTheDocument();
+  });
+  it('opens the generic image service setup from an empty catalog', async () => {
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[]}
+        model={{
+          id: 'empty:cloud-image',
+          name: '',
+          kind: 'image',
+          source: 'cloud',
+          state: 'not-configured',
+          available: false,
+        }}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('creation-model-selector'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'guid.creation.addCustomImage' }));
+    expect(screen.getByTestId('custom-image-setup')).toBeVisible();
+    expect(screen.queryByText(/APIYi|OpenRouter|Gemini/)).not.toBeInTheDocument();
+  });
+  it('shows declared v2 facts and an overflow hint without removing attachments or changing the model', async () => {
+    const onChange = vi.fn();
+    const model: CreationModel = {
+      id: 'account-media:["u1","edit"]',
+      name: 'Edit',
+      kind: 'image',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'edit',
+        display_name: 'Edit',
+        kind: 'image',
+        modes: ['text_to_image', 'image_edit'],
+        sizes: ['1024x1024'],
+        ratios: ['1:1'],
+        image_input: {
+          max_count: 2,
+          max_bytes: 2097152,
+          max_total_bytes: 4194304,
+          mime_types: ['image/png', 'image/jpeg'],
+          roles: ['reference'],
+        },
+      },
+    };
+    const files = ['/one.png', '/two.jpg', '/three.webp', '/notes.txt'];
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={onChange}
+        onManageLocal={vi.fn()}
+        files={files}
+      />
+    );
+    const hint = screen.getByTestId('creation-model-capabilities');
+    expect(hint).toHaveTextContent('guid.creation.media.modes.image_edit');
+    expect(hint).toHaveTextContent('guid.creation.media.referenceCount:{"count":2}');
+    expect(hint).not.toHaveTextContent(/1024x1024|MiB|PNG|JPEG|text_to_image/);
+    expect(hint).toHaveTextContent('1:1');
+    expect(screen.getByTestId('creation-reference-limit')).toHaveTextContent(
+      'guid.creation.media.referenceLimit:{"count":2,"excess":1}'
+    );
+    expect(files).toHaveLength(4);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+  it('shows video duration and frame support without advertising input video or audio', () => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","motion"]',
+      name: 'Motion',
+      kind: 'video',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'motion',
+        display_name: 'Motion',
+        kind: 'video',
+        modes: ['text_to_video', 'first_last_frame_to_video', 'multi_reference_video'],
+        sizes: ['768P', '2K', '1536x1024'],
+        ratios: ['16:9'],
+        duration: { min_seconds: 4, max_seconds: 15, default_seconds: 5 },
+        features: { input_video: true, input_audio: true },
+        image_input: {
+          max_count: 9,
+          max_bytes: 4194304,
+          max_total_bytes: 25165824,
+          mime_types: ['image/png'],
+          roles: ['first_frame', 'last_frame', 'reference'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    const hint = screen.getByTestId('creation-model-capabilities');
+    expect(hint).toHaveTextContent('guid.creation.media.modes.first_last_frame_to_video');
+    expect(hint).toHaveTextContent('guid.creation.media.duration:{"min":4,"max":15}');
+    expect(hint).toHaveTextContent('guid.creation.media.sizes:{"values":"768P/2K"}');
+    expect(hint).not.toHaveTextContent(/1536x1024|MiB|PNG|text_to_video/);
+    expect(hint).not.toHaveTextContent('input_video');
+    expect(hint).not.toHaveTextContent('input_audio');
+  });
+  it('hides reference limits when the catalog declares only text generation', () => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","plain"]',
+      name: 'Plain',
+      kind: 'image',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'plain',
+        display_name: 'Plain',
+        kind: 'image',
+        modes: ['text_to_image'],
+        sizes: ['1024x1024'],
+        ratios: ['1:1', '3:2'],
+        image_input: {
+          max_count: 4,
+          max_bytes: 4194304,
+          max_total_bytes: 16777216,
+          mime_types: ['image/png'],
+          roles: ['reference'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('creation-model-capabilities')).not.toBeInTheDocument();
+  });
+  it('limits the hint to two images for a model offering only first and last frames', () => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","frames"]',
+      name: 'Frames',
+      kind: 'video',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'frames',
+        display_name: 'Frames',
+        kind: 'video',
+        modes: ['first_last_frame_to_video'],
+        sizes: [],
+        ratios: [],
+        image_input: {
+          max_count: 9,
+          max_bytes: 4194304,
+          max_total_bytes: 25165824,
+          mime_types: ['image/png'],
+          roles: ['first_frame', 'last_frame'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+        files={['/first.png', '/last.png', '/extra.png']}
+      />
+    );
+    expect(screen.getByTestId('creation-model-capabilities')).toHaveTextContent(
+      'guid.creation.media.modes.first_last_frame_to_video'
+    );
+    expect(screen.getByTestId('creation-reference-limit')).toBeVisible();
+  });
+  it('uses concise Chinese capability copy and keeps text-only models free of sublabels', async () => {
+    const locale = i18next.createInstance();
+    await locale.init({
+      lng: 'zh-CN',
+      resources: { 'zh-CN': { translation: { guid: zhCN } } },
+      initImmediate: false,
+      interpolation: { escapeValue: false },
+    });
+    translation.actual = (key, values) => locale.t(key, values);
+    const model: CreationModel = {
+      id: 'account-media:["u1","edit"]',
+      name: 'Edit',
+      kind: 'image',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'edit',
+        display_name: 'Edit',
+        kind: 'image',
+        modes: ['text_to_image', 'image_edit'],
+        sizes: ['1024x1024'],
+        ratios: ['1:1', '3:2'],
+        image_input: {
+          max_count: 2,
+          max_bytes: 4194304,
+          max_total_bytes: 8388608,
+          mime_types: ['image/png'],
+          roles: ['reference'],
+        },
+      },
+    };
+    const plain: CreationModel = {
+      ...model,
+      id: 'plain',
+      name: 'Plain',
+      accountMedia: { ...model.accountMedia!, modes: ['text_to_image'] },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[model, plain]}
+        model={model}
+        accountMedia={{
+          catalogState: 'available',
+          accountId: 'u1',
+          catalog: undefined,
+          setDefault: vi.fn(),
+          defaultModel: { accountId: 'u1', modelId: 'edit' },
+          refresh: vi.fn(),
+        }}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+        files={['/one.png', '/two.png', '/three.png']}
+      />
+    );
+    expect(screen.getByTestId('creation-model-capabilities')).toHaveTextContent(
+      /^可改图 · 最多 2 张参考图 · 比例 1:1、3:2$/
+    );
+    expect(screen.getByTestId('creation-reference-limit')).toHaveTextContent(
+      '这个模型最多用 2 张参考图，请删掉 1 张，或换一个支持更多参考图的模型。'
+    );
+    fireEvent.click(screen.getByTestId('creation-model-selector'));
+    expect(await screen.findByRole('menuitem', { name: /Edit.*可改图.*聊天默认模型/ })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: /Plain.*已配置/ })).toBeVisible();
+    expect(screen.queryByText('文生图')).not.toBeInTheDocument();
+  });
+  it('shows concise Chinese video facts without repeating transport details', async () => {
+    const locale = i18next.createInstance();
+    await locale.init({
+      lng: 'zh-CN',
+      resources: { 'zh-CN': { translation: { guid: zhCN } } },
+      initImmediate: false,
+      interpolation: { escapeValue: false },
+    });
+    translation.actual = (key, values) => locale.t(key, values);
+    const model: CreationModel = {
+      id: 'motion',
+      name: 'Motion',
+      kind: 'video',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'motion',
+        display_name: 'Motion',
+        kind: 'video',
+        modes: ['text_to_video', 'first_frame_to_video', 'first_last_frame_to_video', 'multi_reference_video'],
+        sizes: ['768P', '2K', '1536x1024'],
+        ratios: ['16:9'],
+        duration: { min_seconds: 4, max_seconds: 15, default_seconds: 5 },
+        image_input: {
+          max_count: 9,
+          max_bytes: 4194304,
+          max_total_bytes: 25165824,
+          mime_types: ['image/png'],
+          roles: ['first_frame', 'last_frame', 'reference'],
+        },
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('creation-model-capabilities')).toHaveTextContent(
+      /^图生视频 · 首尾帧 · 最多 9 张参考图 · 时长4–15秒 · 比例 16:9 · 分辨率 768P\/2K$/
+    );
+    fireEvent.click(screen.getByTestId('creation-model-selector'));
+    expect(await screen.findByRole('menuitem', { name: /Motion.*图生视频 · 首尾帧 · 多参考.*已配置/ })).toBeVisible();
+    expect(screen.queryByText('文生视频')).not.toBeInTheDocument();
   });
 });

@@ -84,7 +84,12 @@ afterEach(() => {
 
 describe('local image tool routing', () => {
   it('starts the MCP transport with each product tool name registered exactly once', () => {
-    expect([...registered.keys()]).toEqual(['openh3_image_generation', 'aionui_image_generation']);
+    expect([...registered.keys()]).toEqual([
+      'openh3_account_image_capabilities',
+      'aionui_account_image_capabilities',
+      'openh3_image_generation',
+      'aionui_image_generation',
+    ]);
     expect(registered.get('openh3_image_generation')?.callback).toBe(
       registered.get('aionui_image_generation')?.callback
     );

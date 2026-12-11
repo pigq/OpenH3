@@ -6,6 +6,17 @@ import { saveGeneratedImage } from '@/common/chat/imageGenCore';
 import { generatedImageToolResult } from '@/common/chat/document/creation/toolResults';
 import type { CloudVideoInput, CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import type { TemplateSnapshot } from '@/common/contentCatalog/snapshot';
+import {
+  accountMediaCatalog,
+  accountMediaCatalogV2,
+  normalizeAccountMediaInput,
+  type AccountMediaCatalogAny,
+  type AccountMediaInputV2,
+  type AccountMediaMode,
+  type AccountMediaModelV2,
+  type AccountMediaRole,
+} from '@/common/chat/document/creation/accountMedia';
+import { prepareAccountReferences } from './referenceImages';
 
 const env = (name: string) => process.env['OPENH3_' + name] ?? process.env['AIONUI_' + name];
 const workspace = () => process.env.OPENH3_MEDIA_WORKSPACE || process.cwd();
@@ -26,7 +37,7 @@ export function canCheckAccountDefault(kind: 'image' | 'video') {
     hasAccountDefault(kind)
   );
 }
-async function request(kind: 'image' | 'video', payload: Record<string, unknown>) {
+async function request(kind: 'image' | 'video' | 'context', payload: Record<string, unknown>) {
   const conversationId = env('CONVERSATION_ID');
   if (!conversationId) throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
   const requestId = env('CREATION_REQUEST_ID')?.trim() || undefined;
@@ -38,7 +49,7 @@ async function request(kind: 'image' | 'video', payload: Record<string, unknown>
       'x-openh3-user-id': env('USER_ID') ?? '',
     },
     JSON.stringify({ ...payload, requestId, conversationId, required: !!requestId }),
-    AbortSignal.timeout(310000)
+    AbortSignal.timeout(kind === 'context' ? 15000 : 310000)
   );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { error?: unknown };
@@ -49,6 +60,102 @@ async function request(kind: 'image' | 'video', payload: Record<string, unknown>
     );
   }
   return response;
+}
+
+export const ACCOUNT_MEDIA_AGENT_RULES =
+  'Read the selected account model capability catalog before generating. Use its modes, reference limits, size/ratio choices and duration constraints. If a requested parameter is outside the model range, choose the nearest valid value, generate directly and tell the user what changed in their language. Never drop, reorder or replace attached images to fit a model. Reference paths must be local files in this conversation workspace. For an actual user attachment stored in the managed upload directory or explicitly picked outside the workspace, first use available file tools to copy the unchanged attachment into the workspace, preserve its original, and pass the staged path with the same role; do not ask the user to upload it again. If the selected model cannot use all images in the requested roles, do not submit: explain in plain language what it can do, name compatible models actually listed in the catalog and their reference counts, reassure the user that their images are still attached, and say to choose one in the creation menu and send again. Do not mention byte sizes or MIME unless automatic compression still leaves an image too large or its format is unsupported. Avoid internal submission or model-switch status wording in user replies. Never change models automatically because prices differ. Preserve the original submissionId and never repeat a generation to query status.';
+
+/** Resolve the currently bound model through the authenticated desktop/Core channel. */
+export async function accountMediaCapabilities(
+  kind: 'image' | 'video'
+): Promise<{ catalog: AccountMediaCatalogAny; modelId: string } | undefined> {
+  const response = await request('context', { kind });
+  if (response.status === 204) return;
+  const value = (await response.json()) as { catalog: unknown; modelId: string };
+  const catalog = accountMediaCatalogV2.safeParse(value.catalog);
+  return { catalog: catalog.success ? catalog.data : accountMediaCatalog.parse(value.catalog), modelId: value.modelId };
+}
+
+export async function accountMediaDescription(kind: 'image' | 'video'): Promise<string> {
+  if (!accountCreationSelected(kind) && !canCheckAccountDefault(kind)) return ACCOUNT_MEDIA_AGENT_RULES;
+  try {
+    const context = await accountMediaCapabilities(kind);
+    const selected = context?.catalog.models.find((model) => model.model_id === context.modelId);
+    return (
+      ACCOUNT_MEDIA_AGENT_RULES +
+      (selected
+        ? ' Current selected model catalog: ' + JSON.stringify(selected)
+        : ' The catalog is unavailable; query capabilities before submission.')
+    );
+  } catch {
+    return ACCOUNT_MEDIA_AGENT_RULES + ' The catalog is unavailable; query capabilities before submission.';
+  }
+}
+
+export function accountMediaFailure(error: unknown): string {
+  const code = error instanceof Error ? error.message : 'CLOUD_MEDIA_INPUT_INVALID';
+  const actualMediaProblem = [
+    'CLOUD_MEDIA_REFERENCE_TOO_LARGE',
+    'CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED',
+    'CLOUD_MEDIA_REFERENCE_FORMAT',
+  ].includes(code);
+  const capabilityProblem = ['CLOUD_MEDIA_CAPABILITY_UNSUPPORTED', 'CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED'].includes(
+    code
+  );
+  return JSON.stringify({
+    code,
+    ...((error as { diagnosis?: unknown })?.diagnosis
+      ? { diagnosis: (error as { diagnosis: unknown }).diagnosis }
+      : {}),
+    automaticRetryAllowed: false,
+    userExplanation: actualMediaProblem
+      ? 'Explain this image size or format problem in plain language in the user language. Their images are still attached. A size error applies after automatic compression; use the actual format or byte limit only when relevant to this problem.'
+      : capabilityProblem
+        ? 'Explain in plain language in the user language which listed models can do this and their reference counts. Reassure the user that their images are still attached, then tell them to choose a compatible model in the creation menu and send again. Do not mention byte sizes or MIME, internal submission state, or whether a model was automatically switched. Keep diagnostic codes and internal flags for your reasoning only.'
+        : 'Explain the actual problem and the next useful action in plain user words. Keep diagnostic codes and internal flags for your reasoning only. Do not mention byte sizes, MIME, internal submission state or model-switch status. Do not suggest a different model unless the catalog and this error show that its capabilities solve the problem.',
+  });
+}
+
+function selectedV2(
+  context: { catalog: AccountMediaCatalogAny; modelId: string },
+  mode: AccountMediaMode,
+  count: number
+): AccountMediaModelV2 | undefined {
+  if (!('version' in context.catalog)) return;
+  const selected = context.catalog.models.find((model) => model.model_id === context.modelId);
+  if (!selected) throw new Error('CLOUD_MEDIA_MODEL_UNAVAILABLE');
+  if (!selected.modes.includes(mode) || (count && (!selected.image_input || count > selected.image_input.max_count))) {
+    throw Object.assign(
+      new Error(
+        selected.modes.includes(mode) ? 'CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED' : 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'
+      ),
+      {
+        diagnosis: {
+          selectedModel: { model_id: selected.model_id, display_name: selected.display_name },
+          requestedMode: mode,
+          referenceCount: count,
+          maxCount: selected.image_input?.max_count ?? 0,
+          compatibleModels: context.catalog.models
+            .filter(
+              (model) =>
+                model.kind === selected.kind &&
+                model.modes.includes(mode) &&
+                (!count || (model.image_input && model.image_input.max_count >= count))
+            )
+            .map(({ model_id, display_name, image_input }) => ({
+              model_id,
+              display_name,
+              maxReferenceCount: image_input?.max_count ?? 0,
+            })),
+          automaticModelSwitchAllowed: false,
+          preserveAttachedImages: true,
+          nextAction:
+            'Use plain user words: say what the current model supports, name compatible listed models and their reference counts, reassure the user that their images are still attached, and ask them to choose a model in the creation menu and send again. Omit byte sizes, MIME and internal-state wording. Preserve all images and leave model selection to the user.',
+        },
+      }
+    );
+  }
+  return selected;
 }
 
 function size(width?: number, height?: number) {
@@ -62,14 +169,46 @@ export async function accountImage(
   imageUris?: string[],
   width?: number,
   height?: number,
-  templateSnapshot?: TemplateSnapshot
+  templateSnapshot?: TemplateSnapshot,
+  options?: { size?: string; ratio?: string; seed?: number }
 ) {
-  const response = await request('image', {
-    input: { prompt },
-    width,
-    height,
-    hasImageReferences: !!imageUris?.length,
-  });
+  const context = await accountMediaCapabilities('image');
+  if (!context) return;
+  const mode = imageUris?.length ? 'image_edit' : 'text_to_image';
+  const model = selectedV2(context, mode, imageUris?.length ?? 0);
+  let adjustments: ReturnType<typeof normalizeAccountMediaInput>['adjustments'] = [];
+  let response: Response;
+  if (model) {
+    const references = imageUris?.length
+      ? await prepareAccountReferences(
+          workspace(),
+          imageUris.map((file) => ({ path: file.startsWith('@') ? file.slice(1) : file, role: 'reference' })),
+          {
+            max_count: model.image_input!.max_count,
+            max_bytes: model.image_input!.max_bytes,
+            max_total_bytes: model.image_input!.max_total_bytes,
+            mime_types: model.image_input!.mime_types,
+          }
+        )
+      : undefined;
+    const normalized = normalizeAccountMediaInput(model, {
+      prompt,
+      mode,
+      references,
+      size: options?.size ?? size(width, height),
+      ratio: options?.ratio,
+      ...(options?.seed !== undefined ? { options: { seed: options.seed } } : {}),
+    });
+    adjustments = normalized.adjustments;
+    response = await request('image', {
+      input: normalized.input,
+      expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+    });
+  } else {
+    if (options?.size || options?.ratio || options?.seed !== undefined)
+      throw new Error('CLOUD_MEDIA_OPTION_UNSUPPORTED');
+    response = await request('image', { input: { prompt }, width, height, hasImageReferences: !!imageUris?.length });
+  }
   if (response.status === 204) return undefined;
   const data = new Uint8Array(await response.arrayBuffer());
   if (data.length > 32 * 1024 * 1024) throw new Error('CLOUD_MEDIA_IMAGE_TOO_LARGE');
@@ -86,7 +225,25 @@ export async function accountImage(
         }
       : undefined
   );
-  return generatedImageToolResult(file);
+  const result = generatedImageToolResult(file);
+  return {
+    ...result,
+    content: [
+      ...result.content,
+      ...(adjustments.length
+        ? [
+            {
+              type: 'text' as const,
+              text: JSON.stringify({
+                adjustments,
+                instruction:
+                  'Tell the user which requested values were adjusted and the values used, in their language.',
+              }),
+            },
+          ]
+        : []),
+    ],
+  };
 }
 
 async function firstFrame(file: string) {
@@ -102,7 +259,92 @@ async function firstFrame(file: string) {
   if (!match) throw new Error('CLOUD_MEDIA_REFERENCE_FORMAT');
   return { mime_type: match[1], data: match[2] };
 }
-export async function accountVideo(input: CloudVideoInput, submissionId: string): Promise<CloudVideoJob> {
+export type AccountVideoToolInput = Omit<CloudVideoInput, 'aspectRatio'> & {
+  aspectRatio?: string;
+  size?: string;
+  mode?: AccountMediaMode;
+  referenceRoles?: AccountMediaRole[];
+  audio?: boolean;
+};
+export async function accountVideo(
+  input: AccountVideoToolInput,
+  submissionId: string
+): Promise<CloudVideoJob & { mediaAdjustments?: ReturnType<typeof normalizeAccountMediaInput>['adjustments'] }> {
+  const context = await accountMediaCapabilities('video');
+  if (!context) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
+  const paths = input.imagePaths ?? [];
+  if (input.referenceRoles && input.referenceRoles.length !== paths.length)
+    throw new Error('CLOUD_MEDIA_REFERENCE_COUNT_UNSUPPORTED');
+  const current =
+    'version' in context.catalog
+      ? context.catalog.models.find((model) => model.model_id === context.modelId)
+      : undefined;
+  const implicitMode =
+    paths.length === 0
+      ? 'text_to_video'
+      : input.referenceRoles?.every((role) => role === 'reference')
+        ? 'multi_reference_video'
+        : paths.length === 1
+          ? 'first_frame_to_video'
+          : paths.length === 2
+            ? 'first_last_frame_to_video'
+            : 'multi_reference_video';
+  const mode =
+    input.mode ??
+    (!input.referenceRoles &&
+    paths.length &&
+    current &&
+    !current.modes.includes(implicitMode) &&
+    current.modes.includes('multi_reference_video')
+      ? 'multi_reference_video'
+      : implicitMode);
+  const model = selectedV2(context, mode, paths.length);
+  if (model) {
+    const roles =
+      input.referenceRoles ??
+      paths.map(
+        (_, index): AccountMediaRole =>
+          mode === 'multi_reference_video' ? 'reference' : index === 0 ? 'first_frame' : 'last_frame'
+      );
+    const references = paths.length
+      ? await prepareAccountReferences(
+          workspace(),
+          paths.map((file, index) => ({ path: file, role: roles[index] })),
+          {
+            max_count: model.image_input!.max_count,
+            max_bytes: model.image_input!.max_bytes,
+            max_total_bytes: model.image_input!.max_total_bytes,
+            mime_types: model.image_input!.mime_types,
+          }
+        )
+      : undefined;
+    const raw: AccountMediaInputV2 = {
+      prompt: input.prompt,
+      mode,
+      seconds: input.duration,
+      size: input.size ?? size(input.width, input.height),
+      ratio: input.aspectRatio,
+      references,
+      ...(input.seed !== undefined || input.audio !== undefined
+        ? { options: { seed: input.seed, audio: input.audio } }
+        : {}),
+    };
+    const normalized = normalizeAccountMediaInput(model, raw);
+    const response = await request('video', {
+      submissionId,
+      input: normalized.input,
+      expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+    });
+    const job = (await response.json()) as CloudVideoJob;
+    return { ...job, ...(normalized.adjustments.length ? { mediaAdjustments: normalized.adjustments } : {}) };
+  }
+  if (
+    input.mode !== undefined ||
+    input.referenceRoles !== undefined ||
+    input.audio !== undefined ||
+    input.size !== undefined
+  )
+    throw new Error('CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED');
   if ((input.imagePaths?.length ?? 0) > 1)
     throw new Error('CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED: send at most one workspace image as the first frame.');
   if (input.seed !== undefined || input.aspectRatio !== undefined)

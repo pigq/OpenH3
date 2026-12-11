@@ -54,15 +54,14 @@
     "toolsUnavailable": "创作工具尚未就绪，请稍后重试。",
     "cloudVideoUnsupported": "云端视频暂未接入，请使用本地视频模型。",
     "cloudSetup": {
-      "hint": "内置目录只提供模型与接口预设。使用自己的 API Key；也可添加自定义服务商。已配置表示已保存连接信息，实际可用性以生成结果为准。",
-      "catalog": "内置模型目录",
-      "custom": "自定义服务商",
+      "hint": "填写自有图片服务的 API 地址、模型和 API Key。保存连接后，实际可用性以生成结果为准。",
       "provider": "服务商名称",
       "baseUrl": "API 地址",
-      "keyHint": "填写自己的 Key；已有配置留空则保留",
+      "keyHint": "已有配置留空则保留",
       "advanced": "管理所有服务商",
-      "invalid": "请填写名称、有效地址、Key 和支持的图片模型（如 gpt-image-2.5-all）。",
-      "saveFailed": "保存失败，请重试。"
+      "invalid": "请填写名称、有效的 API 地址、Key 和支持的图片模型。",
+      "saveFailed": "保存失败，请重试。",
+      "keyPlaceholder": "填写 API Key"
     },
     "toolsCheckFailed": "本地 ComfyUI 工具检查失败（{{reason}}）。这是应用/会话工具连接问题，不代表设备不兼容；尚未检测硬件或提交任务。请重启或更新应用，再从模型卡重试。",
     "cloudVideoSetup": {
@@ -92,7 +91,23 @@
     "noLocalModelsHint": "尚未发现本地模型，请先安装或添加",
     "addCloud": "添加云端 API",
     "inventoryIncomplete": "查看模型扫描详情",
-    "inventoryIncompleteHint": "部分路径未完成检测，已识别的模型仍会保留。可复制下面的信息用于排查。"
+    "inventoryIncompleteHint": "部分路径未完成检测，已识别的模型仍会保留。可复制下面的信息用于排查。",
+    "addCustomImage": "添加自定义图片服务",
+    "media": {
+      "modes": {
+        "image_edit": "可改图",
+        "first_frame_to_video": "图生视频",
+        "first_last_frame_to_video": "首尾帧",
+        "multi_reference_video": "多参考"
+      },
+      "referenceCount": "最多 {{count}} 张参考图",
+      "duration": "时长{{min}}–{{max}}秒",
+      "fixedDuration": "时长{{seconds}}秒",
+      "sizes": "分辨率 {{values}}",
+      "ratios": "比例 {{values}}",
+      "referenceLimit": "这个模型最多用 {{count}} 张参考图，请删掉 {{excess}} 张，或换一个支持更多参考图的模型。",
+      "listSeparator": "、"
+    }
   },
   "templatePlay": "播放 {{title}}",
   "templatePause": "暂停 {{title}}",

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Build builtin MCP server scripts as fully self-contained CJS bundles.
+ * Build builtin MCP server CJS bundles with a staged native image runtime.
  *
  * electron-vite's externalizeDepsPlugin leaves all npm packages as require()
  * calls, which works for Electron's main process (ASAR virtual FS patches
@@ -13,6 +13,7 @@
 
 const esbuild = require('esbuild');
 const path = require('path');
+const { stageSharpRuntime } = require('../packages/shared-scripts/src/prepare-sharp-runtime');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -20,7 +21,8 @@ const SHARED_OPTIONS = {
   bundle: true,
   platform: 'node',
   format: 'cjs',
-  external: ['electron'],
+  // Sharp resolves platform-specific .node files and libvips at runtime.
+  external: ['electron', 'sharp'],
   tsconfig: path.join(ROOT, 'tsconfig.json'),
   loader: { '.wasm': 'empty' },
   alias: {
@@ -29,38 +31,42 @@ const SHARED_OPTIONS = {
   },
 };
 
-async function main() {
+async function buildMcpServers({ outputDir = path.join(ROOT, 'out/main') } = {}) {
   await Promise.all([
     esbuild.build({
       ...SHARED_OPTIONS,
       entryPoints: [path.join(ROOT, 'scripts/h3-install-worker.ts')],
-      outfile: path.join(ROOT, 'out/main/h3-install-worker.js'),
+      outfile: path.join(outputDir, 'h3-install-worker.js'),
     }),
     esbuild.build({
       ...SHARED_OPTIONS,
       entryPoints: [path.join(ROOT, 'packages/desktop/src/process/resources/builtinMcp/imageGenServer.ts')],
-      outfile: path.join(ROOT, 'out/main/builtin-mcp-image-gen.js'),
+      outfile: path.join(outputDir, 'builtin-mcp-image-gen.js'),
     }),
     esbuild.build({
       ...SHARED_OPTIONS,
       entryPoints: [path.join(ROOT, 'packages/desktop/src/process/resources/builtinMcp/videoMediaServer.ts')],
-      outfile: path.join(ROOT, 'out/main/builtin-mcp-video-media.js'),
+      outfile: path.join(outputDir, 'builtin-mcp-video-media.js'),
     }),
     esbuild.build({
       ...SHARED_OPTIONS,
       entryPoints: [path.join(ROOT, 'packages/desktop/src/process/resources/builtinMcp/browserServer.ts')],
-      outfile: path.join(ROOT, 'out/main/builtin-mcp-browser.js'),
+      outfile: path.join(outputDir, 'builtin-mcp-browser.js'),
     }),
     esbuild.build({
       ...SHARED_OPTIONS,
       external: [...SHARED_OPTIONS.external, 'better-sqlite3'],
       entryPoints: [path.join(ROOT, 'scripts/media-service.ts')],
-      outfile: path.join(ROOT, 'out/main/media-service.js'),
+      outfile: path.join(outputDir, 'media-service.js'),
     }),
   ]);
+  await stageSharpRuntime({ projectRoot: ROOT, destination: path.join(outputDir, 'node_modules') });
 }
 
-main().catch((err) => {
-  console.error('MCP server build failed:', err);
-  process.exit(1);
-});
+if (require.main === module)
+  buildMcpServers().catch((err) => {
+    console.error('MCP server build failed:', err);
+    process.exit(1);
+  });
+
+module.exports = { buildMcpServers };

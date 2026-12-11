@@ -26,6 +26,7 @@ const SAFE_CODES = new Set([
   'CLOUD_CHECKOUT_OPEN_FAILED',
   'CLOUD_NOT_FOUND',
   'CLOUD_METHOD_INVALID',
+  'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE',
 ]);
 
 /** Discard raw errors and arbitrary details even if an intermediary returns HTML. */
@@ -123,6 +124,7 @@ export function cloudSuccessLimit(path: string): number {
   switch (path) {
     case 'models':
     case 'media-models':
+    case 'media-models-v2':
       return 8 * 1024 * 1024;
     case 'wallet':
       return 512 * 1024;

@@ -10,7 +10,7 @@ import type { ComfyFamily, ComfyIntent, ComfyProfile } from './comfy';
 import type { TemplateSnapshot } from '@/common/contentCatalog/snapshot';
 import type { ModelConstraint, WorkflowSelectionMode } from './workflows/contracts';
 import type { LocalModelInstallContext } from './workflows/localModels';
-import { accountMediaRef, type AccountMediaCatalog } from './accountMedia';
+import { accountMediaRef, type AccountMediaCatalog, type AccountMediaModelV2 } from './accountMedia';
 
 export type CreationKind = 'image' | 'video';
 export type CreationSource = 'local' | 'cloud';
@@ -43,8 +43,8 @@ export type CreationModel = {
   state: CreationModelState;
   available: boolean;
   capabilities?: AccountMediaCatalog['models'][number]['capabilities'];
+  accountMedia?: AccountMediaModelV2;
   provider?: TProviderWithModel;
-  presetId?: string;
   profileId?: string;
   modelSetId?: string;
   workflowMode?: WorkflowSelectionMode;

@@ -8,7 +8,12 @@ import { z } from 'zod';
 import { AccountMediaBroker } from '@/process/services/media/cloud/accountMediaBroker';
 import { CloudVideoService } from '@/process/services/media/cloud/CloudVideoService';
 import { handleCloudVideoRoute } from '@/process/services/media/cloud/routes';
-import { accountImage, accountVideo } from '@/process/services/media/cloud/accountMediaTool';
+import {
+  accountImage,
+  accountVideo,
+  accountMediaFailure,
+  ACCOUNT_MEDIA_AGENT_RULES,
+} from '@/process/services/media/cloud/accountMediaTool';
 import { accountMediaFetch, desktopChallenge } from '@/process/services/media/cloud/accountMediaChannel';
 import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
 import { generatedImagePaths } from '@/common/chat/document/creation/toolResults';
@@ -97,7 +102,7 @@ it('checks the Core listener and socket before releasing proof, capability or pa
   }
 });
 
-async function fixture() {
+async function fixture(v2?: unknown[]) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'account-media-'));
   const workspace = path.join(root, 'workspace');
   fs.mkdirSync(workspace);
@@ -134,6 +139,24 @@ async function fixture() {
       expect(h.get('x-openh3-cloud-capability')).toBe('media-only');
       if (route.endsWith('media/session'))
         return success({ account_id: '42', account_key: account, binding: currentGrant });
+      if (route.endsWith('media-models-v2'))
+        return v2
+          ? success({ version: 2, account_id: '42', account_key: account, models: v2 })
+          : Response.json({ code: 'CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE' }, { status: 404 });
+      if (route.endsWith('media-models'))
+        return success({
+          account_id: '42',
+          account_key: account,
+          models: [
+            { model_id: ref.modelId, display_name: 'Image', kind: 'image', capabilities: ['text-to-image'] },
+            {
+              model_id: vid.modelId,
+              display_name: 'Video',
+              kind: 'video',
+              capabilities: ['text-to-video', 'image-to-video'],
+            },
+          ],
+        });
       const body = JSON.parse(String(init?.body));
       expect(h.get('cookie')).toBe('aionui-csrf-token=' + csrf);
       expect(h.get('x-csrf-token')).toBe(csrf);
@@ -212,6 +235,16 @@ async function fixture() {
     mp4,
     firstFrame,
     api,
+    rawApi: (kind: 'image' | 'video', body: string) =>
+      fetch(`http://127.0.0.1:${port}/api/cloud-video/account-${kind}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-openh3-runtime-token': 'valid',
+          'x-openh3-user-id': 'system_default_user',
+        },
+        body,
+      }),
     service: () => service,
     reload: () => {
       service.close();
@@ -233,6 +266,249 @@ async function fixture() {
 }
 
 describe('account media selection, execution and artifact delivery', () => {
+  it.each([
+    ['image', 24],
+    ['video', 32],
+  ] as const)('enforces the exact desktop %s JSON body ceiling', async (kind, mebibytes) => {
+    const f = await fixture();
+    await f.api('account-default', { kind, ...(kind === 'image' ? f.ref : f.vid) }, 'ui');
+    const payload = JSON.stringify({
+      conversationId: f.conversationId,
+      input: { prompt: 'within limit' },
+      ...(kind === 'video' ? { submissionId: randomUUID() } : {}),
+    });
+    const limit = mebibytes * 1024 * 1024;
+    const exact = await f.rawApi(kind, ' '.repeat(limit - Buffer.byteLength(payload)) + payload);
+    expect(exact.status).toBe(kind === 'image' ? 200 : 202);
+    await exact.body?.cancel();
+    const over = await f.rawApi(kind, ' '.repeat(limit + 1 - Buffer.byteLength(payload)) + payload);
+    expect(over.status).toBe(400);
+    expect(await over.json()).toMatchObject({ error: 'CLOUD_MEDIA_INPUT_TOO_LARGE' });
+    expect(f.upstream).toHaveLength(1);
+  });
+  it('uses v2 references without dropping inputs and reports nearest duration', async () => {
+    const sharp = (await import('sharp')).default;
+    const f = await fixture([
+      {
+        model_id: 'vid-fixture',
+        display_name: 'Video',
+        kind: 'video',
+        modes: ['text_to_video', 'first_last_frame_to_video'],
+        image_input: {
+          max_count: 2,
+          max_bytes: 4194304,
+          max_total_bytes: 8388608,
+          mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+          roles: ['first_frame', 'last_frame'],
+        },
+        sizes: ['1280x720'],
+        ratios: ['16:9'],
+        duration: { default_seconds: 5, min_seconds: 4, max_seconds: 8, options_seconds: [4, 5, 8] },
+      },
+    ]);
+    await f.api('account-default', { kind: 'video', ...f.vid }, 'ui');
+    const files = ['first.png', 'last.png'].map((name) => path.join(f.workspace, name));
+    for (const [i, file] of files.entries())
+      fs.writeFileSync(
+        file,
+        await sharp({ create: { width: 3200, height: 1600, channels: 3, background: i ? 'blue' : 'red' } })
+          .png()
+          .toBuffer()
+      );
+    const job = await accountVideo({ prompt: 'move', duration: 10, imagePaths: files }, randomUUID());
+    expect(job).toMatchObject({ status: 'queued' });
+    expect(f.upstream).toHaveLength(1);
+    const sent = f.upstream[0] as {
+      mode: string;
+      seconds: number;
+      references: Array<{ role: string; mime_type: string; data: string }>;
+    };
+    expect(sent.mode).toBe('first_last_frame_to_video');
+    expect(sent.seconds).toBe(8);
+    expect(sent.references.map((ref) => ref.role)).toEqual(['first_frame', 'last_frame']);
+    for (const ref of sent.references)
+      expect((await sharp(Buffer.from(ref.data, 'base64')).metadata()).width).toBe(2560);
+  });
+  it('rejects attached images for a text-only v2 model and suggests compatible models without submitting', async () => {
+    const f = await fixture([
+      { model_id: 'img-fixture', display_name: 'Text only', kind: 'image', modes: ['text_to_image'] },
+      {
+        model_id: 'editor',
+        display_name: 'Editor',
+        kind: 'image',
+        modes: ['image_edit'],
+        image_input: {
+          max_count: 4,
+          max_bytes: 4194304,
+          max_total_bytes: 16777216,
+          mime_types: ['image/jpeg'],
+          roles: ['reference'],
+        },
+      },
+    ]);
+    await f.api('account-default', { kind: 'image', ...f.ref }, 'ui');
+    await expect(accountImage('edit', ['keep.png'])).rejects.toMatchObject({
+      message: 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED',
+      diagnosis: expect.objectContaining({
+        compatibleModels: [{ model_id: 'editor', display_name: 'Editor', maxReferenceCount: 4 }],
+        automaticModelSwitchAllowed: false,
+      }),
+    });
+    expect(f.upstream).toHaveLength(0);
+  });
+  it('keeps diagnostic facts while directing the Agent to give plain next steps', async () => {
+    const message = JSON.parse(
+      accountMediaFailure(
+        Object.assign(new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'), {
+          diagnosis: {
+            compatibleModels: [{ model_id: 'editor', display_name: 'Editor', maxReferenceCount: 2 }],
+            preserveAttachedImages: true,
+          },
+        })
+      )
+    ) as { diagnosis: unknown; userExplanation: string };
+    expect(message.diagnosis).toMatchObject({ compatibleModels: [{ model_id: 'editor', maxReferenceCount: 2 }] });
+    expect(message.userExplanation).toContain('plain language');
+    expect(message.userExplanation).toContain('images are still attached');
+    expect(message.userExplanation).toContain('Do not mention byte sizes or MIME');
+    expect(message.userExplanation).toContain('internal submission');
+    const tooLarge = JSON.parse(accountMediaFailure(new Error('CLOUD_MEDIA_REFERENCE_TOO_LARGE'))) as {
+      userExplanation: string;
+    };
+    expect(tooLarge.userExplanation).toContain('after automatic compression');
+    expect(ACCOUNT_MEDIA_AGENT_RULES).toContain('plain language');
+  });
+  it('honors explicit reference roles on a model supporting multi-reference video only', async () => {
+    const sharp = (await import('sharp')).default;
+    const f = await fixture([
+      {
+        model_id: 'vid-fixture',
+        display_name: 'Reference video',
+        kind: 'video',
+        modes: ['multi_reference_video'],
+        image_input: {
+          max_count: 9,
+          max_bytes: 4194304,
+          max_total_bytes: 25165824,
+          mime_types: ['image/jpeg'],
+          roles: ['reference'],
+        },
+      },
+    ]);
+    await f.api('account-default', { kind: 'video', ...f.vid }, 'ui');
+    const file = path.join(f.workspace, 'subject.png');
+    fs.writeFileSync(
+      file,
+      await sharp({ create: { width: 32, height: 32, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer()
+    );
+    await accountVideo(
+      { prompt: 'combine', imagePaths: [file, file], referenceRoles: ['reference', 'reference'] },
+      randomUUID()
+    );
+    expect(f.upstream[0]).toMatchObject({
+      mode: 'multi_reference_video',
+      references: [{ role: 'reference' }, { role: 'reference' }],
+    });
+  });
+  it('never submits to an ordinary default changed after the capability context was read', async () => {
+    const f = await fixture([
+      { model_id: 'vid-fixture', display_name: 'Video', kind: 'video', modes: ['text_to_video'] },
+      { model_id: 'other-video', display_name: 'Other', kind: 'video', modes: ['text_to_video'] },
+    ]);
+    await f.api('account-default', { kind: 'video', ...f.vid }, 'ui');
+    const original = f.service().accountBroker.catalog.bind(f.service().accountBroker);
+    const read = vi.spyOn(f.service().accountBroker, 'catalog').mockImplementationOnce(async (target) => {
+      const value = await original(target);
+      f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+      return value;
+    });
+    await expect(accountVideo({ prompt: 'same model please' }, randomUUID())).rejects.toThrow(
+      'CLOUD_MEDIA_SELECTION_CHANGED'
+    );
+    expect(f.upstream).toHaveLength(0);
+    read.mockRestore();
+  });
+  it('edits with all ordered references and accepts the existing attachment marker', async () => {
+    const sharp = (await import('sharp')).default;
+    const f = await fixture([
+      {
+        model_id: 'img-fixture',
+        display_name: 'Editor',
+        kind: 'image',
+        modes: ['text_to_image', 'image_edit'],
+        image_input: {
+          max_count: 4,
+          max_bytes: 4194304,
+          max_total_bytes: 16777216,
+          mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+          roles: ['reference'],
+        },
+        sizes: ['1024x1024'],
+        ratios: ['1:1'],
+        features: { seed: true },
+      },
+    ]);
+    await f.api('account-default', { kind: 'image', ...f.ref }, 'ui');
+    for (const [i, name] of ['a.png', 'b.png'].entries())
+      fs.writeFileSync(
+        path.join(f.workspace, name),
+        await sharp({ create: { width: 3000, height: 2000, channels: 3, background: i ? 'red' : 'blue' } })
+          .png()
+          .toBuffer()
+      );
+    const reply = await accountImage('combine', ['@a.png', 'b.png'], 1920, 1080, undefined, {
+      ratio: '1:1',
+      seed: 123,
+    });
+    expect(reply?.content.some((item) => item.text.includes('adjustments'))).toBe(true);
+    expect(reply?.structuredContent).toEqual({
+      generatedImage: { schemaVersion: 1, path: expect.stringContaining(f.workspace) },
+    });
+    const savedImages = generatedImagePaths([
+      {
+        type: 'tool_call',
+        content: {
+          name: 'mcpToolCall',
+          status: 'completed',
+          output: reply!.content.map((item) => item.text).join('\n'),
+        },
+      },
+    ]);
+    expect(savedImages).toHaveLength(1);
+    expect(fs.readFileSync(savedImages[0])).toEqual(f.firstFrame);
+    const sent = f.upstream[0] as { references: Array<{ mime_type: string; data: string; role: string }> };
+    expect(sent).toMatchObject({ mode: 'image_edit', size: '1024x1024', ratio: '1:1', options: { seed: 123 } });
+    expect(sent.references).toHaveLength(2);
+    for (const ref of sent.references) {
+      expect(ref).toMatchObject({ mime_type: 'image/jpeg', role: 'reference' });
+      expect((await sharp(Buffer.from(ref.data, 'base64')).metadata()).width).toBe(2048);
+    }
+  });
+  it('marks a refreshed-catalog rejection as definitive without claiming an uncertain submit', async () => {
+    const models = [
+      {
+        model_id: 'vid-fixture',
+        display_name: 'Video',
+        kind: 'video',
+        modes: ['text_to_video'],
+        duration: { default_seconds: 5, min_seconds: 4, max_seconds: 8 },
+        features: { audio: true },
+      },
+    ];
+    const f = await fixture(models);
+    await f.api('account-default', { kind: 'video', ...f.vid }, 'ui');
+    const original = f.service().accountBroker.catalog.bind(f.service().accountBroker);
+    vi.spyOn(f.service().accountBroker, 'catalog').mockImplementationOnce(async (target) => {
+      const value = await original(target);
+      models[0].duration.max_seconds = 5;
+      return value;
+    });
+    const job = await accountVideo({ prompt: 'eight', duration: 8 }, randomUUID());
+    expect(job).toMatchObject({ status: 'failed', submissionUncertain: false, error: 'CLOUD_MEDIA_CATALOG_CHANGED' });
+    expect(f.upstream).toHaveLength(0);
+  });
   it.each(['wrong-key', 'wrong-socket', 'socket-closed'] as const)(
     'withholds the privileged request after an invalid handshake (%s)',
     async (fault) => {
@@ -349,9 +625,13 @@ describe('account media selection, execution and artifact delivery', () => {
     await import('@/process/resources/builtinMcp/imageGenServer');
     await import('@/process/resources/builtinMcp/videoMediaServer');
     expect([...registered.keys()].sort()).toEqual([
+      'aionui_account_image_capabilities',
+      'aionui_account_video_capabilities',
       'aionui_cloud_video_generate',
       'aionui_cloud_video_status',
       'aionui_image_generation',
+      'openh3_account_image_capabilities',
+      'openh3_account_video_capabilities',
       'openh3_cloud_video_generate',
       'openh3_cloud_video_status',
       'openh3_image_generation',
@@ -414,12 +694,19 @@ describe('account media selection, execution and artifact delivery', () => {
     await f.api('account-bind', { kind: 'video', requestId, conversationId: f.conversationId, ...f.vid }, 'ui');
     const schema = z.object(toolSchemas.get('openh3_cloud_video_generate')!);
     const submissionId = randomUUID();
-    expect(schema.safeParse({ input: { prompt: 'timelapse', seed: 0 }, submissionId }).success).toBe(false);
-    expect(schema.safeParse({ input: { prompt: 'timelapse', aspectRatio: '16:9' }, submissionId }).success).toBe(false);
-    expect(schema.safeParse({ input: { prompt: 'timelapse', duration: 4.4 }, submissionId }).success).toBe(false);
-    expect(
-      schema.safeParse({ input: { prompt: 'timelapse', imagePaths: ['first.png', 'last.png'] }, submissionId }).success
-    ).toBe(false);
+    for (const extra of [
+      { seed: 0 },
+      { aspectRatio: '16:9' },
+      { duration: 4.4 },
+      { imagePaths: ['first.png', 'last.png'] },
+    ]) {
+      expect(schema.safeParse({ input: { prompt: 'timelapse', ...extra }, submissionId }).success).toBe(true);
+      expect(
+        (await invoke('openh3_cloud_video_generate', { input: { prompt: 'timelapse', ...extra }, submissionId }))
+          .isError
+      ).toBe(true);
+    }
+    expect(f.upstream).toHaveLength(0);
     const reply = await invoke('aionui_cloud_video_generate', {
       input: { prompt: 'timelapse', duration: 8, width: 1024, height: 768 },
       submissionId,
