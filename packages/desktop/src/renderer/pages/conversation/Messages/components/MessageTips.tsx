@@ -122,37 +122,41 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
         errorCode === 'USER_LLM_PROVIDER_ENDPOINT_NOT_FOUND' ||
         errorCode === 'USER_LLM_PROVIDER_PERMISSION_DENIED');
     const managedNetworkError = managedAccount && errorCode === 'USER_LLM_PROVIDER_NETWORK_ERROR';
+    const managedTimeout = managedRetryable && errorCode === 'USER_LLM_PROVIDER_TIMEOUT';
     const ownership = structuredError?.ownership;
-    const title = managedRetryable
-      ? t('conversation.agentError.managedRecovery.title')
-      : displayErrorCode
-        ? t(`conversation.agentError.codes.${displayErrorCode}.title`, {
-            defaultValue: t('conversation.agentError.fallbackTitle'),
-          })
-        : t('conversation.agentError.fallbackTitle');
-    const body = managedRetryable
-      ? t(
-          action?.kind === 'resend'
-            ? 'conversation.agentError.managedRecovery.resendBody'
-            : 'conversation.agentError.managedRecovery.body'
-        )
-      : managedAuthRequired
-        ? t('settings.cloudAccount.reauthRequired')
-        : managedSettingsRequired
-          ? t('settings.cloudAccount.managedNotice')
-          : managedNetworkError
-            ? t('conversation.agentError.resolution.retry')
-            : displayErrorCode
-              ? t(
-                  structuredError?.workspacePath
-                    ? `conversation.agentError.codes.${displayErrorCode}.bodyWithPath`
-                    : `conversation.agentError.codes.${displayErrorCode}.body`,
-                  {
-                    workspacePath: structuredError?.workspacePath,
-                    defaultValue: t('conversation.agentError.fallbackBody'),
-                  }
-                )
-              : t('conversation.agentError.fallbackBody');
+    const title =
+      managedRetryable && !managedTimeout
+        ? t('conversation.agentError.managedRecovery.title')
+        : displayErrorCode
+          ? t(`conversation.agentError.codes.${displayErrorCode}.title`, {
+              defaultValue: t('conversation.agentError.fallbackTitle'),
+            })
+          : t('conversation.agentError.fallbackTitle');
+    const body = managedTimeout
+      ? t('conversation.agentError.codes.USER_LLM_PROVIDER_TIMEOUT.body')
+      : managedRetryable
+        ? t(
+            action?.kind === 'resend'
+              ? 'conversation.agentError.managedRecovery.resendBody'
+              : 'conversation.agentError.managedRecovery.body'
+          )
+        : managedAuthRequired
+          ? t('settings.cloudAccount.reauthRequired')
+          : managedSettingsRequired
+            ? t('settings.cloudAccount.managedNotice')
+            : managedNetworkError
+              ? t('conversation.agentError.resolution.retry')
+              : displayErrorCode
+                ? t(
+                    structuredError?.workspacePath
+                      ? `conversation.agentError.codes.${displayErrorCode}.bodyWithPath`
+                      : `conversation.agentError.codes.${displayErrorCode}.body`,
+                    {
+                      workspacePath: structuredError?.workspacePath,
+                      defaultValue: t('conversation.agentError.fallbackBody'),
+                    }
+                  )
+                : t('conversation.agentError.fallbackBody');
     const ownershipLabel =
       ownership && !managedAccount
         ? t(`conversation.agentError.ownership.${ownership}`, {

@@ -860,6 +860,30 @@ describe('MessageText fork entry point', () => {
     expect(media.compareDocumentPosition(screen.getByTestId('copy-icon'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
+  it('keeps the slim historical model label above the generated image result', () => {
+    render(
+      <MessageText
+        message={forkMessage({
+          model_source: {
+            kind: 'cloud_account',
+            issuer: 'fixture',
+            subject: 'fixture',
+            provider_id: 'official',
+            model: 'gpt-6.1-sol',
+            protocol: 'ChatCompletions',
+          },
+        })}
+        results={<img alt='generated result' src='data:image/jpeg;base64,fixture' />}
+      />
+    );
+    const label = screen.getByTestId('historical-model-source');
+    expect(label).toHaveTextContent('settings.cloudAccount.official · gpt-6.1-sol');
+    expect(label).not.toHaveTextContent('ChatCompletions');
+    expect(label.compareDocumentPosition(screen.getByAltText('generated result'))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  });
+
   it('keeps authoritative results when player-only assistant markup has been stripped to empty text', () => {
     render(
       <MessageText

@@ -206,13 +206,21 @@ describe('MessageTips — FeedbackButton wiring', () => {
 
     const displayCode = code === 'USER_LLM_PROVIDER_AUTH_FAILED' ? 'USER_LLM_PROVIDER_GATEWAY_ERROR' : code;
     expect(
-      screen.getByText(retryable ? 'Could not finish the reply' : enConversation.agentError.codes[displayCode].title)
+      screen.getByText(
+        retryable && code !== 'USER_LLM_PROVIDER_TIMEOUT'
+          ? 'Could not finish the reply'
+          : enConversation.agentError.codes[displayCode].title
+      )
     ).toBeInTheDocument();
     expect(screen.queryByText('Retryable')).not.toBeInTheDocument();
     expect(screen.queryByText('settings.cloudAccount.failureUnknown')).not.toBeInTheDocument();
     expect(screen.queryByText(/Check the model provider API key/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Base URL/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'settings.cloudAccount.refreshWallet' })).not.toBeInTheDocument();
+    if (code === 'USER_LLM_PROVIDER_TIMEOUT') {
+      expect(screen.getByText(enConversation.agentError.codes.USER_LLM_PROVIDER_TIMEOUT.body)).toBeInTheDocument();
+      expect(screen.queryByText(enConversation.agentError.managedRecovery.body)).not.toBeInTheDocument();
+    }
     if (code === 'USER_LLM_PROVIDER_AUTH_FAILED') {
       expect(screen.queryByText('settings.cloudAccount.reauthRequired')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'settings.cloudAccount.login' })).not.toBeInTheDocument();

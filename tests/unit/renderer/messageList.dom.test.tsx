@@ -189,8 +189,16 @@ vi.mock('@/renderer/pages/conversation/Messages/components/MessageSkillSuggest',
 }));
 
 vi.mock('@/renderer/pages/conversation/Messages/components/MessageToolGroupSummary', () => ({
-  default: ({ messages }: { messages: Array<IMessageToolGroup | IMessageAcpToolCall> }) => (
-    <div data-testid='tool-summary'>{messages.map((message) => message.id).join(',')}</div>
+  default: ({
+    messages,
+    embedded,
+  }: {
+    messages: Array<IMessageToolGroup | IMessageAcpToolCall>;
+    embedded?: boolean;
+  }) => (
+    <div data-testid='tool-summary' data-embedded={String(Boolean(embedded))}>
+      {messages.map((message) => message.id).join(',')}
+    </div>
   ),
 }));
 
@@ -707,6 +715,41 @@ describe('MessageList', () => {
     beforeEach(() => {
       // An install intent would render the installation transcript instead; 'generate' keeps the plain list.
       mockCreationRequest = { source: 'local', intent: 'generate' };
+    });
+
+    it('keeps the authoritative generated image while tool steps use the embedded header', async () => {
+      const actualPath = 'D:\\QA\\workspace\\generated.jpg';
+      const tool: TMessage = {
+        id: 'creation-image-tool',
+        type: 'tool_call',
+        conversation_id: 'conversation-1',
+        created_at: 1,
+        content: {
+          call_id: 'image-call',
+          name: 'openh3_image_generation',
+          status: 'completed',
+          args: {},
+          output: JSON.stringify({
+            content: [
+              { type: 'text', text: JSON.stringify({ generatedImage: { schemaVersion: 1, path: actualPath } }) },
+            ],
+          }),
+        },
+      };
+      const reply = { ...createTextMessage(), created_at: 2, content: { content: '图片已生成。' } };
+      const view = render(<MessageList />, {
+        wrapper: ({ children }) => <Wrapper messages={[tool, reply]}>{children}</Wrapper>,
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-testid="generated-image-result"] img')).toHaveAttribute(
+          'src',
+          'data:image/png;base64,fixture'
+        )
+      );
+      expect(view.container.querySelectorAll('[data-testid="generated-image-result"]')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: /noiseCollapse\.toolSteps/ }));
+      expect(screen.getByTestId('tool-summary')).toHaveAttribute('data-embedded', 'true');
+      expect(imageRead).toHaveBeenCalledWith({ path: actualPath, workspace: undefined });
     });
 
     it('collapses finished tool steps behind one summary line', () => {
