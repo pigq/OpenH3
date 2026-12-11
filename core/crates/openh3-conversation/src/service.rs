@@ -58,6 +58,7 @@ use crate::convert::{
     row_to_message_response_compact, row_to_response, row_to_response_with_extra, search_row_to_item, string_to_enum,
 };
 use crate::error::ConversationError;
+use crate::message_persistence::MessageExecutionContext;
 use crate::session_context::{AionrsRuntimePermissionSeed, SessionContextBuilder};
 use crate::session_mentions;
 use crate::skill_resolver::SkillResolver;
@@ -3798,6 +3799,7 @@ impl ConversationService {
         user_id: &str,
         conversation_id: &str,
         resolved: &ResolvedChatMessage,
+        execution: &MessageExecutionContext,
         hidden: bool,
         agent: AgentInstance,
         active_turn_id: String,
@@ -3813,7 +3815,7 @@ impl ConversationService {
                 conversation_id: conversation_id.to_owned(),
                 msg_id: Some(user_msg_id.clone()),
                 r#type: "text".into(),
-                content: serde_json::json!({ "content": resolved.content }).to_string(),
+                content: execution.user_content(&resolved.content).to_string(),
                 position: Some("right".into()),
                 status: Some(MIDTURN_STATUS_QUEUED.into()),
                 hidden,
@@ -3826,25 +3828,25 @@ impl ConversationService {
                 return Err(e.into());
             }
             info!(msg_id = %user_msg_id, "Mid-turn user message persisted");
-            self.broadcaster.broadcast(WebSocketMessage::new(
-                "message.userCreated",
-                serde_json::json!({
-                    "user_id": user_id,
-                    "conversation_id": conversation_id,
-                    "msg_id": &user_msg_id,
-                    // Present ⇔ the message was delivered mid-turn; equals the
-                    // correlation id echoed on message.statusChanged.
-                    "client_msg_id": &user_msg_id,
-                    "content": &resolved.content,
-                    "position": "right",
-                    "status": MIDTURN_STATUS_QUEUED,
-                    "hidden": hidden,
-                    "created_at": user_msg.created_at,
-                }),
-            ));
+            let mut created = serde_json::json!({
+                "user_id": user_id,
+                "conversation_id": conversation_id,
+                "msg_id": &user_msg_id,
+                // Present ⇔ the message was delivered mid-turn; equals the
+                // correlation id echoed on message.statusChanged.
+                "client_msg_id": &user_msg_id,
+                "content": &resolved.content,
+                "position": "right",
+                "status": MIDTURN_STATUS_QUEUED,
+                "hidden": hidden,
+                "created_at": user_msg.created_at,
+            });
+            execution.attach_creation_settings(&mut created);
+            self.broadcaster
+                .broadcast(WebSocketMessage::new("message.userCreated", created));
         }
         let data = openh3_ai_agent::types::SendMessageData {
-            content: resolved.content.clone(),
+            content: execution.agent_content(&resolved.content),
             msg_id: user_msg_id.clone(),
             turn_id: Some(active_turn_id.clone()),
             files: resolved.files.clone(),
@@ -3969,6 +3971,8 @@ impl ConversationService {
 
         reject_deprecated_runtime_row(&row)?;
 
+        let execution = MessageExecutionContext::new(&row.extra, req.agent_context)?;
+
         // `@@` references resolve at the same boundary and with the same
         // atomicity as file attachments. Sender workspace comes from the row so
         // the block can state `workspace: same` without the model comparing
@@ -3997,7 +4001,8 @@ impl ConversationService {
 
         // Resolve file attachments at the send boundary before any persist/claim
         // (atomic: a bad reference fails the whole send). Produces the inlined
-        // `[[AION_FILES]]` content used for persistence, broadcast, and the turn.
+        // `[[AION_FILES]]` content used for persistence and broadcast. Execution
+        // context is prefixed separately when the message reaches the agent.
         let resolved = self
             .resolve_message_attachments(user_id, &content_with_sessions, &req.files)
             .await?;
@@ -4042,6 +4047,7 @@ impl ConversationService {
                         user_id,
                         conversation_id,
                         &resolved,
+                        &execution,
                         req.hidden,
                         agent,
                         active_turn_id,
@@ -4081,7 +4087,7 @@ impl ConversationService {
         // message — reuse its id instead of writing a duplicate row.
         let was_fallback = fallback_user_msg.is_some();
         let user_msg_id = fallback_user_msg.unwrap_or_else(Self::mint_msg_id);
-        let mut user_content = serde_json::json!({ "content": resolved.content });
+        let mut user_content = execution.user_content(&resolved.content);
         if let Some(context) = recovery_context.as_ref() {
             user_content[crate::startup_recovery::PENDING_RECOVERY_CONTEXT] = serde_json::json!(context);
         }
@@ -4121,19 +4127,19 @@ impl ConversationService {
 
             info!(msg_id = %user_msg_id, "User message persisted");
 
-            self.broadcaster.broadcast(WebSocketMessage::new(
-                "message.userCreated",
-                serde_json::json!({
-                    "user_id": user_id,
-                    "conversation_id": conversation_id,
-                    "msg_id": &user_msg_id,
-                    "content": &resolved.content,
-                    "position": "right",
-                    "status": "finish",
-                    "hidden": req.hidden,
-                    "created_at": user_msg.created_at,
-                }),
-            ));
+            let mut created = serde_json::json!({
+                "user_id": user_id,
+                "conversation_id": conversation_id,
+                "msg_id": &user_msg_id,
+                "content": &resolved.content,
+                "position": "right",
+                "status": "finish",
+                "hidden": req.hidden,
+                "created_at": user_msg.created_at,
+            });
+            execution.attach_creation_settings(&mut created);
+            self.broadcaster
+                .broadcast(WebSocketMessage::new("message.userCreated", created));
         }
 
         // Build task options from conversation row
@@ -4173,7 +4179,9 @@ impl ConversationService {
         ConversationTurnOrchestrator::new(self.clone(), Arc::clone(task_manager)).spawn_user_turn(TurnStartInput {
             user_id: user_id.to_owned(),
             conversation: row,
-            content: recovery_context.map_or_else(|| resolved.content.clone(), |context| context + &resolved.content),
+            content: execution.agent_content(
+                &recovery_context.map_or_else(|| resolved.content.clone(), |context| context + &resolved.content),
+            ),
             files: resolved.files,
             inject_skills: req.inject_skills,
             required_runtime_mode: None,

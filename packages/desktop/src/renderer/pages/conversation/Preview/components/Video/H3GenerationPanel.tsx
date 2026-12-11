@@ -114,7 +114,7 @@ export default function H3GenerationPanel() {
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: 'Images, videos, and audio',
+          name: t('preview.video.h3MediaFilter'),
           extensions: [
             'png',
             'jpg',
@@ -246,7 +246,7 @@ export default function H3GenerationPanel() {
           className={runtimeStatus.acceleration.backend === 'sla' ? styles.runtimeReady : styles.runtimeMissing}
           aria-live='polite'
         >
-          {`Attention: ${runtimeStatus.acceleration.backend}${runtimeStatus.acceleration.backend === 'dense' ? ` (${runtimeStatus.acceleration.reason})` : ''}`}
+          {`${t('preview.video.h3Attention')}: ${runtimeStatus.acceleration.backend}${runtimeStatus.acceleration.backend === 'dense' ? ` (${runtimeStatus.acceleration.reason})` : ''}`}
         </div>
       )}
       <Input.TextArea
@@ -287,7 +287,10 @@ export default function H3GenerationPanel() {
           {references.map((reference) => (
             <div className={styles.h3ReferenceItem} key={`${reference.type}:${reference.path}`}>
               <span title={reference.path}>
-                {reference.type} · {reference.path.split(/[\\/]/).pop()}
+                {t(
+                  `preview.video.${reference.type === 'image' ? 'h3ReferenceImage' : reference.type === 'video' ? 'h3ReferenceVideo' : 'h3ReferenceAudio'}`
+                )}{' '}
+                · {reference.path.split(/[\\/]/).pop()}
               </span>
               <Button
                 type='text'
@@ -405,6 +408,7 @@ export default function H3GenerationPanel() {
                 data-testid={`h3-compare-output-${version.id}`}
                 className={styles.h3Output}
                 src={h3JobApi.resourceUrl(version.artifactPath)}
+                aria-label={t('preview.video.h3CompareOutput', { label: version.label })}
                 controls
                 preload='metadata'
               />
@@ -418,7 +422,14 @@ export default function H3GenerationPanel() {
         </div>
       )}
       {outputUrl && (
-        <video data-testid='h3-output-video' className={styles.h3Output} src={outputUrl} controls preload='metadata' />
+        <video
+          data-testid='h3-output-video'
+          className={styles.h3Output}
+          src={outputUrl}
+          aria-label={t('preview.video.h3Output')}
+          controls
+          preload='metadata'
+        />
       )}
     </section>
   );

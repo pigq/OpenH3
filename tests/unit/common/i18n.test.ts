@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import { normalizeLanguageCode, DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from '@/common/config/i18n';
 import { rememberedApprovalLabel, type ApprovalScope } from '@/common/chat/approval/approvalTypes';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createInstance } from 'i18next';
 import nativeFixtures from '../../fixtures/native-permission-presentation.json';
@@ -107,5 +108,116 @@ describe('i18n', () => {
       expect(normalizeLanguageCode('it')).toBe(DEFAULT_LANGUAGE);
       expect(normalizeLanguageCode('')).toBe(DEFAULT_LANGUAGE);
     });
+  });
+});
+
+const toolKeys = [
+  'viewSteps',
+  'input',
+  'output',
+  'loading',
+  'loadFailed',
+  'openh3Tool',
+  'pending',
+  'inProgress',
+  'completed',
+  'failed',
+  'cancelled',
+  'fileEdit',
+  'fileRead',
+  'shellCommand',
+  'unknownFile',
+  'toolCallId',
+];
+const staticKeys = [
+  ...toolKeys.map((key) => `conversation.toolLabels.${key}`),
+  'conversation.workspace.search.empty',
+  'conversation.commandQueue.pausedAfterFailure',
+  'preview.sideBySide',
+  'preview.fallbackTitles.markdown',
+  'preview.fallbackTitles.diff',
+  'preview.fallbackTitles.image',
+  'preview.video.h3Attention',
+  'preview.video.h3MediaFilter',
+  'preview.video.h3ReferenceImage',
+  'preview.video.h3ReferenceVideo',
+  'preview.video.h3ReferenceAudio',
+  'preview.video.h3Output',
+  'common.operationFailed',
+  'settings.agents',
+  'settings.appDescription',
+  'messages.confirmation.no',
+];
+
+describe('tool and preview copy', () => {
+  it.each(SUPPORTED_LANGUAGES)(
+    'resolves all changed labels in %s without fallback or escaped interpolation',
+    async (locale) => {
+      const resources = Object.fromEntries(
+        ['conversation', 'preview', 'common', 'settings', 'messages'].map((module) => [
+          module,
+          JSON.parse(
+            readFileSync(
+              path.resolve('packages/desktop/src/renderer/services/i18n/locales', locale, `${module}.json`),
+              'utf8'
+            )
+          ),
+        ])
+      );
+      const translator = createInstance();
+      await translator.init({
+        lng: locale,
+        fallbackLng: false,
+        resources: { [locale]: { translation: resources } },
+        interpolation: { escapeValue: false },
+      });
+      for (const key of staticKeys) {
+        expect(translator.t(key), key).not.toBe(key);
+        expect(translator.t(key), key).not.toContain('{{');
+      }
+      expect(translator.t('conversation.h3Activity.durationSeconds', { seconds: '4.46' })).toContain('4.46');
+      const elapsed = translator.t('conversation.h3Activity.elapsedTime', { minutes: 1, seconds: 5 });
+      expect(elapsed).toContain('1');
+      expect(elapsed).toContain('5');
+      expect(elapsed).not.toContain('{{');
+      expect(translator.t('common.fileCount', { count: 2 })).toContain('2');
+      expect(translator.t('preview.video.h3CompareOutput', { label: '<draft & source>' })).toContain(
+        '<draft & source>'
+      );
+      expect(translator.t('messages.confirmation.no')).toContain('Esc');
+      if (locale === 'zh-CN') {
+        expect(translator.t('settings.agents')).toBe('智能体');
+        expect(translator.t('settings.appDescription')).toBe('一个桌面，让 AI Agent 真正协作。');
+        expect(translator.t('conversation.h3Activity.durationSeconds', { seconds: '4.46' })).toBe('4.46 秒');
+        expect(elapsed).toBe('1 分 5 秒');
+      }
+    }
+  );
+});
+
+const require = createRequire(import.meta.url);
+
+describe('user-facing copy guard', () => {
+  it('detects visible text, literal accessibility labels, and toast messages without flagging translated or technical content', () => {
+    const { findHardcodedUiCopy } = require('../../../scripts/check-i18n.js');
+    const findings = findHardcodedUiCopy(
+      'fixture.tsx',
+      `
+        const details = 'openh3_h3_generate_video';
+        const icon = <img alt='Generated image' aria-label={'Download image'} title={t('preview.title')} />;
+        const ui = <div>View Steps <span>Input</span><span>{t('common.loading')}</span></div>;
+        Message.warning('Operation failed');
+        console.error('Technical log');
+        const brand = <img alt='OpenH3' />;
+        const code = <pre>{details}</pre>;
+      `
+    );
+    expect(findings.map((item: { text: string }) => item.text)).toEqual([
+      'Generated image',
+      'Download image',
+      'View Steps',
+      'Input',
+      'Operation failed',
+    ]);
   });
 });

@@ -78,7 +78,7 @@
     "yesAllowAlways": "Yes, allow always",
     "yesAlwaysAllowTool": "Yes, always allow {{serverName}} / {{toolName}}",
     "yesAlwaysAllowServer": "Yes, always allow all {{serverName}} tools",
-    "no": "No (esc)",
+    "no": "No (Esc)",
     "yesAlwaysAllowCommand": "Yes, always allow running {{command}}",
     "yesAlwaysAllowRead": "Yes, always allow reading files",
     "yesAlwaysAllowEdit": "Yes, always allow editing files",

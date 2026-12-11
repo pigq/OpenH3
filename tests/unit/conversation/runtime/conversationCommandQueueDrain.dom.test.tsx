@@ -45,6 +45,10 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+vi.mock('i18next', () => ({
+  default: { t: (key: string) => `localized:${key}` },
+}));
+
 vi.mock('@arco-design/web-react', () => ({
   Message: {
     info: vi.fn(),
@@ -398,6 +402,7 @@ describe('useConversationCommandQueue drain', () => {
     emitTurnCompleted('conv-background-failure');
 
     await waitFor(() => expect(Message.warning).toHaveBeenCalledTimes(1));
+    expect(Message.warning).toHaveBeenCalledWith('localized:conversation.commandQueue.pausedAfterFailure');
     const persistedState = JSON.parse(sessionStorage.getItem(storageKey('conv-background-failure')) ?? '{}');
     expect(persistedState).toMatchObject({
       isPaused: true,

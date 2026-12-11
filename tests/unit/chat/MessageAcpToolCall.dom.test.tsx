@@ -97,6 +97,20 @@ describe('MessageAcpToolCall image output', () => {
     mockMessageError.mockClear();
   });
 
+  it.each([
+    ['edit', 'pending', 'fileEdit', 'pending'],
+    ['read', 'in_progress', 'fileRead', 'inProgress'],
+    ['execute', 'completed', 'shellCommand', 'completed'],
+  ] as const)(
+    'localizes %s tool labels and %s status while preserving the call identifier',
+    (kind, status, kindKey, statusKey) => {
+      render(<MessageAcpToolCall message={createMessage({ ...baseUpdate, title: '', kind, status })} />);
+      expect(screen.getByText(`conversation.toolLabels.${kindKey}`)).toBeInTheDocument();
+      expect(screen.getByText(`conversation.toolLabels.${statusKey}`)).toBeInTheDocument();
+      expect(screen.getByText('conversation.toolLabels.toolCallId: ig_test_image')).toBeInTheDocument();
+    }
+  );
+
   it('renders nothing when update content is missing', () => {
     const { container } = render(
       <MessageAcpToolCall
@@ -234,9 +248,9 @@ describe('MessageAcpToolCall image output', () => {
 
   it('renders kind fallback labels when title is missing', () => {
     const cases: Array<[IMessageAcpToolCall['content']['update']['kind'], string]> = [
-      ['edit', 'File Edit'],
-      ['read', 'File Read'],
-      ['execute', 'Shell Command'],
+      ['edit', 'conversation.toolLabels.fileEdit'],
+      ['read', 'conversation.toolLabels.fileRead'],
+      ['execute', 'conversation.toolLabels.shellCommand'],
       ['custom' as IMessageAcpToolCall['content']['update']['kind'], 'custom'],
     ];
 
@@ -265,7 +279,7 @@ describe('MessageAcpToolCall image output', () => {
         })}
       />
     );
-    expect(screen.getByText('Pending')).toBeInTheDocument();
+    expect(screen.getByText('conversation.toolLabels.pending')).toBeInTheDocument();
 
     rerender(
       <MessageAcpToolCall
@@ -275,7 +289,7 @@ describe('MessageAcpToolCall image output', () => {
         })}
       />
     );
-    expect(screen.getByText('In Progress')).toBeInTheDocument();
+    expect(screen.getByText('conversation.toolLabels.inProgress')).toBeInTheDocument();
   });
 
   it('renders raw input and content variants', () => {

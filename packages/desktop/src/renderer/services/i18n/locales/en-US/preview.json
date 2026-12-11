@@ -42,7 +42,14 @@
     "range": "Selected range",
     "playSelection": "Play selection",
     "loadFailed": "Unable to play this video. Check the file or codec.",
-    "sourceChanged": "The source file changed. Refresh before selecting again."
+    "sourceChanged": "The source file changed. Refresh before selecting again.",
+    "h3Attention": "Attention backend",
+    "h3MediaFilter": "Images, videos, and audio",
+    "h3ReferenceImage": "Image",
+    "h3ReferenceVideo": "Video",
+    "h3ReferenceAudio": "Audio",
+    "h3Output": "Generated video",
+    "h3CompareOutput": "Video comparison: {{label}}"
   },
   "loading": "Loading...",
   "downloadFile": "Download file",
@@ -237,5 +244,11 @@
     "empty": "No files found",
     "entries": "{{count}} items"
   },
-  "saveAs": "Save as…"
+  "saveAs": "Save as…",
+  "sideBySide": "Side by side",
+  "fallbackTitles": {
+    "markdown": "Markdown",
+    "diff": "Diff",
+    "image": "Image"
+  }
 }

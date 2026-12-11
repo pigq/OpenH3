@@ -843,6 +843,7 @@ const GuidPage: React.FC = () => {
 
           <div className={isAiCreationPage ? styles.creationComposer : undefined}>
             <AssistantSelectionArea
+              creationContext={isAiCreationPage}
               selectedAssistantId={agentSelection.selectedAssistantId}
               assistants={agentSelection.assistants}
               localeKey={localeKey}

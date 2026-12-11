@@ -88,6 +88,13 @@ const duration = z
           value.options_seconds.includes(value.default_seconds) &&
           value.options_seconds.every((n) => n >= value.min_seconds && n <= value.max_seconds)))
   );
+const accountMediaPrice = z.object({
+  unit: z.enum(['image', 'second', 'request']),
+  usd: z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  from: z.boolean().optional(),
+});
+/** Current-group display hint supplied by the gateway; final charges are settled by the gateway. */
+export type AccountMediaPrice = z.infer<typeof accountMediaPrice>;
 const modelV2 = z
   .object({
     model_id: publicLabel,
@@ -104,6 +111,13 @@ const modelV2 = z
     sizes: stringOptions,
     ratios: stringOptions,
     duration: duration.optional(),
+    price: z
+      .unknown()
+      .optional()
+      .transform((value) => {
+        const parsed = accountMediaPrice.safeParse(value);
+        return parsed.success ? parsed.data : undefined;
+      }),
     features: z
       .unknown()
       .optional()
@@ -117,6 +131,7 @@ const modelV2 = z
       }),
   })
   .transform((value) => {
+    const { price, ...publicModel } = value;
     const budget = ACCOUNT_MEDIA_BUDGET[value.kind];
     const refs = value.image_input;
     const modes = value.modes.filter((mode) => {
@@ -128,7 +143,8 @@ const modelV2 = z
         : refs.max_count > 0 && refs.roles.includes(mode === 'first_frame_to_video' ? 'first_frame' : 'reference');
     });
     return {
-      ...value,
+      ...publicModel,
+      ...(price ? { price } : {}),
       modes,
       duration: value.kind === 'video' ? value.duration : undefined,
       ...(refs

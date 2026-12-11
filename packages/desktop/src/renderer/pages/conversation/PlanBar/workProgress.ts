@@ -14,6 +14,7 @@ import {
   ratioFromSize,
 } from '@/renderer/pages/conversation/runtime/GenerationCard/generationRatio';
 import { useSyncExternalStore } from 'react';
+import { agentErrorDisplayCode } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/agentErrorPresentation';
 
 export type WorkStatus = 'pending' | 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting' | 'cancelled';
 export type WorkKind = 'plan' | 'task' | 'subagent' | 'background' | 'workflow' | 'install' | 'generation';
@@ -44,7 +45,13 @@ export type WorkTask = {
   /** Requested output width / height, present when the job recorded a size. */
   ratio?: number;
 };
-export type WorkSnapshot = { tasks: WorkTask[]; isProcessing: boolean; pendingConfirmations: number };
+export type WorkSnapshot = {
+  tasks: WorkTask[];
+  isProcessing: boolean;
+  pendingConfirmations: number;
+  /** Classification only; raw error diagnostics stay in the message details. */
+  failure?: { tipId: string; code?: string };
+};
 export type WorkRuntime = {
   isProcessing: boolean;
   pendingConfirmations: number;
@@ -205,6 +212,11 @@ export function projectWorkProgress(
   const tasks = new Map<string, WorkTask>();
   const lastUser = messages.findLastIndex((message) => message.position === 'right');
   const currentMessages = lastUser < 0 ? messages : messages.slice(lastUser + 1);
+  const latestReply = currentMessages.findLast(
+    (message) =>
+      !message.hidden && (message.type === 'text' || (message.type === 'tips' && message.content.type === 'error'))
+  );
+  const failureCode = latestReply?.type === 'tips' ? agentErrorDisplayCode(latestReply) : undefined;
   const currentRefs = new Set<string>();
   if (lastUser >= 0) {
     const comfy = workComfyIds(currentMessages);
@@ -538,5 +550,11 @@ export function projectWorkProgress(
     tasks: [...tasks.values()],
     isProcessing: runtime.isProcessing,
     pendingConfirmations: runtime.pendingConfirmations,
+    ...(latestReply?.type === 'tips' && {
+      failure: {
+        tipId: latestReply.id,
+        ...(failureCode ? { code: failureCode } : {}),
+      },
+    }),
   };
 }

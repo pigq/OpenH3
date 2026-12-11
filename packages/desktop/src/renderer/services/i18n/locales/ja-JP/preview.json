@@ -42,7 +42,14 @@
     "range": "選択範囲",
     "playSelection": "選択範囲を再生",
     "loadFailed": "動画を再生できません。ファイルまたはコーデックを確認してください。",
-    "sourceChanged": "元のファイルが変更されました。更新して再選択してください。"
+    "sourceChanged": "元のファイルが変更されました。更新して再選択してください。",
+    "h3Attention": "アテンションバックエンド",
+    "h3MediaFilter": "画像、動画、音声",
+    "h3ReferenceImage": "画像",
+    "h3ReferenceVideo": "動画",
+    "h3ReferenceAudio": "音声",
+    "h3Output": "生成された動画",
+    "h3CompareOutput": "動画比較：{{label}}"
   },
   "loading": "読み込み中...",
   "downloadFile": "ファイルをダウンロード",
@@ -237,5 +244,11 @@
     "empty": "ファイルがありません",
     "entries": "{{count}} 件"
   },
-  "saveAs": "名前を付けて保存…"
+  "saveAs": "名前を付けて保存…",
+  "sideBySide": "左右に比較",
+  "fallbackTitles": {
+    "markdown": "Markdown 文書",
+    "diff": "変更の比較",
+    "image": "画像"
+  }
 }

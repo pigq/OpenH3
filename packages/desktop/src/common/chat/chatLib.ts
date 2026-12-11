@@ -149,6 +149,8 @@ export type IMessageText = IMessage<
   'text',
   {
     content: string;
+    /** Public creation selection captured for this user message by Core. */
+    creation_settings?: { kind: 'image' | 'video'; source: 'local' | 'cloud'; model: string };
     /** Backend explicitly replaced the accumulated text for this msg_id. */
     replace?: boolean;
     cronMeta?: CronMessageMeta;
@@ -485,6 +487,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 type RawTextMessageContent = {
   content?: unknown;
+  creation_settings?: unknown;
   replace?: unknown;
   cronMeta?: unknown;
   teammateMessage?: unknown;
@@ -510,6 +513,20 @@ const isCronMessageMeta = (value: unknown): value is CronMessageMeta =>
   typeof value.cron_job_id === 'string' &&
   typeof value.cron_job_name === 'string' &&
   typeof value.triggered_at === 'number';
+
+const normalizeCreationSettings = (value: unknown): IMessageText['content']['creation_settings'] => {
+  if (
+    !isObject(value) ||
+    (value.kind !== 'image' && value.kind !== 'video') ||
+    (value.source !== 'local' && value.source !== 'cloud') ||
+    typeof value.model !== 'string' ||
+    !value.model.trim() ||
+    value.model.length > 256 ||
+    [...value.model].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+  )
+    return undefined;
+  return { kind: value.kind, source: value.source, model: value.model };
+};
 
 const firstStringField = (
   data: RawTextMessageContent,
@@ -537,11 +554,13 @@ const normalizeTextMessageContentObject = (
     'senderConversationID',
   ]);
   const cronMeta = isCronMessageMeta(data.cronMeta) ? data.cronMeta : undefined;
+  const creation_settings = normalizeCreationSettings(data.creation_settings);
   const replace = options?.replace === true || data.replace === true;
   const teammateMessage = Boolean(data.teammateMessage) || Boolean(data.teammate_message);
 
   return {
     content,
+    ...(creation_settings ? { creation_settings } : {}),
     ...(replace ? { replace: true } : {}),
     ...(cronMeta ? { cronMeta } : {}),
     ...(teammateMessage ? { teammateMessage: true } : {}),

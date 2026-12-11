@@ -42,7 +42,14 @@
     "range": "選取範圍",
     "playSelection": "播放選段",
     "loadFailed": "無法播放此影片，請檢查檔案或編碼格式。",
-    "sourceChanged": "來源檔案已變更，請重新整理後再選取。"
+    "sourceChanged": "來源檔案已變更，請重新整理後再選取。",
+    "h3Attention": "注意力後端",
+    "h3MediaFilter": "圖片、影片和音訊",
+    "h3ReferenceImage": "圖片",
+    "h3ReferenceVideo": "影片",
+    "h3ReferenceAudio": "音訊",
+    "h3Output": "生成的影片",
+    "h3CompareOutput": "影片比較：{{label}}"
   },
   "loading": "載入中...",
   "downloadFile": "下載檔案",
@@ -237,5 +244,11 @@
     "empty": "找不到檔案",
     "entries": "{{count}} 個項目"
   },
-  "saveAs": "另存新檔…"
+  "saveAs": "另存新檔…",
+  "sideBySide": "並排比較",
+  "fallbackTitles": {
+    "markdown": "Markdown 文件",
+    "diff": "變更比較",
+    "image": "圖片"
+  }
 }

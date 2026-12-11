@@ -56,6 +56,7 @@ import { usePreviewContext } from '@/renderer/pages/conversation/Preview';
 import { useTeamPermission } from '@/renderer/pages/team/hooks/TeamPermissionContext';
 import type { TeamSendBoxRuntime } from '@/renderer/pages/team/components/teamSendRuntime';
 import type { AcceptedUserSend } from './useManagedTurnRecovery';
+import type { ManagedRecoveryAction } from '../../Messages/components/MessageTips';
 import { allSupportedExts } from '@/renderer/services/FileService';
 import { iconColors } from '@/renderer/styles/colors';
 import type { SessionRef } from '@/common/adapter/ipcBridge';
@@ -162,6 +163,7 @@ const AionrsSendBox: React.FC<{
   teamRuntime?: TeamSendBoxRuntime;
   onSendAccepted?: (send: AcceptedUserSend) => void;
   recoveryDraft?: { text: string };
+  progressRecovery?: { tipId: string; action: ManagedRecoveryAction };
 }> = ({
   conversation_id,
   modelSelection,
@@ -171,6 +173,7 @@ const AionrsSendBox: React.FC<{
   teamRuntime,
   onSendAccepted,
   recoveryDraft,
+  progressRecovery,
 }) => {
   const [dynamicModes, setDynamicModes] = useState<AgentModeOption[]>([]);
   const [currentMode, setCurrentMode] = useState<string | undefined>(session_mode);
@@ -338,7 +341,12 @@ const AionrsSendBox: React.FC<{
   });
 
   const executeCommand = useCallback(
-    async ({ input, files, sessions }: Pick<ConversationCommandQueueItem, 'input' | 'files' | 'sessions'>) => {
+    async ({
+      input,
+      files,
+      sessions,
+      agent_context,
+    }: Pick<ConversationCommandQueueItem, 'input' | 'files' | 'sessions'> & { agent_context?: string }) => {
       if (teamPermission) await teamPermission.warmupSession();
       if (!current_model?.use_model) {
         Message.warning(t('conversation.chat.noModelSelected'));
@@ -363,6 +371,7 @@ const AionrsSendBox: React.FC<{
         setWaitingResponse(true);
         const res = await ipcBridge.conversation.sendMessage.invoke({
           input,
+          ...(agent_context ? { agent_context } : {}),
           conversation_id,
           files,
           // `@@` references. Omitting this makes the whole feature silently
@@ -371,7 +380,14 @@ const AionrsSendBox: React.FC<{
         });
         setActiveMsgId(res.msg_id);
         markSendAccepted(res.turn_id, res.runtime, res.msg_id);
-        onSendAccepted?.({ conversationId: conversation_id, userMessageId: res.msg_id, input, files, sessions });
+        onSendAccepted?.({
+          conversationId: conversation_id,
+          userMessageId: res.msg_id,
+          input,
+          files,
+          sessions,
+          ...(agent_context ? { agent_context } : {}),
+        });
         emitter.emit('chat.history.refresh');
         if (files.length > 0) {
           emitter.emit('aionrs.workspace.refresh');
@@ -463,6 +479,7 @@ const AionrsSendBox: React.FC<{
           guidDraftScope: storedScope,
           creationRequestId,
           creationRequest,
+          agent_context,
         } = JSON.parse(storedMessage);
         const input = typeof initialInput === 'string' ? initialInput : '';
         const guidDraftScope = getGuidDraftScope();
@@ -492,7 +509,11 @@ const AionrsSendBox: React.FC<{
           bindingPending = false;
         }
         if (!input.trim() || guidDraftScope !== getGuidDraftScope()) return;
-        await executeCommand({ input, files: initialRefs });
+        await executeCommand({
+          input,
+          files: initialRefs,
+          ...(typeof agent_context === 'string' ? { agent_context } : {}),
+        });
         if (typeof guidDraft === 'string') clearGuidDraftIfMatches(guidDraft, guidDraftScope);
       } catch (error) {
         console.error('[AionrsSendBox] Failed to send initial message:', error);
@@ -878,7 +899,7 @@ const AionrsSendBox: React.FC<{
 
   return (
     <div className={`${sendBoxWidthClass} flex flex-col mt-auto mb-16px`}>
-      <WorkProgressBar conversationId={conversation_id} />
+      <WorkProgressBar conversationId={conversation_id} recovery={progressRecovery} />
       <CommandQueuePanel
         items={queuedCommands}
         mode={queueMode}

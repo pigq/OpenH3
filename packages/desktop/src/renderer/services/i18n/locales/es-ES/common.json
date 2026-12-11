@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "Error de página",
     "description": "No se pudo mostrar esta página. Recárgala para continuar."
-  }
+  },
+  "fileCount": "Archivos ({{count}})",
+  "operationFailed": "La operación falló"
 }

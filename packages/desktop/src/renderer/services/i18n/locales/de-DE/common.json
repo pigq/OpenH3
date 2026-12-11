@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "Seitenfehler",
     "description": "Diese Seite konnte nicht angezeigt werden. Laden Sie sie neu."
-  }
+  },
+  "fileCount": "Dateien ({{count}})",
+  "operationFailed": "Vorgang fehlgeschlagen"
 }

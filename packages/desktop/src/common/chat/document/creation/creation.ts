@@ -80,9 +80,9 @@ export type CreationRequest = Pick<
   installContext?: LocalModelInstallContext;
 };
 
-/** Attach explicit user choices to the first turn without exposing credentials. */
-export function creationMessage(input: string, summary: string): string {
-  return `${input}\n\n${summary}`;
+/** Keep execution context separate from the user's own words. */
+export function creationMessage(input: string, summary: string): { input: string; agent_context: string } {
+  return { input, agent_context: summary };
 }
 
 /** Copy only session transports; never update global model or MCP settings. */

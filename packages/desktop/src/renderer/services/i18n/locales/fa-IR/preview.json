@@ -42,7 +42,14 @@
     "range": "بازه انتخاب‌شده",
     "playSelection": "پخش انتخاب",
     "loadFailed": "پخش ویدیو ممکن نیست. فایل یا کدک را بررسی کنید.",
-    "sourceChanged": "فایل منبع تغییر کرده است. تازه‌سازی و دوباره انتخاب کنید."
+    "sourceChanged": "فایل منبع تغییر کرده است. تازه‌سازی و دوباره انتخاب کنید.",
+    "h3Attention": "موتور سازوکار توجه",
+    "h3MediaFilter": "تصاویر، ویدیوها و صدا",
+    "h3ReferenceImage": "تصویر",
+    "h3ReferenceVideo": "ویدیو",
+    "h3ReferenceAudio": "صدا",
+    "h3Output": "ویدیوی تولیدشده",
+    "h3CompareOutput": "مقایسه ویدیو: {{label}}"
   },
   "loading": "در حال بارگذاری...",
   "downloadFile": "دانلود فایل",
@@ -237,5 +244,11 @@
     "empty": "فایلی پیدا نشد",
     "entries": "{{count}} مورد"
   },
-  "saveAs": "ذخیره با نام…"
+  "saveAs": "ذخیره با نام…",
+  "sideBySide": "کنار هم",
+  "fallbackTitles": {
+    "markdown": "سند Markdown",
+    "diff": "مقایسه تغییرات",
+    "image": "تصویر"
+  }
 }

@@ -780,7 +780,7 @@ const MessageList: React.FC<{
                 label={t('conversation.noiseCollapse.toolSteps', { count: item.messages.length })}
                 forceOpen={hasRunningToolMessages(item.messages)}
               >
-                <MessageToolGroupSummary messages={item.messages}></MessageToolGroupSummary>
+                <MessageToolGroupSummary messages={item.messages} embedded />
               </CollapsibleNoise>
             ) : (
               <MessageToolGroupSummary messages={item.messages}></MessageToolGroupSummary>

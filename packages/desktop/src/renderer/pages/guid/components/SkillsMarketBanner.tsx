@@ -45,12 +45,12 @@ const SkillsMarketBanner: React.FC = () => {
         await configService.set('skillsMarket.enabled', checked);
       } catch (error) {
         console.error('Failed to toggle Skills Market:', error);
-        Message.error('Operation failed');
+        Message.error(t('common.operationFailed'));
       } finally {
         setLoading(false);
       }
     },
-    [loading]
+    [loading, t]
   );
 
   const handleOpenDetails = useCallback(async () => {

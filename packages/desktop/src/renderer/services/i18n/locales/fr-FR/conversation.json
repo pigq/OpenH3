@@ -140,7 +140,7 @@
       "reconnect_agent": "Redémarrez ou reconnectez l'agent sélectionné, puis réessayez.",
       "check_agent_login": "Connectez-vous à l'agent sélectionné ou actualisez ses informations d'identification.",
       "check_agent_installation": "Vérifiez l'installation de l'agent et la configuration des commandes locales.",
-      "check_agent_version": "Vérifiez le protocole de l'agent et la compatibilité des versions.",
+      "check_agent_version": "Mettez l’agent à jour vers une version compatible avec OpenH3.",
       "check_local_command": "Installez la commande manquante ou confirmez qu'elle a été ajoutée à PATH.",
       "check_provider_credentials": "Vérifiez la clé API du fournisseur de modèles ou les informations d'identification du compte dans les paramètres.",
       "check_provider_billing": "Vérifiez le solde, les crédits ou le quota du fournisseur de modèles.",
@@ -153,7 +153,7 @@
       "aionui": "Application",
       "user_agent": "Agent",
       "user_llm_provider": "Fournisseur de modèles",
-      "unknown_upstream": "En amont"
+      "unknown_upstream": "Service externe"
     },
     "codes": {
       "AIONUI_STREAM_BROKEN": {
@@ -178,7 +178,7 @@
       },
       "USER_AGENT_NOT_INSTALLED": {
         "title": "L'agent sélectionné n'est pas installé",
-        "body": "Installez la CLI ou l'application requise par cet agent, puis reconnectez-la dans les paramètres."
+        "body": "Installez l’application requise par cet agent, puis reconnectez-le dans les paramètres."
       },
       "USER_AGENT_STARTUP_FAILED": {
         "title": "L'agent sélectionné n'a pas pu démarrer",
@@ -202,43 +202,43 @@
       },
       "USER_AGENT_UNSUPPORTED_METHOD": {
         "title": "L'agent sélectionné ne prend pas en charge cette action",
-        "body": "L'agent a signalé que la méthode ACP demandée n'est pas prise en charge ou n'est pas disponible."
+        "body": "L’agent sélectionné ne prend pas en charge cette action ou elle est actuellement indisponible."
       },
       "USER_AGENT_INVALID_PARAMS": {
         "title": "L'agent sélectionné a rejeté la demande",
         "body": "L'agent a signalé que les paramètres de la demande n'étaient pas valides."
       },
       "USER_AGENT_HANDSHAKE_FAILED": {
-        "title": "Échec de la négociation avec l'agent",
-        "body": "L'agent sélectionné n'a pas pu terminer sa négociation de démarrage. Redémarrez ou reconnectez l'agent, puis réessayez."
+        "title": "Impossible de se connecter à l’agent",
+        "body": "La connexion à l’agent sélectionné n’a pas abouti. Redémarrez ou reconnectez l’agent, puis réessayez."
       },
       "USER_AGENT_HANDSHAKE_TIMEOUT": {
-        "title": "La poignée de main de l'agent a expiré",
-        "body": "L'agent sélectionné n'a pas terminé sa négociation de démarrage à temps. Vérifiez s'il démarre toujours ou est bloqué, puis réessayez."
+        "title": "La connexion à l’agent a pris trop de temps",
+        "body": "L’agent sélectionné n’a pas pu se connecter à temps. Vérifiez s’il démarre encore ou attend une connexion au compte, puis réessayez."
       },
       "USER_AGENT_ACP_INIT_FAILED": {
-        "title": "L'initialisation du protocole de l'agent a échoué",
-        "body": "L'application n'a pas pu initialiser une session Agent Client Protocol avec cet agent."
+        "title": "Impossible de démarrer la session de l’agent",
+        "body": "OpenH3 n’a pas pu démarrer de session avec l’agent sélectionné."
       },
       "USER_AGENT_PROTOCOL_PARSE_ERROR": {
-        "title": "L'agent a signalé une erreur d'analyse de protocole",
-        "body": "L'agent sélectionné a signalé qu'un message ACP/JSON-RPC n'a pas pu être analysé."
+        "title": "Un message de l’agent n’a pas pu être lu",
+        "body": "Un message de l’agent n’a pas pu être lu. Réessayez ; si cela se reproduit, mettez l’agent à jour."
       },
       "USER_AGENT_INVALID_REQUEST": {
-        "title": "L'agent a signalé une demande de protocole non valide",
-        "body": "L'agent sélectionné a signalé que l'objet de requête ACP/JSON-RPC n'était pas valide."
+        "title": "L’agent n’a pas pu accepter la demande",
+        "body": "L’agent sélectionné indique que le format de la demande n’est pas valide."
       },
       "USER_AGENT_RESOURCE_NOT_FOUND": {
         "title": "L'agent n'a pas pu trouver une ressource requise",
         "body": "L'agent sélectionné a signalé qu'une ressource requise, telle qu'un fichier, n'a pas été trouvée."
       },
       "USER_AGENT_PROTOCOL_ERROR": {
-        "title": "L'agent a renvoyé une erreur de protocole",
-        "body": "L'agent sélectionné a renvoyé un code d'erreur ACP non standard."
+        "title": "L’agent n’a pas pu traiter la demande",
+        "body": "L’agent sélectionné a renvoyé une erreur pendant le traitement de cette demande."
       },
       "USER_AGENT_PROTOCOL_MISMATCH": {
-        "title": "Les versions du protocole de l'agent sont incompatibles",
-        "body": "L'application et l'agent sélectionné n'ont pas pu utiliser une version de protocole ACP compatible."
+        "title": "Les versions de l’agent sont incompatibles",
+        "body": "La version de l’agent sélectionné n’est pas compatible avec OpenH3. Mettez l’agent à jour et réessayez."
       },
       "USER_AGENT_NO_PREVIOUS_SESSION": {
         "title": "La session d'agent précédente n'est pas disponible",
@@ -326,8 +326,8 @@
         "bodyWithPath": "L'agent actuel n'a pas pu s'exécuter dans le chemin de l'espace de travail « {{workspacePath}} ». Assurez-vous que le chemin de l'espace de travail existe."
       },
       "UNKNOWN_UPSTREAM_ERROR": {
-        "title": "L'agent ou le fournisseur en amont a échoué",
-        "body": "L'application a reçu une erreur en amont, mais n'a pas pu déterminer si elle provenait de l'agent, du fournisseur, du réseau ou de l'environnement local."
+        "title": "L’agent ou le service de modèles n’a pas pu terminer la demande",
+        "body": "La demande a échoué, mais la cause n’est pas encore connue. Elle peut être liée à l’agent, au service de modèles, au réseau ou à l’environnement local."
       },
       "MCP_HTTP_RESPONSE_READ_FAILED": {
         "title": "Échec de la lecture de la réponse de l'assistant de l'équipe",
@@ -343,7 +343,7 @@
       },
       "MCP_TCP_READ_FAILED": {
         "title": "Échec de la lecture de l'assistant de l'équipe locale",
-        "body": "OpenH3 n'a pas pu lire la réponse TCP de l'assistant de l'équipe locale. Réessayez une fois et redémarrez l'application si elle continue d'échouer."
+        "body": "OpenH3 n’a pas pu lire la réponse de l’assistant local de l’équipe. Réessayez une fois, puis redémarrez l’application si le problème persiste."
       },
       "TEAM_SERVICE_UNAVAILABLE": {
         "title": "Le service d'équipe n'est pas encore prêt",
@@ -351,21 +351,22 @@
       },
       "TEAM_ASSISTANT_ID_REQUIRED": {
         "title": "Un assistant coéquipier doit être sélectionné",
-        "body": "Choisissez un véritable assistant dans le catalogue d'assistants disponible avant de créer ou de générer un coéquipier."
+        "body": "Choisissez un assistant dans la liste avant d’ajouter ou de démarrer un coéquipier."
       },
       "TEAM_ASSISTANT_NOT_FOUND": {
         "title": "L'assistant sélectionné n'est plus disponible",
         "body": "Actualisez le catalogue des assistants, puis choisissez un autre assistant pour ce coéquipier."
       },
       "TEAM_ASSISTANT_FIELD_UNSUPPORTED": {
-        "title": "La demande utilisait un ancien champ d'identité d'équipe",
-        "body": "Cette action d'équipe doit utiliser assistant_id au lieu des anciens champs backend ou agent."
+        "title": "La demande de l’équipe est obsolète",
+        "body": "Cette action utilise un ancien format de demande."
       },
       "USER_LLM_PROVIDER_TOOL_CAPABILITY": {
         "title": "La prise en charge des outils a changé",
         "body": "Ce modèle textuel ne peut pas poursuivre cet historique d’outils, ou sa prise en charge vérifiée a changé. Choisissez un modèle compatible ou commencez une nouvelle conversation."
       }
-    }
+    },
+    "fallbackBody": "La demande n’a pas pu être terminée. Ouvrez les détails techniques pour en savoir plus."
   },
   "workspace": {
     "title": "Espace de travail",
@@ -449,6 +450,9 @@
       "terminal": "Terminal",
       "explorer": "Explorateur de fichiers",
       "browser": "Navigateur"
+    },
+    "search": {
+      "empty": "Le résultat de recherche est vide"
     }
   },
   "minimap": {
@@ -830,7 +834,9 @@
     "finalizing": "Checking output files",
     "noRecentProgress": "No new progress for over 1 minute; execution may still be active.",
     "cancelHint": "Cancel ends this generation; sampling cannot resume. Stopping chat does not cancel the video task.",
-    "artifactUnavailable": "Le fichier vidéo local est indisponible. L’application vérifie les dossiers de sortie connus. Vérifiez que le fichier original est toujours présent, puis réessayez la lecture."
+    "artifactUnavailable": "Le fichier vidéo local est indisponible. L’application vérifie les dossiers de sortie connus. Vérifiez que le fichier original est toujours présent, puis réessayez la lecture.",
+    "durationSeconds": "{{seconds}} s",
+    "elapsedTime": "{{minutes}} min {{seconds}} s"
   },
   "generationActions": {
     "forArtifact": "Actions pour {{fileName}}",
@@ -881,7 +887,10 @@
     },
     "detecting": "Détection du matériel et préparation de l’installation",
     "deviceInsufficient": "Le matériel ne remplit pas les conditions. Consultez les éléments manquants ci-dessous.",
-    "detectionIncomplete": "La détection est incomplète. Cela ne signifie pas que le matériel est incompatible."
+    "detectionIncomplete": "La détection est incomplète. Cela ne signifie pas que le matériel est incompatible.",
+    "failure": "Ce tour n’a pas abouti : {{reason}}",
+    "failureTask": "{{task}} n’a pas abouti",
+    "failureUnknown": "Une tâche n’a pas pu être terminée"
   },
   "firstClipCloud": {
     "loading": "Chargement des connexions cloud…",
@@ -895,5 +904,24 @@
     "incompatibleSettings": "Cette demande utilise des réglages locaux (résolution, mode ou seed) que la génération cloud ne peut pas reproduire.",
     "noCompatibleConnections": "Aucune connexion cloud compatible n'est configurée. Ajoutez une connexion H3 (vllm-h3) dans les paramètres.",
     "manualPath": "Pour générer dans le cloud, choisissez la source Cloud dans la zone de saisie et renvoyez la demande."
-  }
+  },
+  "toolLabels": {
+    "viewSteps": "Voir les étapes",
+    "input": "Entrée",
+    "output": "Sortie",
+    "loading": "Chargement…",
+    "loadFailed": "Impossible de charger la sortie complète",
+    "openh3Tool": "Outil OpenH3",
+    "pending": "En attente",
+    "inProgress": "En cours",
+    "completed": "Terminé",
+    "failed": "Échec",
+    "cancelled": "Annulé",
+    "fileEdit": "Modification de fichier",
+    "fileRead": "Lecture de fichier",
+    "shellCommand": "Commande shell",
+    "unknownFile": "Fichier inconnu",
+    "toolCallId": "ID de l’appel d’outil"
+  },
+  "creationSettings": "Création : {{kind}} · {{source}} · {{model}}"
 }

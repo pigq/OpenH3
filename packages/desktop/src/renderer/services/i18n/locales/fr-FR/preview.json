@@ -42,7 +42,14 @@
     "range": "Plage sélectionnée",
     "playSelection": "Lire la sélection",
     "loadFailed": "Lecture impossible. Vérifiez le fichier ou le codec.",
-    "sourceChanged": "Le fichier source a changé. Actualisez avant de sélectionner à nouveau."
+    "sourceChanged": "Le fichier source a changé. Actualisez avant de sélectionner à nouveau.",
+    "h3Attention": "Moteur d’attention",
+    "h3MediaFilter": "Images, vidéos et audio",
+    "h3ReferenceImage": "Image",
+    "h3ReferenceVideo": "Vidéo",
+    "h3ReferenceAudio": "Audio",
+    "h3Output": "Vidéo générée",
+    "h3CompareOutput": "Comparaison vidéo : {{label}}"
   },
   "loading": "Chargement...",
   "downloadFile": "Télécharger le fichier",
@@ -237,5 +244,11 @@
     "empty": "Aucun fichier trouvé",
     "entries": "{{count}} éléments"
   },
-  "saveAs": "Enregistrer sous…"
+  "saveAs": "Enregistrer sous…",
+  "sideBySide": "Côte à côte",
+  "fallbackTitles": {
+    "markdown": "Document Markdown",
+    "diff": "Comparaison des modifications",
+    "image": "Image"
+  }
 }

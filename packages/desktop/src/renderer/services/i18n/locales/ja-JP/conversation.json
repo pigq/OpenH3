@@ -140,7 +140,7 @@
       "reconnect_agent": "選択したエージェントを再起動または再接続してから再試行してください。",
       "check_agent_login": "選択したエージェントにログインするか、認証情報を更新してください。",
       "check_agent_installation": "エージェントのインストール状態とローカルコマンド設定を確認してください。",
-      "check_agent_version": "エージェントのプロトコルとバージョンの互換性を確認してください。",
+      "check_agent_version": "OpenH3 と互換性のあるバージョンに Agent を更新してください。",
       "check_local_command": "不足しているコマンドをインストールするか、PATH に追加されていることを確認してください。",
       "check_provider_credentials": "設定でモデルプロバイダーの API キーまたはアカウント認証情報を確認してください。",
       "check_provider_billing": "モデルプロバイダーの残高、クレジット、またはクォータを確認してください。",
@@ -153,7 +153,7 @@
       "aionui": "アプリ",
       "user_agent": "エージェント",
       "user_llm_provider": "モデルプロバイダー",
-      "unknown_upstream": "上流"
+      "unknown_upstream": "外部サービス"
     },
     "codes": {
       "AIONUI_STREAM_BROKEN": {
@@ -178,7 +178,7 @@
       },
       "USER_AGENT_NOT_INSTALLED": {
         "title": "選択したエージェントがインストールされていません",
-        "body": "このエージェントに必要な CLI またはアプリをインストールしてから、設定で再接続してください。"
+        "body": "この Agent に必要なアプリをインストールし、設定で再接続してください。"
       },
       "USER_AGENT_STARTUP_FAILED": {
         "title": "選択したエージェントの起動に失敗しました",
@@ -202,43 +202,43 @@
       },
       "USER_AGENT_UNSUPPORTED_METHOD": {
         "title": "選択したエージェントはこの操作に対応していません",
-        "body": "エージェントは、要求された ACP メソッドがサポートされていない、または利用できないと報告しました。"
+        "body": "選択した Agent はこの操作に対応していないか、現在利用できません。"
       },
       "USER_AGENT_INVALID_PARAMS": {
         "title": "選択したエージェントがリクエストを拒否しました",
         "body": "エージェントはリクエストパラメータが無効だと報告しました。"
       },
       "USER_AGENT_HANDSHAKE_FAILED": {
-        "title": "エージェントのハンドシェイクに失敗しました",
-        "body": "選択したエージェントは起動時のハンドシェイクを完了できませんでした。エージェントを再起動または再接続してから再試行してください。"
+        "title": "Agent に接続できませんでした",
+        "body": "選択した Agent に接続できませんでした。Agent を再起動するか再接続して、再試行してください。"
       },
       "USER_AGENT_HANDSHAKE_TIMEOUT": {
-        "title": "エージェントのハンドシェイクがタイムアウトしました",
-        "body": "選択したエージェントは起動時のハンドシェイクを時間内に完了しませんでした。まだ起動中またはブロックされていないか確認してから再試行してください。"
+        "title": "Agent への接続がタイムアウトしました",
+        "body": "選択した Agent への接続が時間内に完了しませんでした。起動中またはログイン待ちでないか確認し、再試行してください。"
       },
       "USER_AGENT_ACP_INIT_FAILED": {
-        "title": "エージェントプロトコルの初期化に失敗しました",
-        "body": "アプリはこのエージェントとの Agent Client Protocol セッションを初期化できませんでした。"
+        "title": "Agent セッションを開始できませんでした",
+        "body": "OpenH3 は選択した Agent とのセッションを開始できませんでした。"
       },
       "USER_AGENT_PROTOCOL_PARSE_ERROR": {
-        "title": "Agent がプロトコル解析エラーを報告しました",
-        "body": "選択した Agent は、ACP/JSON-RPC メッセージを解析できなかったと報告しました。"
+        "title": "Agent のメッセージを読み取れませんでした",
+        "body": "Agent が返したメッセージの一つを読み取れませんでした。再試行し、繰り返す場合は Agent を更新してください。"
       },
       "USER_AGENT_INVALID_REQUEST": {
-        "title": "Agent が無効なプロトコルリクエストを報告しました",
-        "body": "選択した Agent は、ACP/JSON-RPC リクエストオブジェクトが無効だと報告しました。"
+        "title": "Agent がリクエストを受け付けられませんでした",
+        "body": "選択した Agent がリクエストの形式を無効と報告しました。"
       },
       "USER_AGENT_RESOURCE_NOT_FOUND": {
         "title": "Agent が必要なリソースを見つけられません",
         "body": "選択した Agent は、ファイルなどの必要なリソースが見つからないと報告しました。"
       },
       "USER_AGENT_PROTOCOL_ERROR": {
-        "title": "Agent がプロトコルエラーを返しました",
-        "body": "選択した Agent は非標準の ACP エラーコードを返しました。"
+        "title": "Agent がリクエストを処理できませんでした",
+        "body": "選択した Agent がこのリクエストの処理中にエラーを返しました。"
       },
       "USER_AGENT_PROTOCOL_MISMATCH": {
-        "title": "エージェントプロトコルのバージョンに互換性がありません",
-        "body": "アプリと選択したエージェントは互換性のある ACP プロトコルバージョンを使用できませんでした。"
+        "title": "Agent のバージョンに互換性がありません",
+        "body": "選択した Agent のバージョンは OpenH3 と互換性がありません。Agent を更新して再試行してください。"
       },
       "USER_AGENT_NO_PREVIOUS_SESSION": {
         "title": "以前のエージェントセッションを利用できません",
@@ -326,8 +326,8 @@
         "bodyWithPath": "現在の Agent はワークスペースパス「{{workspacePath}}」で実行に失敗しました。ワークスペースパスが実在することを確認してください。"
       },
       "UNKNOWN_UPSTREAM_ERROR": {
-        "title": "上流のエージェントまたはプロバイダーで失敗しました",
-        "body": "アプリは上流エラーを受け取りましたが、エージェント、プロバイダー、ネットワーク、ローカル環境のどこから来たかを判定できませんでした。"
+        "title": "Agent またはモデルサービスがリクエストを完了できませんでした",
+        "body": "リクエストが失敗しましたが、原因はまだ不明です。Agent、モデルサービス、ネットワーク、またはローカル環境に問題がある可能性があります。"
       },
       "MCP_HTTP_RESPONSE_READ_FAILED": {
         "title": "Failed to read the team helper response",
@@ -343,7 +343,7 @@
       },
       "MCP_TCP_READ_FAILED": {
         "title": "Failed to read from the local team helper",
-        "body": "OpenH3 could not read the local team helper TCP response. Retry once, and restart the app if it keeps failing."
+        "body": "OpenH3 はローカルのチーム補助プロセスの応答を読み取れませんでした。一度再試行し、続く場合はアプリを再起動してください。"
       },
       "TEAM_SERVICE_UNAVAILABLE": {
         "title": "Team service is not ready yet",
@@ -351,21 +351,22 @@
       },
       "TEAM_ASSISTANT_ID_REQUIRED": {
         "title": "A teammate assistant must be selected",
-        "body": "Choose a real assistant from the available assistant catalog before creating or spawning a teammate."
+        "body": "チームメイトを追加または起動する前に、一覧からアシスタントを選択してください。"
       },
       "TEAM_ASSISTANT_NOT_FOUND": {
         "title": "The selected assistant is no longer available",
         "body": "Refresh the assistant catalog, then choose another assistant for this teammate."
       },
       "TEAM_ASSISTANT_FIELD_UNSUPPORTED": {
-        "title": "The request used a legacy team identity field",
-        "body": "This team action must use assistant_id instead of legacy backend or agent fields."
+        "title": "チームのリクエスト形式が古くなっています",
+        "body": "このチーム操作は古いリクエスト形式を使っています。"
       },
       "USER_LLM_PROVIDER_TOOL_CAPABILITY": {
         "title": "モデルのツール機能が変更されました",
         "body": "テキスト専用モデルはツール履歴を継続できないか、検証済みのツール対応が変更されています。ツール対応モデルを選ぶか、新しい会話を開始してください。"
       }
-    }
+    },
+    "fallbackBody": "リクエストを完了できませんでした。詳しくは技術的な詳細を開いてください。"
   },
   "workspace": {
     "title": "プロジェクト",
@@ -449,6 +450,9 @@
       "terminal": "ターミナル",
       "explorer": "エクスプローラー",
       "browser": "ブラウザ"
+    },
+    "search": {
+      "empty": "検索結果は空です"
     }
   },
   "minimap": {
@@ -830,7 +834,9 @@
     "finalizing": "Checking output files",
     "noRecentProgress": "No new progress for over 1 minute; execution may still be active.",
     "cancelHint": "Cancel ends this generation; sampling cannot resume. Stopping chat does not cancel the video task.",
-    "artifactUnavailable": "ローカル動画ファイルを読み込めません。既知の出力フォルダーから復元を試みます。元のファイルが残っていることを確認し、再生を再試行してください。"
+    "artifactUnavailable": "ローカル動画ファイルを読み込めません。既知の出力フォルダーから復元を試みます。元のファイルが残っていることを確認し、再生を再試行してください。",
+    "durationSeconds": "{{seconds}} 秒",
+    "elapsedTime": "{{minutes}} 分 {{seconds}} 秒"
   },
   "generationActions": {
     "forArtifact": "{{fileName}} の操作",
@@ -881,7 +887,10 @@
     },
     "detecting": "デバイス検出とインストール準備中",
     "deviceInsufficient": "デバイス要件を満たしていません。下の不足項目を確認してください。",
-    "detectionIncomplete": "検出が未完了です。デバイスの非互換を意味するものではありません。"
+    "detectionIncomplete": "検出が未完了です。デバイスの非互換を意味するものではありません。",
+    "failure": "このターンは完了しませんでした：{{reason}}",
+    "failureTask": "{{task}}が完了しませんでした",
+    "failureUnknown": "タスクを完了できませんでした"
   },
   "firstClipCloud": {
     "loading": "クラウド接続を読み込んでいます…",
@@ -895,5 +904,24 @@
     "incompatibleSettings": "このリクエストはクラウドで再現できないローカル設定（解像度、モード、シード）を使用しています。",
     "noCompatibleConnections": "互換性のあるクラウド接続が設定されていません。設定で H3（vllm-h3）接続を追加してください。",
     "manualPath": "クラウドで生成するには、入力欄でソースを「クラウド」に切り替えて再送信してください。"
-  }
+  },
+  "toolLabels": {
+    "viewSteps": "手順を表示",
+    "input": "入力",
+    "output": "出力",
+    "loading": "読み込み中…",
+    "loadFailed": "完全な出力を読み込めませんでした",
+    "openh3Tool": "OpenH3 ツール",
+    "pending": "待機中",
+    "inProgress": "実行中",
+    "completed": "完了",
+    "failed": "失敗",
+    "cancelled": "キャンセル済み",
+    "fileEdit": "ファイル編集",
+    "fileRead": "ファイル読み取り",
+    "shellCommand": "シェルコマンド",
+    "unknownFile": "不明なファイル",
+    "toolCallId": "ツール呼び出し ID"
+  },
+  "creationSettings": "作成設定：{{kind}} · {{source}} · {{model}}"
 }

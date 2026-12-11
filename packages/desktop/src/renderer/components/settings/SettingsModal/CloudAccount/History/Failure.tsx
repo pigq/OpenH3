@@ -2,20 +2,10 @@ import React from 'react';
 import { Button } from '@arco-design/web-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import type { AgentStreamErrorInfo, TMessage } from '@/common/chat/chatLib';
+import type { TMessage } from '@/common/chat/chatLib';
 import { useOptionalCloudAccount } from '../Provider';
-
-const LOCAL_ACCOUNT_AUTH_MESSAGES = new Set([
-  'Managed account authentication required',
-  'Managed account binding changed',
-  'Managed account invocation cancelled',
-]);
-
-/** Native account failures use fixed messages; a supplier 401 carries no login evidence. */
-export const isManagedAccountAuthRequired = (error: AgentStreamErrorInfo | undefined): boolean =>
-  error?.code === 'USER_LLM_PROVIDER_AUTH_FAILED' &&
-  (LOCAL_ACCOUNT_AUTH_MESSAGES.has(error.message) ||
-    (typeof error.detail === 'string' && LOCAL_ACCOUNT_AUTH_MESSAGES.has(error.detail)));
+import { isManagedAccountAuthRequired } from './agentErrorPresentation';
+export { isManagedAccountAuthRequired } from './agentErrorPresentation';
 
 export const OfficialFailure: React.FC<{ message: TMessage }> = ({ message }) => {
   if (message.model_source?.kind !== 'cloud_account' || message.type !== 'tips' || message.content.type !== 'error')

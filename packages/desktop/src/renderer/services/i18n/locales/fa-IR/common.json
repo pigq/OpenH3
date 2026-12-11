@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "خطای صفحه",
     "description": "این صفحه نمایش داده نشد. برای ادامه آن را بارگیری مجدد کنید."
-  }
+  },
+  "fileCount": "فایل‌ها ({{count}})",
+  "operationFailed": "عملیات ناموفق بود"
 }

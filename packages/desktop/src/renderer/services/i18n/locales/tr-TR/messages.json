@@ -78,7 +78,7 @@
     "yesAllowAlways": "Evet, her zaman izin ver",
     "yesAlwaysAllowTool": "Evet, {{serverName}} / {{toolName}} için her zaman izin ver",
     "yesAlwaysAllowServer": "Evet, tüm {{serverName}} araçlarına her zaman izin ver",
-    "no": "Hayır (esc)",
+    "no": "Hayır (Esc)",
     "yesAlwaysAllowCommand": "Evet, {{command}} çalıştırmaya her zaman izin ver",
     "yesAlwaysAllowRead": "Evet, dosya okumaya her zaman izin ver",
     "yesAlwaysAllowEdit": "Evet, dosya düzenlemeye her zaman izin ver",

@@ -42,7 +42,8 @@ export default function CreationInstallResult({ id, conversationId }: { id: stri
     try {
       const result = await ipcBridge.conversation.sendMessage.invoke({
         conversation_id: conversationId,
-        input: t('guid.creation.install.continueRequest', { id }),
+        input: t('guid.creation.install.continueVisible'),
+        agent_context: t('guid.creation.install.continueRequest', { id }),
       });
       runtime.markSendAccepted(result.turn_id, result.runtime, result.msg_id);
     } catch (cause) {

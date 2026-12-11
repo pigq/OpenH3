@@ -159,7 +159,7 @@
   "creation": {
     "accountModelUnavailable": "このモデルは現在のアカウントで利用できません。別のモデルを選択してください。",
     "accountInputUnsupported": "この入力に対応した動画モデルを選んでください。開始フレームを指定するには画像からの動画生成に対応している必要があります。",
-    "chatDefault": "チャットの既定モデル",
+    "chatDefault": "創作の既定",
     "clearChatDefault": "チャットでの自動選択に戻す",
     "noAccountModels": "この用途のアカウントモデルはありません",
     "retryAccountModels": "アカウントモデルを読み込めません · 再試行",
@@ -171,7 +171,7 @@
       "installed": "インストール済み",
       "not-installed": "未インストール",
       "no-workflow": "ワークフローなし",
-      "configured": "設定済み",
+      "configured": "保存済み",
       "not-configured": "未設定",
       "unavailable": "状態を取得できません",
       "checking": "確認中",
@@ -205,11 +205,12 @@
       "open": "インストール内容を確認",
       "continueRequest": "インストール画面でモデルのライセンスと必要なハードウェア設定を確認しました。openh3_h3_install_video_model を action=start、operationId={{id}} で呼び出し、再送信やパラメーター変更をせずに元の動画生成リクエストを続行してください。",
       "continue": "アシスタントで続行",
-      "cancelRequest": "作成リクエストをキャンセル"
+      "cancelRequest": "作成リクエストをキャンセル",
+      "continueVisible": "インストールを続けて動画を生成"
     },
     "cloudVideoUnsupported": "クラウド動画は未対応です。ローカル動画モデルをご利用ください。",
     "cloudSetup": {
-      "hint": "画像サービスの API URL、モデル、API キーを入力してください。保存した接続は生成時に確認されます。",
+      "hint": "接続情報を保存しました。利用できるかは初回の生成結果で確認できます。",
       "provider": "プロバイダー名",
       "baseUrl": "API URL",
       "keyHint": "空欄なら保存済みのキーを保持",
@@ -218,7 +219,7 @@
       "saveFailed": "保存できませんでした。再試行してください。",
       "keyPlaceholder": "API キーを入力"
     },
-    "toolsCheckFailed": "ローカル ComfyUI ツールを利用できません（{{reason}}）。これはアプリ／セッションへのツール注入の問題であり、デバイスの非対応を示すものではありません。ハードウェア確認やタスク送信は行われていません。OpenH3 を再起動または更新し、モデルカードから再試行してください。",
+    "toolsCheckFailed": "ローカル生成コンポーネントを確認できませんでした（{{reason}}）。通常はアプリの接続の問題で、デバイスの非対応を意味するものではありません。アプリを再起動し、モデルカードから再試行してください。",
     "cloudVideoSetup": {
       "hint": "Add a cloud video service. H3 supports text, first frame and first/last frames; other services must expose the OpenAI Videos API. Saved connections are checked when generating.",
       "protocol": "Video API protocol",
@@ -245,7 +246,7 @@
     "noLocalModels": "ローカルモデルなし",
     "noLocalModelsHint": "ローカルモデルが見つかりません。インストールまたは追加してください。",
     "addCloud": "クラウド API を追加",
-    "inventoryIncomplete": "モデル検出の詳細",
+    "inventoryIncomplete": "スキャン診断（モデルではありません）",
     "inventoryIncompleteHint": "一部の場所を完全に確認できませんでした。検出済みモデルは保持されます。診断用に以下の詳細をコピーできます。",
     "addCustomImage": "カスタム画像サービスを追加",
     "media": {
@@ -261,7 +262,23 @@
       "sizes": "解像度 {{values}}",
       "ratios": "比率 {{values}}",
       "referenceLimit": "このモデルの参照画像は最大 {{count}} 枚です。{{excess}} 枚削除するか、より多くの画像に対応するモデルを選んでください。",
-      "listSeparator": "、"
+      "listSeparator": "、",
+      "price": {
+        "image": "約 {{amount}}/枚",
+        "second": "約 {{amount}}/秒",
+        "request": "約 {{amount}}/回",
+        "from": "{{price}}から"
+      }
+    },
+    "localStates": {
+      "installed": "インストール済み",
+      "notInstalled": "未インストール",
+      "repair": "修復が必要"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "生成コンポーネントの準備ができていません",
+      "incomplete": "一部の生成コンポーネントを利用できません",
+      "connection": "生成コンポーネントに接続できません"
     }
   },
   "aiCreation": "AIクリエーション",

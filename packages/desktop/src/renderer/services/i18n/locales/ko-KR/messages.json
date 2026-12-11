@@ -78,7 +78,7 @@
     "yesAllowAlways": "예, 항상 허용",
     "yesAlwaysAllowTool": "예, {{serverName}} / {{toolName}} 항상 허용",
     "yesAlwaysAllowServer": "예, {{serverName}}의 모든 도구 항상 허용",
-    "no": "아니요 (esc)",
+    "no": "아니요 (Esc)",
     "yesAlwaysAllowCommand": "예, {{command}} 실행 항상 허용",
     "yesAlwaysAllowRead": "예, 파일 읽기 항상 허용",
     "yesAlwaysAllowEdit": "예, 파일 편집 항상 허용",

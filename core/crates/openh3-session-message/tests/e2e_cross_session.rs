@@ -200,6 +200,7 @@ async fn the_send_message_team_guard_cannot_be_bypassed_by_calling_the_layer_bel
             &team_conv.id,
             SendMessageRequest {
                 content: "straight at the bottom layer".to_owned(),
+                agent_context: None,
                 files: Vec::new(),
                 sessions: Vec::new(),
                 inject_skills: Vec::new(),

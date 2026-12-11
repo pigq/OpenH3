@@ -32,6 +32,7 @@ struct Model {
     ratios: Vec<String>,
     duration: Option<CloudMediaDuration>,
     features: Option<Value>,
+    price: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +112,21 @@ fn duration_valid(duration: &CloudMediaDuration) -> bool {
         })
 }
 
+fn price(value: Value) -> Option<CloudMediaPrice> {
+    let fields = value.as_object()?;
+    let unit = serde_json::from_value(fields.get("unit")?.clone()).ok()?;
+    let usd = fields.get("usd")?.as_f64()?;
+    // Match the renderer's numeric safety boundary; prices are display-only, never local billing values.
+    if !usd.is_finite() || !(0.0..=9_007_199_254_740_991.0).contains(&usd) {
+        return None;
+    }
+    let from = match fields.get("from") {
+        None => None,
+        Some(value) => Some(value.as_bool()?),
+    };
+    Some(CloudMediaPrice { unit, usd, from })
+}
+
 fn model(value: Value, grant: &Stored) -> Option<CloudMediaModelV2> {
     let raw: Model = serde_json::from_value(value).ok()?;
     if !label(&raw.model_id, 256)
@@ -185,6 +201,7 @@ fn model(value: Value, grant: &Stored) -> Option<CloudMediaModelV2> {
             None
         },
         features,
+        price: raw.price.and_then(price),
     })
 }
 
@@ -485,6 +502,7 @@ mod tests {
             ratios: vec![],
             duration: None,
             features: CloudMediaFeatures::default(),
+            price: None,
         }
     }
 

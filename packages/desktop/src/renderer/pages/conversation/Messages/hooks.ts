@@ -1131,6 +1131,7 @@ export const useMessageLstCache = (key: string) => {
             created_at: payload.created_at,
             content: {
               content: payload.content,
+              ...(payload.creation_settings ? { creation_settings: payload.creation_settings } : {}),
             },
           },
           list,

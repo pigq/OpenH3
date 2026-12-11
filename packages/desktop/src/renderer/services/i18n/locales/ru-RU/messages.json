@@ -76,7 +76,7 @@
     "yesAllowAlways": "Да, разрешить всегда",
     "yesAlwaysAllowTool": "Да, всегда разрешать {{serverName}} / {{toolName}}",
     "yesAlwaysAllowServer": "Да, всегда разрешать все инструменты {{serverName}}",
-    "no": "Нет (esc)",
+    "no": "Нет (Esc)",
     "yesAlwaysAllowCommand": "Да, всегда разрешать запуск {{command}}",
     "yesAlwaysAllowRead": "Да, всегда разрешать чтение файлов",
     "yesAlwaysAllowEdit": "Да, всегда разрешать изменение файлов",

@@ -17,6 +17,8 @@ import type { ConversationCommandQueueItem } from '../useConversationCommandQueu
 export type AcceptedUserSend = Pick<ConversationCommandQueueItem, 'input' | 'files' | 'sessions'> & {
   conversationId: string;
   userMessageId: string;
+  /** Exact request context retained only for this mounted conversation. */
+  agent_context?: string;
 };
 
 type ManagedTurnRecovery = {
@@ -78,8 +80,11 @@ export const useManagedTurnRecovery = (
     const marker = line.trim();
     return marker === OPENH3_FILES_MARKER || marker === OPENH3_SESSIONS_MARKER;
   });
-  const prefill = !original && contextStart >= 0;
-  const input = original?.input ?? (prefill ? storedLines.slice(0, contextStart).join('\n').trimEnd() : storedText);
+  // History contains the visible prompt, not necessarily its original hidden
+  // context. Only the exact accepted send can be resubmitted automatically.
+  const prefill = !original;
+  const input =
+    original?.input ?? (contextStart >= 0 ? storedLines.slice(0, contextStart).join('\n').trimEnd() : storedText);
   if (!input.trim()) return shared;
 
   const resend = async () => {
@@ -94,6 +99,7 @@ export const useManagedTurnRecovery = (
         input,
         files: original?.files,
         sessions: original?.sessions,
+        ...(original?.agent_context ? { agent_context: original.agent_context } : {}),
         hidden: true,
       });
       runtime.markSendAccepted(result.turn_id, result.runtime, result.msg_id);

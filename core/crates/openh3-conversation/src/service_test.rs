@@ -63,6 +63,9 @@ mod runtime_create_test;
 #[path = "service_test/builtin_image_mcp_test.rs"]
 mod builtin_image_mcp_test;
 
+#[path = "service_test/creation_context_test.rs"]
+mod creation_context_test;
+
 #[derive(Clone, Debug)]
 struct RecordedViewSync {
     user_id: String,
@@ -4058,6 +4061,7 @@ struct MidturnMockAgent {
     conversation_id: String,
     event_tx: broadcast::Sender<AgentStreamEvent>,
     delivered: Mutex<Vec<SendMessageData>>,
+    sent: Mutex<Vec<SendMessageData>>,
     scripted_error: Mutex<Option<AgentSendError>>,
     held_claim: Mutex<Option<crate::runtime_state::TurnClaim>>,
     /// Pending permission confirmations (spec §4.6 gate): while non-empty the
@@ -4072,6 +4076,7 @@ impl MidturnMockAgent {
             conversation_id: conversation_id.to_owned(),
             event_tx,
             delivered: Mutex::new(Vec::new()),
+            sent: Mutex::new(Vec::new()),
             scripted_error: Mutex::new(None),
             held_claim: Mutex::new(None),
             confirmations: Mutex::new(Vec::new()),
@@ -4102,7 +4107,8 @@ impl IAgentTask for MidturnMockAgent {
     fn supports_midturn_delivery(&self) -> bool {
         true
     }
-    async fn send_message(&self, _data: SendMessageData) -> Result<(), AgentSendError> {
+    async fn send_message(&self, data: SendMessageData) -> Result<(), AgentSendError> {
+        self.sent.lock().unwrap().push(data);
         // Emit finish so a fallback-opened normal turn's relay completes.
         let _ = self.event_tx.send(AgentStreamEvent::Finish(FinishEventData::default()));
         Ok(())
@@ -6081,6 +6087,7 @@ async fn send_message_persists_openclaw_gateway_unreachable_tip_when_turn_build_
             &conv.id,
             SendMessageRequest {
                 content: "hello".into(),
+                agent_context: None,
                 hidden: false,
                 files: vec![],
                 sessions: vec![],

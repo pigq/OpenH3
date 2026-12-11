@@ -7,6 +7,36 @@ import type { H3GenerationSpec } from '@/common/chat/document/h3Job';
 
 const api = vi.hoisted(() => ({ connections: vi.fn() }));
 vi.mock('@/common/chat/document/creation/cloudVideoApi', () => ({ cloudVideoApi: api }));
+const installation = vi.hoisted(() => ({
+  send: vi.fn(),
+  mutate: vi.fn(),
+  started: vi.fn(),
+  accepted: vi.fn(),
+  failed: vi.fn(),
+  operation: undefined as CreationOperation | undefined,
+}));
+vi.mock('@/common', () => ({ ipcBridge: { conversation: { sendMessage: { invoke: installation.send } } } }));
+vi.mock('swr', () => ({
+  default: (key: unknown) => ({
+    data: Array.isArray(key) && key[0] === 'creation.operation' ? installation.operation : undefined,
+    mutate: installation.mutate,
+  }),
+}));
+vi.mock('@/common/chat/document/h3JobApi', () => ({ h3JobApi: {} }));
+vi.mock('@/renderer/pages/conversation/runtime/useConversationRuntimeView', () => ({
+  useConversationRuntimeView: () => ({
+    isProcessing: false,
+    markSendStarted: installation.started,
+    markSendAccepted: installation.accepted,
+    markSendFailed: installation.failed,
+  }),
+}));
+vi.mock('@/renderer/components/settings/SettingsModal/contents/H3EnvironmentContent', () => ({
+  default: () => null,
+  H3FirstRunSetup: () => null,
+}));
+vi.mock('@/renderer/pages/conversation/Messages/components/H3ToolResults', () => ({ H3ToolResult: () => null }));
+vi.mock('@/renderer/pages/conversation/runtime/Creation/CloudVideoResult', () => ({ default: () => null }));
 
 // Stable translator that exposes interpolation values, so the destination note
 // can be asserted to name the endpoint that will receive the prompt.
@@ -15,6 +45,7 @@ const translate = (key: string, values?: Record<string, unknown>): string =>
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 import FirstClipCloudChoice from '@/renderer/pages/conversation/runtime/Creation/FirstClipCloudChoice';
+import CreationInstallResult from '@/renderer/pages/conversation/runtime/Creation/CreationInstallResult';
 
 const KEY = 'conversation.firstClipCloud';
 
@@ -26,6 +57,28 @@ const connection = (overrides: Partial<PublicVideoConnection>): PublicVideoConne
   model: 'h3-turbo',
   hasApiKey: true,
   ...overrides,
+});
+
+describe('CreationInstallResult continuation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    installation.operation = { ...operation(), state: 'authorized' };
+    installation.send.mockResolvedValue({ turn_id: 'turn-continue', msg_id: 'msg-continue', runtime: {} });
+  });
+
+  it('keeps the visible user action separate from the Agent tool instruction', async () => {
+    render(<CreationInstallResult id='op-1' conversationId='conv-1' />);
+    fireEvent.click(screen.getByRole('button', { name: 'guid.creation.install.continue' }));
+    await waitFor(() => expect(installation.send).toHaveBeenCalledOnce());
+    expect(installation.send).toHaveBeenCalledWith({
+      conversation_id: 'conv-1',
+      input: 'guid.creation.install.continueVisible',
+      agent_context: 'guid.creation.install.continueRequest {"id":"op-1"}',
+    });
+    expect(installation.started).toHaveBeenCalledOnce();
+    await waitFor(() => expect(installation.accepted).toHaveBeenCalledWith('turn-continue', {}, 'msg-continue'));
+    expect(screen.queryByText(/continueRequest/)).not.toBeInTheDocument();
+  });
 });
 
 const operation = (spec: Partial<H3GenerationSpec> = {}): CreationOperation => ({

@@ -9,6 +9,22 @@ import { normalizeDbMessage } from '@/renderer/pages/conversation/Messages/hooks
 import type { IMessageText, IMessageTips } from '@/common/chat/chatLib';
 
 describe('normalizeDbMessage', () => {
+  it('restores the creation chip from history without moving its values into user text', () => {
+    const normalized = normalizeDbMessage({
+      id: 'creation-user',
+      type: 'text',
+      position: 'right',
+      conversation_id: 'conversation-1',
+      content: JSON.stringify({
+        content: 'Make a poster',
+        creation_settings: { kind: 'image', source: 'cloud', model: 'Studio' },
+      }),
+    } as unknown as IMessageText) as IMessageText;
+    expect(normalized.content).toEqual({
+      content: 'Make a poster',
+      creation_settings: { kind: 'image', source: 'cloud', model: 'Studio' },
+    });
+  });
   it.each([
     ['USER_LLM_PROVIDER_RATE_LIMITED', true],
     ['USER_LLM_PROVIDER_TIMEOUT', true],

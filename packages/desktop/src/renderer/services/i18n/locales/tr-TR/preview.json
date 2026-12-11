@@ -42,7 +42,14 @@
     "range": "Seçili aralık",
     "playSelection": "Seçimi oynat",
     "loadFailed": "Video oynatılamıyor. Dosyayı veya codec bileşenini kontrol edin.",
-    "sourceChanged": "Kaynak dosya değişti. Yenileyip tekrar seçin."
+    "sourceChanged": "Kaynak dosya değişti. Yenileyip tekrar seçin.",
+    "h3Attention": "Dikkat mekanizması arka ucu",
+    "h3MediaFilter": "Görseller, videolar ve ses",
+    "h3ReferenceImage": "Görsel",
+    "h3ReferenceVideo": "Video",
+    "h3ReferenceAudio": "Ses",
+    "h3Output": "Oluşturulan video",
+    "h3CompareOutput": "Video karşılaştırması: {{label}}"
   },
   "loading": "Yükleniyor...",
   "downloadFile": "Dosyayı İndir",
@@ -237,5 +244,11 @@
     "empty": "Dosya bulunamadı",
     "entries": "{{count}} öğe"
   },
-  "saveAs": "Farklı kaydet…"
+  "saveAs": "Farklı kaydet…",
+  "sideBySide": "Yan yana",
+  "fallbackTitles": {
+    "markdown": "Markdown belgesi",
+    "diff": "Değişiklik karşılaştırması",
+    "image": "Görsel"
+  }
 }

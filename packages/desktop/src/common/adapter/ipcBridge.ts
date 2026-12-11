@@ -289,6 +289,7 @@ const conversationSend = httpPost<ISendMessageResult, ISendMessageParams>(
     loading_id: p.loading_id,
     inject_skills: p.inject_skills,
     hidden: p.hidden,
+    agent_context: p.agent_context,
   })
 );
 const continuationStopEpochs = new Map<string, number>();
@@ -491,6 +492,7 @@ export const conversation = {
      * what the message list keys on. */
     client_msg_id?: string;
     content: string;
+    creation_settings?: import('@/common/chat/chatLib').IMessageText['content']['creation_settings'];
     position: 'right';
     /** 'pending' for a message delivered mid-turn that the agent hasn't
      * consumed yet (see `message.statusChanged`); 'finish' otherwise. */
@@ -1847,6 +1849,8 @@ export interface ICronJobUpdateParams {
 
 interface ISendMessageParams {
   input: string;
+  /** Transient execution instructions; excluded from visible user text/history. */
+  agent_context?: string;
   conversation_id: string;
   /** Source-tagged file refs; the backend resolves each to an absolute path and
    *  injects it into the message. See {@link ChatFileRef}. */

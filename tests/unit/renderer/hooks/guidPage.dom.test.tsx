@@ -451,6 +451,7 @@ describe('GuidPage', () => {
     expect(capturedAssistantSelectionAreaProps.length).toBeGreaterThan(0);
     expect(latestAssistantSelectionAreaProps).not.toHaveProperty('is_presetAgent');
     expect(latestAssistantSelectionAreaProps).not.toHaveProperty('selectedAgentInfo');
+    expect(latestAssistantSelectionAreaProps).toHaveProperty('creationContext', false);
     expect(capturedGuidActionRowProps.length).toBeGreaterThan(0);
     expect(latestGuidActionRowProps).not.toHaveProperty('hidePresetTag');
     expect(latestGuidActionRowProps).not.toHaveProperty('is_presetAgent');
@@ -489,6 +490,7 @@ describe('GuidPage', () => {
     render(<GuidPage />);
 
     expect(screen.getByText('guid.aiCreation')).toBeInTheDocument();
+    expect(capturedAssistantSelectionAreaProps.at(-1)).toHaveProperty('creationContext', true);
     expect(screen.getAllByRole('article')).toHaveLength(52);
     fireEvent.click(
       within(

@@ -200,6 +200,10 @@ pub struct SessionRef {
 #[derive(Debug, Deserialize)]
 pub struct SendMessageRequest {
     pub content: String,
+    /// Transient application instructions for this execution only. Never stored
+    /// in the user message or its display metadata; confers no permissions.
+    #[serde(default)]
+    pub agent_context: Option<String>,
     #[serde(default)]
     pub files: Vec<ChatFileRef>,
     /// Conversations the user referenced with `@@`. Resolved at the send
@@ -210,6 +214,15 @@ pub struct SendMessageRequest {
     pub inject_skills: Vec<String>,
     #[serde(default)]
     pub hidden: bool,
+}
+
+/// Public creation selection attached to a user message by the server.
+/// The display model is copied from the validated saved selection only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreationSettings {
+    pub kind: String,
+    pub source: String,
+    pub model: String,
 }
 
 /// Response for `POST /api/conversations/:id/messages`.

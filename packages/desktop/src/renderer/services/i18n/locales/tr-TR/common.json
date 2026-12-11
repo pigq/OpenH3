@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "Sayfa hatası",
     "description": "Bu sayfa görüntülenemedi. Devam etmek için yeniden yükleyin."
-  }
+  },
+  "fileCount": "Dosyalar ({{count}})",
+  "operationFailed": "İşlem başarısız oldu"
 }

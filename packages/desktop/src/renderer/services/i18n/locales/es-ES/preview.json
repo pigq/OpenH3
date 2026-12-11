@@ -42,7 +42,14 @@
     "range": "Intervalo seleccionado",
     "playSelection": "Reproducir selección",
     "loadFailed": "No se puede reproducir el vídeo. Comprueba el archivo o el códec.",
-    "sourceChanged": "El archivo cambió. Actualiza antes de seleccionar de nuevo."
+    "sourceChanged": "El archivo cambió. Actualiza antes de seleccionar de nuevo.",
+    "h3Attention": "Motor de atención",
+    "h3MediaFilter": "Imágenes, vídeos y audio",
+    "h3ReferenceImage": "Imagen",
+    "h3ReferenceVideo": "Vídeo",
+    "h3ReferenceAudio": "Audio",
+    "h3Output": "Vídeo generado",
+    "h3CompareOutput": "Comparación de vídeo: {{label}}"
   },
   "loading": "Cargando...",
   "downloadFile": "Descargar archivo",
@@ -237,5 +244,11 @@
     "empty": "No se encontraron archivos",
     "entries": "{{count}} elementos"
   },
-  "saveAs": "Guardar como…"
+  "saveAs": "Guardar como…",
+  "sideBySide": "En paralelo",
+  "fallbackTitles": {
+    "markdown": "Documento Markdown",
+    "diff": "Comparación de cambios",
+    "image": "Imagen"
+  }
 }

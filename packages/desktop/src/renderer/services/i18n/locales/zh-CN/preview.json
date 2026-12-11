@@ -43,7 +43,14 @@
     "playSelection": "播放选段",
     "analyze": "分析视频",
     "loadFailed": "无法播放此视频，请检查文件或编码格式。",
-    "sourceChanged": "源文件已变更，请刷新后重新选择。"
+    "sourceChanged": "源文件已变更，请刷新后重新选择。",
+    "h3Attention": "注意力后端",
+    "h3MediaFilter": "图片、视频和音频",
+    "h3ReferenceImage": "图片",
+    "h3ReferenceVideo": "视频",
+    "h3ReferenceAudio": "音频",
+    "h3Output": "生成的视频",
+    "h3CompareOutput": "视频对比：{{label}}"
   },
   "loading": "加载中...",
   "downloadFile": "下载文件",
@@ -238,5 +245,11 @@
     "empty": "未找到文件",
     "entries": "{{count}} 项"
   },
-  "saveAs": "另存为…"
+  "saveAs": "另存为…",
+  "sideBySide": "并排对比",
+  "fallbackTitles": {
+    "markdown": "Markdown 文档",
+    "diff": "变更对比",
+    "image": "图片"
+  }
 }

@@ -42,7 +42,14 @@
     "range": "Ausgewählter Bereich",
     "playSelection": "Auswahl abspielen",
     "loadFailed": "Video kann nicht abgespielt werden. Datei oder Codec prüfen.",
-    "sourceChanged": "Quelldatei geändert. Bitte neu laden und erneut auswählen."
+    "sourceChanged": "Quelldatei geändert. Bitte neu laden und erneut auswählen.",
+    "h3Attention": "Attention-Backend",
+    "h3MediaFilter": "Bilder, Videos und Audio",
+    "h3ReferenceImage": "Bild",
+    "h3ReferenceVideo": "Video",
+    "h3ReferenceAudio": "Audio",
+    "h3Output": "Generiertes Video",
+    "h3CompareOutput": "Videovergleich: {{label}}"
   },
   "loading": "Wird geladen...",
   "downloadFile": "Datei herunterladen",
@@ -237,5 +244,11 @@
     "empty": "Keine Dateien gefunden",
     "entries": "{{count}} Elemente"
   },
-  "saveAs": "Speichern unter…"
+  "saveAs": "Speichern unter…",
+  "sideBySide": "Nebeneinander",
+  "fallbackTitles": {
+    "markdown": "Markdown-Dokument",
+    "diff": "Änderungsvergleich",
+    "image": "Bild"
+  }
 }

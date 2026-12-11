@@ -159,7 +159,7 @@
   "creation": {
     "accountModelUnavailable": "Bu model artık hesabınızda kullanılamıyor. Başka bir model seçin.",
     "accountInputUnsupported": "Bu girdiyi destekleyen bir video modeli seçin. İlk kare için görüntüden video üretimi gerekir.",
-    "chatDefault": "Sohbet varsayılanı",
+    "chatDefault": "Oluşturma varsayılanı",
     "clearChatDefault": "Sohbette otomatik seçimi kullan",
     "noAccountModels": "Bu görev için hesap modeli yok",
     "retryAccountModels": "Hesap modelleri yüklenemedi · Tekrar dene",
@@ -171,7 +171,7 @@
       "installed": "Yüklü",
       "not-installed": "Yüklü değil",
       "no-workflow": "İş akışı yok",
-      "configured": "Yapılandırılmış",
+      "configured": "Kaydedildi",
       "not-configured": "Yapılandırılmamış",
       "unavailable": "Durum kullanılamıyor",
       "checking": "Kontrol ediliyor",
@@ -205,11 +205,12 @@
       "open": "Yüklemeyi gözden geçir",
       "continueRequest": "Yükleme penceresinde model lisansını ve gerekli donanım seçeneklerini onayladım. Orijinal video isteğini yeniden göndermeden veya parametreleri değiştirmeden sürdürmek için openh3_h3_install_video_model aracını action=start ve operationId={{id}} ile çağır.",
       "continue": "Asistanla devam et",
-      "cancelRequest": "Oluşturma isteğini iptal et"
+      "cancelRequest": "Oluşturma isteğini iptal et",
+      "continueVisible": "Kuruluma devam et ve videoyu oluştur"
     },
     "cloudVideoUnsupported": "Bulut video henüz bağlı değil. Yerel bir video modeli kullanın.",
     "cloudSetup": {
-      "hint": "Görsel hizmetinizin API adresini, modelini ve API anahtarını girin. Kaydedilen bağlantılar üretim sırasında kontrol edilir.",
+      "hint": "Bağlantı bilgileri kaydedildi. Kullanılabilirlik ilk üretim sonucuyla doğrulanır.",
       "provider": "Sağlayıcı adı",
       "baseUrl": "API URL",
       "keyHint": "Kayıtlı anahtarı korumak için boş bırakın",
@@ -218,7 +219,7 @@
       "saveFailed": "Kaydedilemedi. Tekrar deneyin.",
       "keyPlaceholder": "API anahtarını girin"
     },
-    "toolsCheckFailed": "Yerel ComfyUI araçları kullanılamıyor ({{reason}}). Bu, uygulama/oturum araç bağlantısı veya aktarımıyla ilgili bir sorundur; cihaz uyumsuzluğu anlamına gelmez. Donanım denetlenmedi ve görev başlatılmadı. OpenH3'ü yeniden başlatın veya güncelleyin ve model kartından tekrar deneyin.",
+    "toolsCheckFailed": "Yerel üretim bileşenleri denetlenemedi ({{reason}}). Bu genellikle uygulama bağlantısı sorunudur ve cihazın uyumsuz olduğu anlamına gelmez. Uygulamayı yeniden başlatıp model kartından tekrar deneyin.",
     "cloudVideoSetup": {
       "hint": "Add a cloud video service. H3 supports text, first frame and first/last frames; other services must expose the OpenAI Videos API. Saved connections are checked when generating.",
       "protocol": "Video API protocol",
@@ -245,7 +246,7 @@
     "noLocalModels": "Yerel model yok",
     "noLocalModelsHint": "Yerel model bulunamadı. Önce bir model yükleyin veya ekleyin.",
     "addCloud": "Bulut API ekle",
-    "inventoryIncomplete": "Model tarama ayrıntıları",
+    "inventoryIncomplete": "Tarama tanılaması (model değil)",
     "inventoryIncompleteHint": "Bazı konumlar tamamen denetlenemedi. Bulunan modeller korunur. Tanılama için aşağıdaki ayrıntıları kopyalayın.",
     "addCustomImage": "Özel görsel hizmeti ekle",
     "media": {
@@ -261,7 +262,23 @@
       "sizes": "Çözünürlük {{values}}",
       "ratios": "Oranlar {{values}}",
       "referenceLimit": "Bu model en fazla {{count}} referans görseli destekler. {{excess}} görseli silin veya daha fazlasını destekleyen bir model seçin.",
-      "listSeparator": ", "
+      "listSeparator": ", ",
+      "price": {
+        "image": "Yaklaşık {{amount}}/görsel",
+        "second": "Yaklaşık {{amount}}/saniye",
+        "request": "Yaklaşık {{amount}}/istek",
+        "from": "{{price}} ve üzeri"
+      }
+    },
+    "localStates": {
+      "installed": "Yüklü",
+      "notInstalled": "Yüklü değil",
+      "repair": "Onarım gerekli"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "üretim bileşenleri henüz hazır değil",
+      "incomplete": "bazı üretim bileşenleri kullanılamıyor",
+      "connection": "üretim bileşenlerine bağlanılamıyor"
     }
   },
   "aiCreation": "Yapay zekâ ile oluştur",

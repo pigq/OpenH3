@@ -140,7 +140,7 @@
       "reconnect_agent": "Restart or reconnect the selected agent, then retry.",
       "check_agent_login": "Log in to the selected agent, or refresh its credentials.",
       "check_agent_installation": "Check the agent installation and local command configuration.",
-      "check_agent_version": "Check the agent protocol and version compatibility.",
+      "check_agent_version": "Update the agent to a version compatible with OpenH3.",
       "check_local_command": "Install the missing command, or confirm it has been added to PATH.",
       "check_provider_credentials": "Check the model provider API key or account credentials in settings.",
       "check_provider_billing": "Check the model provider balance, credits, or quota.",
@@ -153,7 +153,7 @@
       "aionui": "App",
       "user_agent": "Agent",
       "user_llm_provider": "Model provider",
-      "unknown_upstream": "Upstream"
+      "unknown_upstream": "External service"
     },
     "codes": {
       "AIONUI_STREAM_BROKEN": {
@@ -178,7 +178,7 @@
       },
       "USER_AGENT_NOT_INSTALLED": {
         "title": "The selected agent is not installed",
-        "body": "Install the CLI or app required by this agent, then reconnect it in settings."
+        "body": "Install the application required by this agent, then reconnect it in settings."
       },
       "USER_AGENT_STARTUP_FAILED": {
         "title": "The selected agent failed to start",
@@ -202,43 +202,43 @@
       },
       "USER_AGENT_UNSUPPORTED_METHOD": {
         "title": "The selected agent does not support this action",
-        "body": "The agent reported that the requested ACP method is not supported or is not available."
+        "body": "The selected agent does not support this action, or it is currently unavailable."
       },
       "USER_AGENT_INVALID_PARAMS": {
         "title": "The selected agent rejected the request",
         "body": "The agent reported that the request parameters were invalid."
       },
       "USER_AGENT_HANDSHAKE_FAILED": {
-        "title": "Agent handshake failed",
-        "body": "The selected agent could not complete its startup handshake. Restart or reconnect the agent, then retry."
+        "title": "Could not connect to the agent",
+        "body": "The selected agent could not finish connecting. Restart or reconnect the agent, then try again."
       },
       "USER_AGENT_HANDSHAKE_TIMEOUT": {
-        "title": "Agent handshake timed out",
-        "body": "The selected agent did not finish its startup handshake in time. Check whether it is still starting or blocked, then retry."
+        "title": "The agent took too long to connect",
+        "body": "The selected agent did not finish connecting in time. Check whether it is still starting or waiting for login, then try again."
       },
       "USER_AGENT_ACP_INIT_FAILED": {
-        "title": "Agent protocol initialization failed",
-        "body": "The app could not initialize an Agent Client Protocol session with this agent."
+        "title": "Could not start the agent session",
+        "body": "OpenH3 could not start a session with the selected agent."
       },
       "USER_AGENT_PROTOCOL_PARSE_ERROR": {
-        "title": "Agent reported a protocol parse error",
-        "body": "The selected agent reported that an ACP/JSON-RPC message could not be parsed."
+        "title": "An agent message could not be read",
+        "body": "One message from the agent could not be read. Try again; if it keeps happening, update the agent."
       },
       "USER_AGENT_INVALID_REQUEST": {
-        "title": "Agent reported an invalid protocol request",
-        "body": "The selected agent reported that the ACP/JSON-RPC request object was invalid."
+        "title": "The agent could not accept the request",
+        "body": "The selected agent reported that the request format was invalid."
       },
       "USER_AGENT_RESOURCE_NOT_FOUND": {
         "title": "Agent could not find a required resource",
         "body": "The selected agent reported that a required resource, such as a file, was not found."
       },
       "USER_AGENT_PROTOCOL_ERROR": {
-        "title": "Agent returned a protocol error",
-        "body": "The selected agent returned a non-standard ACP error code."
+        "title": "The agent could not process the request",
+        "body": "The selected agent returned an error while processing this request."
       },
       "USER_AGENT_PROTOCOL_MISMATCH": {
-        "title": "Agent protocol versions are incompatible",
-        "body": "The app and selected agent could not use a compatible ACP protocol version."
+        "title": "Agent versions are incompatible",
+        "body": "The selected agent version is not compatible with OpenH3. Update the agent and try again."
       },
       "USER_AGENT_NO_PREVIOUS_SESSION": {
         "title": "Previous agent session is unavailable",
@@ -326,8 +326,8 @@
         "bodyWithPath": "The current Agent failed to run in the workspace path \"{{workspacePath}}\". Make sure the workspace path exists."
       },
       "UNKNOWN_UPSTREAM_ERROR": {
-        "title": "The upstream agent or provider failed",
-        "body": "The app received an upstream error but could not classify whether it came from the agent, provider, network, or local environment."
+        "title": "The agent or model service could not complete the request",
+        "body": "The request failed, but its cause is not yet clear. It may involve the agent, model service, network, or local environment."
       },
       "MCP_HTTP_RESPONSE_READ_FAILED": {
         "title": "Failed to read the team helper response",
@@ -343,7 +343,7 @@
       },
       "MCP_TCP_READ_FAILED": {
         "title": "Failed to read from the local team helper",
-        "body": "OpenH3 could not read the local team helper TCP response. Retry once, and restart the app if it keeps failing."
+        "body": "OpenH3 could not read the local team helper response. Retry once, and restart the app if it keeps failing."
       },
       "TEAM_SERVICE_UNAVAILABLE": {
         "title": "Team service is not ready yet",
@@ -351,21 +351,22 @@
       },
       "TEAM_ASSISTANT_ID_REQUIRED": {
         "title": "A teammate assistant must be selected",
-        "body": "Choose a real assistant from the available assistant catalog before creating or spawning a teammate."
+        "body": "Choose an assistant from the list before adding or starting a teammate."
       },
       "TEAM_ASSISTANT_NOT_FOUND": {
         "title": "The selected assistant is no longer available",
         "body": "Refresh the assistant catalog, then choose another assistant for this teammate."
       },
       "TEAM_ASSISTANT_FIELD_UNSUPPORTED": {
-        "title": "The request used a legacy team identity field",
-        "body": "This team action must use assistant_id instead of legacy backend or agent fields."
+        "title": "The team request is out of date",
+        "body": "This team action uses an outdated request format."
       },
       "USER_LLM_PROVIDER_TOOL_CAPABILITY": {
         "title": "Model tool capability changed",
         "body": "This text-only model cannot continue tool history, or its verified tool support changed. Choose a tools-capable model or start a new conversation."
       }
-    }
+    },
+    "fallbackBody": "The request could not be completed. Expand technical details for more information."
   },
   "workspace": {
     "title": "Project",
@@ -449,6 +450,9 @@
       "terminal": "Terminal",
       "explorer": "File Explorer",
       "browser": "Browser"
+    },
+    "search": {
+      "empty": "The search result is empty"
     }
   },
   "minimap": {
@@ -830,7 +834,9 @@
     "finalizing": "Checking output files",
     "noRecentProgress": "No new progress for over 1 minute; execution may still be active.",
     "cancelHint": "Cancel ends this generation; sampling cannot resume. Stopping chat does not cancel the video task.",
-    "artifactUnavailable": "The local video file is unavailable. The app checks known output folders for recovery. Confirm the original file is still present, then retry playback."
+    "artifactUnavailable": "The local video file is unavailable. The app checks known output folders for recovery. Confirm the original file is still present, then retry playback.",
+    "durationSeconds": "{{seconds}} s",
+    "elapsedTime": "{{minutes}} min {{seconds}} s"
   },
   "generationActions": {
     "forArtifact": "Actions for {{fileName}}",
@@ -881,7 +887,10 @@
     },
     "detecting": "Detecting device and preparing installation",
     "deviceInsufficient": "Device requirements are not met. See the specific missing requirements below.",
-    "detectionIncomplete": "Detection is incomplete. This does not mean the device is incompatible."
+    "detectionIncomplete": "Detection is incomplete. This does not mean the device is incompatible.",
+    "failure": "This turn did not finish: {{reason}}",
+    "failureTask": "{{task}} did not finish",
+    "failureUnknown": "A task could not be completed"
   },
   "firstClipCloud": {
     "loading": "Loading cloud connections…",
@@ -895,5 +904,24 @@
     "incompatibleSettings": "This request uses local-only settings (resolution, mode or seed) that cloud generation can't reproduce.",
     "noCompatibleConnections": "No compatible cloud connection is configured. Add an H3 (vllm-h3) connection in Settings.",
     "manualPath": "To generate in the cloud, switch the source to Cloud in the composer and send the request again."
-  }
+  },
+  "toolLabels": {
+    "viewSteps": "View steps",
+    "input": "Input",
+    "output": "Output",
+    "loading": "Loading…",
+    "loadFailed": "Failed to load full output",
+    "openh3Tool": "OpenH3 tool",
+    "pending": "Pending",
+    "inProgress": "In progress",
+    "completed": "Completed",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "fileEdit": "File edit",
+    "fileRead": "File read",
+    "shellCommand": "Shell command",
+    "unknownFile": "Unknown file",
+    "toolCallId": "Tool call ID"
+  },
+  "creationSettings": "Creation settings: {{kind}} · {{source}} · {{model}}"
 }

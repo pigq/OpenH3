@@ -203,13 +203,13 @@ describe('useGuidSend', () => {
     });
     const payload = createConversationInvokeMock.mock.calls[0][0];
     const initial = JSON.parse(sessionStorage.getItem('acp_initial_message_conv-1')!);
-    expect(initial.input).toMatch(policies[language].repair);
-    expect(initial.input).toMatch(policies[language].approval);
-    expect(initial.input).not.toContain(policies[language].obsoleteGate);
-    expect(initial.input).toContain(translation.t('guid.comfy.profileSummary', { profile: 'qwen-fp8' }));
-    expect(initial.input.startsWith(`${deps.input}\n\n`)).toBe(true);
-    expect(initial.input).toContain('qwen-fp8');
-    expect(initial.input).not.toContain('{{');
+    expect(initial.agent_context).toMatch(policies[language].repair);
+    expect(initial.agent_context).toMatch(policies[language].approval);
+    expect(initial.agent_context).not.toContain(policies[language].obsoleteGate);
+    expect(initial.agent_context).toContain(translation.t('guid.comfy.profileSummary', { profile: 'qwen-fp8' }));
+    expect(initial.input).toBe(deps.input);
+    expect(initial.agent_context).toContain('qwen-fp8');
+    expect(initial.agent_context).not.toContain('{{');
     expect(initial.guidDraft).toBe(deps.input);
     expect(payload.assistant.conversation_overrides.permission).toBe(mode);
     expect(payload.extra.creation_request).toMatchObject({
@@ -265,12 +265,12 @@ describe('useGuidSend', () => {
         profile: 'qwen-fp8',
         workflow: 'identity-style-route',
       });
-      expect(initial.input).toContain(context);
-      expect(initial.input.startsWith(`${deps.input}\n\n`)).toBe(true);
-      expect(initial.input).not.toContain('{{');
+      expect(initial.agent_context).toContain(context);
+      expect(initial.input).toBe(deps.input);
+      expect(initial.agent_context).not.toContain('{{');
       expect(initial.files).toEqual(deps.files);
       expect(initial.creationRequest.modelConstraint).toEqual(deps.creationConstraint);
-      if (workflowMode === 'fixed') expect(initial.input).toContain('identity-style-route');
+      if (workflowMode === 'fixed') expect(initial.agent_context).toContain('identity-style-route');
       if (language === 'en-US') {
         expect(context).toMatch(workflowMode === 'fixed' ? /fixed local workflow/i : /local model anchor/i);
         expect(context).toMatch(/reference roles/);
@@ -405,9 +405,10 @@ describe('useGuidSend', () => {
       expect(deps.t).toHaveBeenCalledWith(
         'guid.creation.toolsCheckFailed',
         expect.objectContaining({
-          reason: expect.stringContaining(
-            failure === 'missing-install' ? 'openh3_comfy_generate' : 'MCP_COMMAND_START_FAILED'
-          ),
+          reason:
+            failure === 'missing-install'
+              ? 'guid.creation.toolsCheckReasons.incomplete'
+              : 'guid.creation.toolsCheckReasons.connection',
         })
       );
     }
@@ -449,8 +450,11 @@ describe('useGuidSend', () => {
       await result.current.handleSend();
     });
     expect(createConversationInvokeMock).not.toHaveBeenCalled();
-    expect(deps.t).toHaveBeenCalledWith('guid.creation.toolsCheckFailed', { reason: 'MCP_COMMAND_START_FAILED' });
+    expect(deps.t).toHaveBeenCalledWith('guid.creation.toolsCheckFailed', {
+      reason: 'guid.creation.toolsCheckReasons.connection',
+    });
     expect(JSON.stringify(vi.mocked(deps.t).mock.calls)).not.toContain('private transport details');
+    expect(JSON.stringify(vi.mocked(deps.t).mock.calls)).not.toContain('MCP_COMMAND_START_FAILED');
   });
 
   it('keeps an editable generation draft when the fresh MCP catalog cannot be loaded', async () => {
@@ -462,7 +466,9 @@ describe('useGuidSend', () => {
     });
     expect(createConversationInvokeMock).not.toHaveBeenCalled();
     expect(checkCreationToolsMock).not.toHaveBeenCalled();
-    expect(deps.t).toHaveBeenCalledWith('guid.creation.toolsCheckFailed', { reason: 'COMFY_MCP_CATALOG_UNAVAILABLE' });
+    expect(deps.t).toHaveBeenCalledWith('guid.creation.toolsCheckFailed', {
+      reason: 'guid.creation.toolsCheckReasons.unavailable',
+    });
   });
 
   it('reports missing session tools instead of starting a generation conversation', async () => {
@@ -483,7 +489,7 @@ describe('useGuidSend', () => {
     expect(deps.navigate).not.toHaveBeenCalled();
     expect(Message.error).toHaveBeenCalledWith('guid.creation.toolsCheckFailed');
     expect(deps.t).toHaveBeenCalledWith('guid.creation.toolsCheckFailed', {
-      reason: 'COMFY_MCP_SERVER_NOT_REGISTERED',
+      reason: 'guid.creation.toolsCheckReasons.unavailable',
     });
   });
 

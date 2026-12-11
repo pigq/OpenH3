@@ -177,7 +177,7 @@
   "creation": {
     "accountModelUnavailable": "Dieses Modell ist für Ihr Konto nicht mehr verfügbar. Wählen Sie ein anderes.",
     "accountInputUnsupported": "Wählen Sie ein Videomodell, das diese Eingabe unterstützt. Ein Startbild erfordert Bild-zu-Video-Unterstützung.",
-    "chatDefault": "Standard im Chat",
+    "chatDefault": "Standard für Kreation",
     "clearChatDefault": "Automatische Auswahl im Chat verwenden",
     "noAccountModels": "Keine Kontomodelle für diese Aufgabe",
     "retryAccountModels": "Kontomodelle erneut laden",
@@ -189,7 +189,7 @@
       "installed": "Installiert",
       "not-installed": "Nicht installiert",
       "no-workflow": "Kein Workflow",
-      "configured": "Konfiguriert",
+      "configured": "Gespeichert",
       "not-configured": "Nicht konfiguriert",
       "unavailable": "Status nicht verfügbar",
       "checking": "Prüfung läuft",
@@ -223,11 +223,12 @@
       "open": "Installation prüfen",
       "continueRequest": "Ich habe die Modelllizenz und die erforderlichen Hardwareoptionen im Installationsdialog bestätigt. Rufe openh3_h3_install_video_model mit action=start und operationId={{id}} auf, um die ursprüngliche Videoanfrage fortzusetzen, ohne sie erneut zu übermitteln oder Parameter zu ändern.",
       "continue": "Mit dem Assistenten fortfahren",
-      "cancelRequest": "Erstellungsanfrage abbrechen"
+      "cancelRequest": "Erstellungsanfrage abbrechen",
+      "continueVisible": "Installation fortsetzen und Video erstellen"
     },
     "cloudVideoUnsupported": "Cloud-Video ist noch nicht angebunden. Verwenden Sie ein lokales Videomodell.",
     "cloudSetup": {
-      "hint": "Geben Sie API-URL, Modell und API-Schlüssel Ihres Bilddienstes ein. Die gespeicherte Verbindung wird bei der Generierung geprüft.",
+      "hint": "Verbindungsdaten gespeichert. Die Verfügbarkeit zeigt sich bei der ersten Generierung.",
       "provider": "Anbietername",
       "baseUrl": "API-URL",
       "keyHint": "Leer lassen, um den gespeicherten Schlüssel zu behalten",
@@ -236,7 +237,7 @@
       "saveFailed": "Speichern fehlgeschlagen. Erneut versuchen.",
       "keyPlaceholder": "API-Schlüssel eingeben"
     },
-    "toolsCheckFailed": "Die lokalen ComfyUI-Tools sind nicht verfügbar ({{reason}}). Dies ist ein App-/Sitzungsproblem bei der Tool-Einbindung und kein Hinweis auf inkompatible Hardware; Hardware wurde nicht geprüft und kein Auftrag gestartet. Starte oder aktualisiere OpenH3 und versuche es über die Modellkarte erneut.",
+    "toolsCheckFailed": "Die lokalen Generierungskomponenten konnten nicht geprüft werden ({{reason}}). Meist liegt ein Verbindungsproblem der App vor; das Gerät ist deshalb nicht inkompatibel. Starte die App neu und versuche es über die Modellkarte erneut.",
     "cloudVideoSetup": {
       "hint": "Add a cloud video service. H3 supports text, first frame and first/last frames; other services must expose the OpenAI Videos API. Saved connections are checked when generating.",
       "protocol": "Video API protocol",
@@ -263,7 +264,7 @@
     "noLocalModels": "Keine lokalen Modelle",
     "noLocalModelsHint": "Keine lokalen Modelle gefunden. Zuerst installieren oder hinzufügen.",
     "addCloud": "Cloud-API hinzufügen",
-    "inventoryIncomplete": "Details des Modellscans",
+    "inventoryIncomplete": "Scan-Diagnose (kein Modell)",
     "inventoryIncompleteHint": "Einige Speicherorte konnten nicht vollständig geprüft werden. Erkannte Modelle bleiben erhalten. Kopieren Sie die Details zur Diagnose.",
     "addCustomImage": "Eigenen Bilddienst hinzufügen",
     "media": {
@@ -279,7 +280,23 @@
       "sizes": "Auflösung {{values}}",
       "ratios": "Seitenverhältnisse {{values}}",
       "referenceLimit": "Dieses Modell unterstützt bis zu {{count}} Referenzbilder. Entfernen Sie {{excess}} oder wählen Sie ein Modell mit höherem Limit.",
-      "listSeparator": ", "
+      "listSeparator": ", ",
+      "price": {
+        "image": "Ca. {{amount}}/Bild",
+        "second": "Ca. {{amount}}/Sekunde",
+        "request": "Ca. {{amount}}/Anfrage",
+        "from": "{{price}} aufwärts"
+      }
+    },
+    "localStates": {
+      "installed": "Installiert",
+      "notInstalled": "Nicht installiert",
+      "repair": "Reparatur nötig"
+    },
+    "toolsCheckReasons": {
+      "unavailable": "Generierungskomponenten noch nicht bereit",
+      "incomplete": "Einige Generierungskomponenten sind nicht verfügbar",
+      "connection": "Keine Verbindung zu den Generierungskomponenten"
     }
   },
   "aiCreation": "KI-Erstellung",

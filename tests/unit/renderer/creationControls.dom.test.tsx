@@ -9,6 +9,7 @@ import CreationControls from '@/renderer/pages/guid/Creation/CreationControls';
 const translation = vi.hoisted(() => ({ actual: undefined as ((key: string, values?: object) => string) | undefined }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'zh-CN' },
     t: (key: string, values?: object) =>
       translation.actual?.(key, values) ?? (values ? `${key}:${JSON.stringify(values)}` : key),
   }),
@@ -426,8 +427,8 @@ describe('creation model selection', () => {
       '这个模型最多用 2 张参考图，请删掉 1 张，或换一个支持更多参考图的模型。'
     );
     fireEvent.click(screen.getByTestId('creation-model-selector'));
-    expect(await screen.findByRole('menuitem', { name: /Edit.*可改图.*聊天默认模型/ })).toBeVisible();
-    expect(screen.getByRole('menuitem', { name: /Plain.*已配置/ })).toBeVisible();
+    expect(await screen.findByRole('menuitem', { name: /Edit.*可改图.*创作默认/ })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: /Plain.*已保存/ })).toBeVisible();
     expect(screen.queryByText('文生图')).not.toBeInTheDocument();
   });
   it('shows concise Chinese video facts without repeating transport details', async () => {
@@ -476,7 +477,85 @@ describe('creation model selection', () => {
       /^图生视频 · 首尾帧 · 最多 9 张参考图 · 时长4–15秒 · 比例 16:9 · 分辨率 768P\/2K$/
     );
     fireEvent.click(screen.getByTestId('creation-model-selector'));
-    expect(await screen.findByRole('menuitem', { name: /Motion.*图生视频 · 首尾帧 · 多参考.*已配置/ })).toBeVisible();
+    expect(await screen.findByRole('menuitem', { name: /Motion.*图生视频 · 首尾帧 · 多参考.*已保存/ })).toBeVisible();
     expect(screen.queryByText('文生视频')).not.toBeInTheDocument();
+  });
+  it('shows honest readiness for every local model and separates scan diagnostics', async () => {
+    const locale = i18next.createInstance();
+    await locale.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: { guid: zhCN } } }, initImmediate: false });
+    translation.actual = (key, values) => locale.t(key, values);
+    const models: CreationModel[] = [
+      existing,
+      missing,
+      { ...existing, id: 'repair', name: 'Repair', state: 'invalid' },
+      { ...existing, id: 'ready', name: 'Ready', state: 'verified', available: true },
+      { ...existing, id: 'unknown', name: 'Unknown', state: 'unavailable' },
+    ];
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'local', modelIds: {} }}
+        models={models}
+        model={existing}
+        inventoryError='scan failed'
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('creation-model-selector')).toHaveTextContent('已安装');
+    fireEvent.click(screen.getByTestId('creation-model-selector'));
+    expect(await screen.findByRole('menuitem', { name: /Existing H3.*已安装/ })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: /Missing Omni.*未安装/ })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: /Repair.*需修复/ })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: /Ready.*已安装/ })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: /Unknown.*状态不可用/ })).toBeVisible();
+    const diagnostics = screen.getByTestId('creation-inventory-diagnostics');
+    expect(diagnostics).toHaveTextContent('扫描诊断（非模型）');
+    expect(diagnostics).not.toHaveTextContent('已安装');
+  });
+  it.each([
+    [{ unit: 'image', usd: 0.08 }, '约 $0.08/张'],
+    [{ unit: 'second', usd: 0.02, from: true }, '约 $0.02/秒起'],
+    [{ unit: 'request', usd: 0, from: false }, '约 $0/次'],
+  ] as const)('shows only published account prices in the menu and selected hint', async (price, expected) => {
+    const locale = i18next.createInstance();
+    await locale.init({
+      lng: 'zh-CN',
+      resources: { 'zh-CN': { translation: { guid: zhCN } } },
+      initImmediate: false,
+      interpolation: { escapeValue: false },
+    });
+    translation.actual = (key, values) => locale.t(key, values);
+    const model: CreationModel = {
+      id: 'priced',
+      name: 'Priced',
+      kind: 'image',
+      source: 'cloud',
+      state: 'configured',
+      available: true,
+      accountMedia: {
+        model_id: 'priced',
+        display_name: 'Priced',
+        kind: 'image',
+        modes: ['text_to_image'],
+        sizes: ['1024x1024'],
+        ratios: ['1:1'],
+        price,
+      },
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'image', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('creation-model-capabilities')).toHaveTextContent(expected);
+    expect(screen.getByTestId('creation-model-capabilities')).not.toHaveTextContent('比例');
+    fireEvent.click(screen.getByTestId('creation-model-selector'));
+    expect(
+      await screen.findByRole('menuitem', { name: new RegExp(`Priced.*${expected.replaceAll('$', '\\$')}.*已保存`) })
+    ).toBeVisible();
   });
 });

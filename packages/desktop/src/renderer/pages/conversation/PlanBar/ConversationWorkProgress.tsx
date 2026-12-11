@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ComfyOperationResult from '@/renderer/pages/conversation/runtime/Creation/ComfyOperationResult';
 import { useWorkProgress, type WorkTask } from './workProgress';
-import { summarizeWorkProgress, visibleWorkRows } from './summarizeWorkProgress';
+import { summarizeWorkProgress, visibleWorkRows, workProgressFailureReason } from './summarizeWorkProgress';
 import GenerationQueue from '@/renderer/pages/conversation/runtime/GenerationCard/GenerationQueue';
 import styles from './WorkProgress.module.css';
 
@@ -93,7 +93,7 @@ export default function ConversationWorkProgress({ conversationId }: { conversat
       className={styles.panel}
       aria-label={t('conversation.workProgress.title')}
     >
-      {!!snapshot.tasks.length && overview.status !== 'history' && (
+      {(!!snapshot.tasks.length || !!snapshot.failure) && overview.status !== 'history' && (
         <div className={styles.overview}>
           <div className={styles.summary}>
             {meter && <span className={styles.count}>{measurement}</span>}
@@ -104,10 +104,14 @@ export default function ConversationWorkProgress({ conversationId }: { conversat
               className={styles.overallStatus}
               data-status={overview.status}
             >
-              {overview.media && <>{t('conversation.workProgress.kinds.generation')} · </>}
-              {overview.status === 'partial'
-                ? t('conversation.workProgress.partial')
-                : t(`conversation.workProgress.statuses.${overview.status}`)}
+              {overview.media && overview.status !== 'failed' && (
+                <>{t('conversation.workProgress.kinds.generation')} · </>
+              )}
+              {overview.status === 'failed'
+                ? t('conversation.workProgress.failure', { reason: workProgressFailureReason(snapshot, t) })
+                : overview.status === 'partial'
+                  ? t('conversation.workProgress.partial')
+                  : t(`conversation.workProgress.statuses.${overview.status}`)}
             </span>
           </div>
           {meter && (
@@ -129,7 +133,7 @@ export default function ConversationWorkProgress({ conversationId }: { conversat
         <p className={styles.waitingHint}>{t('conversation.workProgress.waitingHint')}</p>
       )}
       {!snapshot.tasks.length ? (
-        <p className={styles.empty}>{t('conversation.workProgress.empty')}</p>
+        !snapshot.failure && <p className={styles.empty}>{t('conversation.workProgress.empty')}</p>
       ) : (
         <>
           {!!current.length && (

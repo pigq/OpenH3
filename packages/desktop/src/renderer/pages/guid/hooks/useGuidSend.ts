@@ -239,7 +239,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
         return false;
       }
     }
-    const initialInput =
+    const initialMessageInput =
       !creationIntent && creationRequest && input.trim()
         ? creationMessage(
             input,
@@ -268,7 +268,9 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
                   )}`
                 : '')
           )
-        : input;
+        : { input };
+    const initialInput = initialMessageInput.input;
+    const agentContext = 'agent_context' in initialMessageInput ? initialMessageInput.agent_context : undefined;
     const creationRequestId = creationRequest ? (installationRequestId ?? crypto.randomUUID()) : undefined;
     const cloudVideo = creationRequest?.source === 'cloud' && creationRequest.kind === 'video';
     const managedH3 = creationRequest?.id === MANAGED_H3_MODEL_ID && creationRequest.source === 'local';
@@ -381,7 +383,14 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
       // Preserve the installation request when managed tools are unavailable;
       // the Agent can diagnose availability and use the Skill's permitted fallback.
       if (!toolsReady && !localInstallation) {
-        Message.error(t('guid.creation.toolsCheckFailed', { reason }));
+        const reasonKey = reason.startsWith('COMFY_REQUIRED_TOOLS_MISSING:')
+          ? 'incomplete'
+          : reason === 'COMFY_MCP_CATALOG_UNAVAILABLE' || reason === 'COMFY_MCP_SERVER_NOT_REGISTERED'
+            ? 'unavailable'
+            : 'connection';
+        Message.error(
+          t('guid.creation.toolsCheckFailed', { reason: t(`guid.creation.toolsCheckReasons.${reasonKey}`) })
+        );
         return false;
       }
     }
@@ -486,6 +495,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
         if (input.trim() || creationRequestId) {
           const initialMessage = {
             input: pinnedInstallation ? '' : initialInput,
+            ...(agentContext ? { agent_context: agentContext } : {}),
             files: files.length > 0 ? files : undefined,
             guidDraft: input,
             guidDraftScope,
@@ -556,6 +566,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
       if (input.trim() || creationRequestId) {
         const initialMessage = {
           input: pinnedInstallation ? '' : initialInput,
+          ...(agentContext ? { agent_context: agentContext } : {}),
           files: files.length > 0 ? files : undefined,
           guidDraft: input,
           guidDraftScope,

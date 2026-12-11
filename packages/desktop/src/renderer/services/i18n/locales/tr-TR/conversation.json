@@ -123,7 +123,7 @@
       "reconnect_agent": "Seçili ajanı yeniden başlatın veya yeniden bağlayın, ardından tekrar deneyin.",
       "check_agent_login": "Seçili ajanda oturum açın veya kimlik bilgilerini yenileyin.",
       "check_agent_installation": "Ajan kurulumunu ve yerel komut yapılandırmasını kontrol edin.",
-      "check_agent_version": "Ajan protokolü ve sürüm uyumluluğunu kontrol edin.",
+      "check_agent_version": "Agent’ı OpenH3 ile uyumlu bir sürüme güncelleyin.",
       "check_local_command": "Eksik komutu yükleyin veya PATH içinde olduğundan emin olun.",
       "check_provider_credentials": "Ayarlar bölümünde model sağlayıcının API anahtarını veya hesap kimlik bilgilerini kontrol edin.",
       "check_provider_billing": "Model sağlayıcının bakiyesini, kredilerini veya kotasını kontrol edin.",
@@ -136,7 +136,7 @@
       "aionui": "Uygulama",
       "user_agent": "Ajan",
       "user_llm_provider": "Model sağlayıcı",
-      "unknown_upstream": "Üst hizmet"
+      "unknown_upstream": "Harici hizmet"
     },
     "codes": {
       "AIONUI_STREAM_BROKEN": {
@@ -161,7 +161,7 @@
       },
       "USER_AGENT_NOT_INSTALLED": {
         "title": "Seçili ajan yüklü değil",
-        "body": "Bu ajanın gerektirdiği CLI veya uygulamayı yükleyin, ardından ayarlarda yeniden bağlayın."
+        "body": "Bu Agent’ın gerektirdiği uygulamayı yükleyin ve ayarlardan yeniden bağlanın."
       },
       "USER_AGENT_STARTUP_FAILED": {
         "title": "Seçili ajan başlatılamadı",
@@ -185,43 +185,43 @@
       },
       "USER_AGENT_UNSUPPORTED_METHOD": {
         "title": "Seçili ajan bu işlemi desteklemiyor",
-        "body": "Ajan, istenen ACP yönteminin desteklenmediğini veya kullanılamadığını bildirdi."
+        "body": "Seçilen Agent bu işlemi desteklemiyor veya işlem şu anda kullanılamıyor."
       },
       "USER_AGENT_INVALID_PARAMS": {
         "title": "Seçili ajan isteği reddetti",
         "body": "Ajan, istek parametrelerinin geçersiz olduğunu bildirdi."
       },
       "USER_AGENT_HANDSHAKE_FAILED": {
-        "title": "Ajan el sıkışması başarısız oldu",
-        "body": "Seçili ajan başlangıç el sıkışmasını tamamlayamadı. Ajanı yeniden başlatın veya yeniden bağlayın, ardından tekrar deneyin."
+        "title": "Agent’a bağlanılamadı",
+        "body": "Seçilen Agent’a bağlantı tamamlanamadı. Agent’ı yeniden başlatın veya yeniden bağlayın, ardından tekrar deneyin."
       },
       "USER_AGENT_HANDSHAKE_TIMEOUT": {
-        "title": "Ajan el sıkışması zaman aşımına uğradı",
-        "body": "Seçili ajan başlangıç el sıkışmasını zamanında tamamlamadı. Hâlâ başlıyor mu veya engellenmiş mi kontrol edip yeniden deneyin."
+        "title": "Agent bağlantısı zaman aşımına uğradı",
+        "body": "Seçilen Agent zamanında bağlanamadı. Hâlâ başlatılıyor veya oturum açılması bekleniyor mu kontrol edin, ardından tekrar deneyin."
       },
       "USER_AGENT_ACP_INIT_FAILED": {
-        "title": "Ajan protokolü başlatılamadı",
-        "body": "Uygulama bu ajan ile Agent Client Protocol oturumunu başlatamadı."
+        "title": "Agent oturumu başlatılamadı",
+        "body": "OpenH3, seçilen Agent ile oturum başlatamadı."
       },
       "USER_AGENT_PROTOCOL_PARSE_ERROR": {
-        "title": "Agent bir protokol ayrıştırma hatası bildirdi",
-        "body": "Seçili Agent, bir ACP/JSON-RPC mesajının ayrıştırılamadığını bildirdi."
+        "title": "Bir Agent mesajı okunamadı",
+        "body": "Agent’tan gelen bir mesaj okunamadı. Yeniden deneyin; sorun tekrarlanırsa Agent’ı güncelleyin."
       },
       "USER_AGENT_INVALID_REQUEST": {
-        "title": "Agent geçersiz bir protokol isteği bildirdi",
-        "body": "Seçili Agent, ACP/JSON-RPC istek nesnesinin geçersiz olduğunu bildirdi."
+        "title": "Agent isteği kabul edemedi",
+        "body": "Seçilen Agent, istek biçiminin geçersiz olduğunu bildirdi."
       },
       "USER_AGENT_RESOURCE_NOT_FOUND": {
         "title": "Agent gerekli kaynağı bulamadı",
         "body": "Seçili Agent, dosya gibi gerekli bir kaynağın bulunamadığını bildirdi."
       },
       "USER_AGENT_PROTOCOL_ERROR": {
-        "title": "Agent protokol hatası döndürdü",
-        "body": "Seçili Agent standart dışı bir ACP hata kodu döndürdü."
+        "title": "Agent isteği işleyemedi",
+        "body": "Seçilen Agent bu isteği işlerken bir hata döndürdü."
       },
       "USER_AGENT_PROTOCOL_MISMATCH": {
-        "title": "Ajan protokol sürümleri uyumsuz",
-        "body": "Uygulama ve seçili ajan uyumlu bir ACP protokol sürümü kullanamadı."
+        "title": "Agent sürümleri uyumsuz",
+        "body": "Seçilen Agent sürümü OpenH3 ile uyumlu değil. Agent’ı güncelleyip yeniden deneyin."
       },
       "USER_AGENT_NO_PREVIOUS_SESSION": {
         "title": "Önceki ajan oturumu kullanılamıyor",
@@ -309,8 +309,8 @@
         "bodyWithPath": "Geçerli Agent çalışma alanı yolu \"{{workspacePath}}\" içinde çalıştırılamadı. Çalışma alanı yolunun gerçekten var olduğundan emin olun."
       },
       "UNKNOWN_UPSTREAM_ERROR": {
-        "title": "Üst ajan veya sağlayıcı başarısız oldu",
-        "body": "Uygulama bir üst hata aldı ancak bunun ajandan, sağlayıcıdan, ağdan veya yerel ortamdan gelip gelmediğini belirleyemedi."
+        "title": "Agent veya model hizmeti isteği tamamlayamadı",
+        "body": "İstek başarısız oldu, ancak nedeni henüz belli değil. Sorun Agent, model hizmeti, ağ veya yerel ortamla ilgili olabilir."
       },
       "MCP_HTTP_RESPONSE_READ_FAILED": {
         "title": "Failed to read the team helper response",
@@ -326,7 +326,7 @@
       },
       "MCP_TCP_READ_FAILED": {
         "title": "Failed to read from the local team helper",
-        "body": "OpenH3 could not read the local team helper TCP response. Retry once, and restart the app if it keeps failing."
+        "body": "OpenH3, yerel ekip yardımcısının yanıtını okuyamadı. Bir kez yeniden deneyin; sorun sürerse uygulamayı yeniden başlatın."
       },
       "TEAM_SERVICE_UNAVAILABLE": {
         "title": "Team service is not ready yet",
@@ -334,21 +334,22 @@
       },
       "TEAM_ASSISTANT_ID_REQUIRED": {
         "title": "A teammate assistant must be selected",
-        "body": "Choose a real assistant from the available assistant catalog before creating or spawning a teammate."
+        "body": "Bir ekip arkadaşı eklemeden veya başlatmadan önce listeden bir asistan seçin."
       },
       "TEAM_ASSISTANT_NOT_FOUND": {
         "title": "The selected assistant is no longer available",
         "body": "Refresh the assistant catalog, then choose another assistant for this teammate."
       },
       "TEAM_ASSISTANT_FIELD_UNSUPPORTED": {
-        "title": "The request used a legacy team identity field",
-        "body": "This team action must use assistant_id instead of legacy backend or agent fields."
+        "title": "Ekip isteği güncel değil",
+        "body": "Bu ekip işlemi eski bir istek biçimi kullanıyor."
       },
       "USER_LLM_PROVIDER_TOOL_CAPABILITY": {
         "title": "Modelin araç desteği değişti",
         "body": "Bu metin modeli araç geçmişini sürdüremez veya doğrulanmış araç desteği değişmiştir. Araç destekleyen bir model seçin ya da yeni bir sohbet başlatın."
       }
-    }
+    },
+    "fallbackBody": "İstek tamamlanamadı. Daha fazla bilgi için teknik ayrıntıları açın."
   },
   "workspace": {
     "title": "Proje",
@@ -434,6 +435,9 @@
       "terminal": "Terminal",
       "explorer": "Dosya Gezgini",
       "browser": "Tarayıcı"
+    },
+    "search": {
+      "empty": "Arama sonucu boş"
     }
   },
   "minimap": {
@@ -832,7 +836,9 @@
     "finalizing": "Checking output files",
     "noRecentProgress": "No new progress for over 1 minute; execution may still be active.",
     "cancelHint": "Cancel ends this generation; sampling cannot resume. Stopping chat does not cancel the video task.",
-    "artifactUnavailable": "Yerel video dosyasına erişilemiyor. Uygulama bilinen çıktı klasörlerini kontrol eder. Özgün dosyanın durduğunu doğrulayıp oynatmayı yeniden deneyin."
+    "artifactUnavailable": "Yerel video dosyasına erişilemiyor. Uygulama bilinen çıktı klasörlerini kontrol eder. Özgün dosyanın durduğunu doğrulayıp oynatmayı yeniden deneyin.",
+    "durationSeconds": "{{seconds}} sn",
+    "elapsedTime": "{{minutes}} dk {{seconds}} sn"
   },
   "generationActions": {
     "forArtifact": "{{fileName}} için işlemler",
@@ -883,7 +889,10 @@
     },
     "detecting": "Cihaz algılanıyor ve kurulum hazırlanıyor",
     "deviceInsufficient": "Cihaz gereksinimleri karşılanmıyor. Eksikleri aşağıda inceleyin.",
-    "detectionIncomplete": "Algılama tamamlanmadı. Bu, cihazın uyumsuz olduğu anlamına gelmez."
+    "detectionIncomplete": "Algılama tamamlanmadı. Bu, cihazın uyumsuz olduğu anlamına gelmez.",
+    "failure": "Bu tur tamamlanamadı: {{reason}}",
+    "failureTask": "{{task}} tamamlanamadı",
+    "failureUnknown": "Bir görev tamamlanamadı"
   },
   "firstClipCloud": {
     "loading": "Bulut bağlantıları yükleniyor…",
@@ -897,5 +906,24 @@
     "incompatibleSettings": "Bu istek, bulut oluşturmanın yeniden üretemeyeceği yerel ayarlar (çözünürlük, mod veya seed) kullanıyor.",
     "noCompatibleConnections": "Uyumlu bir bulut bağlantısı yapılandırılmamış. Ayarlar'dan bir H3 (vllm-h3) bağlantısı ekleyin.",
     "manualPath": "Bulutta oluşturmak için giriş kutusunda kaynağı Bulut olarak değiştirip isteği yeniden gönderin."
-  }
+  },
+  "toolLabels": {
+    "viewSteps": "Adımları göster",
+    "input": "Girdi",
+    "output": "Çıktı",
+    "loading": "Yükleniyor…",
+    "loadFailed": "Tam çıktı yüklenemedi",
+    "openh3Tool": "OpenH3 aracı",
+    "pending": "Bekliyor",
+    "inProgress": "Devam ediyor",
+    "completed": "Tamamlandı",
+    "failed": "Başarısız",
+    "cancelled": "İptal edildi",
+    "fileEdit": "Dosya düzenleme",
+    "fileRead": "Dosya okuma",
+    "shellCommand": "Kabuk komutu",
+    "unknownFile": "Bilinmeyen dosya",
+    "toolCallId": "Araç çağrısı kimliği"
+  },
+  "creationSettings": "Oluşturma ayarları: {{kind}} · {{source}} · {{model}}"
 }

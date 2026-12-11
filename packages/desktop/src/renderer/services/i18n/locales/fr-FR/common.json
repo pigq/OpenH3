@@ -206,5 +206,7 @@
   "rendererRecovery": {
     "title": "Erreur de page",
     "description": "Cette page n’a pas pu être affichée. Rechargez-la pour continuer."
-  }
+  },
+  "fileCount": "Fichiers ({{count}})",
+  "operationFailed": "L’opération a échoué"
 }

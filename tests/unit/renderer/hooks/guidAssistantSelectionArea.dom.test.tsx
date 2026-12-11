@@ -34,6 +34,72 @@ vi.mock('@arco-design/web-react', async () => {
 });
 
 describe('AssistantSelectionArea', () => {
+  it('raises the creation selector only while its overflow panel is open', async () => {
+    const { container, rerender } = render(
+      <AssistantSelectionArea
+        creationContext
+        selectedAssistantId='bare-aionrs'
+        assistants={manyAssistants()}
+        localeKey='en-US'
+        onSelectAssistant={vi.fn()}
+      />
+    );
+    expect(container.firstElementChild?.className).not.toContain('creationAssistantDropdownOpen');
+    fireEvent.click(screen.getByTestId('assistant-more-btn'));
+    expect(await screen.findByTestId('assistant-overflow-panel')).toHaveAttribute('data-overflow-columns', '1');
+    expect(container.firstElementChild?.className).toContain('creationAssistantDropdownOpen');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.firstElementChild?.className).not.toContain('creationAssistantDropdownOpen');
+    rerender(
+      <AssistantSelectionArea
+        selectedAssistantId='bare-aionrs'
+        assistants={manyAssistants()}
+        localeKey='en-US'
+        onSelectAssistant={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('assistant-more-btn'));
+    await screen.findByTestId('assistant-overflow-panel');
+    expect(container.firstElementChild?.className).not.toContain('creationAssistantDropdownOpen');
+  });
+  it('keeps only Core in the creation hub main row and shows an overflow selection on More', async () => {
+    const onSelectAssistant = vi.fn();
+    render(
+      <AssistantSelectionArea
+        creationContext
+        selectedAssistantId='user-review'
+        assistants={manyAssistants()}
+        localeKey='en-US'
+        onSelectAssistant={onSelectAssistant}
+      />
+    );
+    expect(screen.getAllByTestId(/^preset-pill-/).map((node) => node.getAttribute('data-assistant-id'))).toEqual([
+      'bare-aionrs',
+    ]);
+    expect(screen.getByTestId('assistant-more-btn')).toHaveTextContent('Reviewer');
+    expect(screen.getByTestId('assistant-more-btn')).toHaveAttribute('data-assistant-selected', 'true');
+    fireEvent.click(screen.getByTestId('assistant-more-btn'));
+    expect(await screen.findByTestId('assistant-overflow-user-review')).toHaveAttribute(
+      'data-assistant-selected',
+      'true'
+    );
+    fireEvent.click(screen.getByTestId('assistant-overflow-user-research'));
+    expect(onSelectAssistant).toHaveBeenCalledWith('user-research');
+  });
+  it('keeps all external assistants under More if Core is absent', async () => {
+    render(
+      <AssistantSelectionArea
+        creationContext
+        selectedAssistantId='user-review'
+        assistants={manyAssistants().filter((item) => item.id !== 'bare-aionrs')}
+        localeKey='en-US'
+        onSelectAssistant={vi.fn()}
+      />
+    );
+    expect(screen.queryAllByTestId(/^preset-pill-/)).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('assistant-more-btn'));
+    expect(await screen.findByTestId('assistant-overflow-user-review')).toBeVisible();
+  });
   it('maps available width to 4, 3, 2, then 1 visible assistant slots', () => {
     expect(resolveAssistantVisibleLimit(800)).toBe(4);
     expect(resolveAssistantVisibleLimit(680)).toBe(3);
@@ -310,6 +376,8 @@ function assistants(): Assistant[] {
       enabled: true,
       sort_order: 10,
       preset_agent_type: 'aionrs',
+      agent_id: 'core',
+      agent: { type: 'aionrs', source: 'internal' },
       enabled_skills: [],
       custom_skill_names: [],
       disabled_builtin_skills: [],

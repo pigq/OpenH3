@@ -10,6 +10,7 @@ import { useAddEventListener } from '@/renderer/utils/emitter';
 import { Message } from '@arco-design/web-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import i18n from 'i18next';
 import useSWR from 'swr';
 import { classifyConversationBusyError } from './conversationBusyError';
 
@@ -551,7 +552,7 @@ const drainBackgroundCommandQueue = async (runner: BackgroundCommandQueueRunner)
       error: error instanceof Error ? error.message : String(error),
     });
     persistQueueState(runner.conversation_id, { ...failedState, items: restoredItems, isPaused: true });
-    Message.warning('The next queued command could not start. Edit, reorder, or remove it to continue.');
+    Message.warning(i18n.t('conversation.commandQueue.pausedAfterFailure'));
   } finally {
     runner.executing = false;
     if (shouldContinueDrain) {

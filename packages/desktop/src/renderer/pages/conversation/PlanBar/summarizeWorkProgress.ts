@@ -1,4 +1,5 @@
 import type { WorkSnapshot, WorkStatus, WorkTask } from './workProgress';
+import type { TFunction } from 'i18next';
 
 type Overview = {
   status: WorkStatus | 'partial' | 'history';
@@ -10,11 +11,34 @@ type Overview = {
 export const visibleWorkRows = (tasks: WorkTask[]): WorkTask[] =>
   tasks.flatMap((task) => (task.kind === 'plan' && task.children ? task.children : [task]));
 
+/** Keep internal messages, paths and stack traces out of the compact failure summary. */
+export function workProgressFailureReason(snapshot: WorkSnapshot, t: TFunction): string {
+  if (snapshot.failure?.code) {
+    return t(`conversation.agentError.codes.${snapshot.failure.code}.title`, {
+      defaultValue: t('conversation.agentError.fallbackTitle'),
+    });
+  }
+  const current = snapshot.tasks.filter((task) => !task.historical);
+  const failed = current
+    .flatMap((task) => (task.children?.length ? task.children : [task]))
+    .find((task) => task.status === 'failed');
+  if (failed?.diagnosis) return t(`conversation.workProgress.${failed.diagnosis}`);
+  const title = failed?.summaryKey
+    ? t(`conversation.workProgress.summaries.${failed.summaryKey}`)
+    : failed?.kind !== 'background'
+      ? failed?.title
+      : undefined;
+  return title
+    ? t('conversation.workProgress.failureTask', { task: title })
+    : t(snapshot.failure ? 'conversation.agentError.fallbackTitle' : 'conversation.workProgress.failureUnknown');
+}
+
 /** The same current activity and measurement are presented in both progress hosts. */
 export function summarizeWorkProgress(snapshot: WorkSnapshot): Overview {
   const current = snapshot.tasks.filter((task) => !task.historical);
   if (snapshot.pendingConfirmations > 0) return { status: 'waiting', media: false };
-  if (!current.length) return { status: 'history', media: false };
+  if (!current.length)
+    return { status: snapshot.failure ? (snapshot.isProcessing ? 'running' : 'failed') : 'history', media: false };
   const leaves = current.flatMap((task) => (task.children?.length ? task.children : [task]));
   const running = leaves.filter((task) => task.status === 'running');
   const generations = current.filter((task) => task.kind === 'generation');
@@ -34,6 +58,7 @@ export function summarizeWorkProgress(snapshot: WorkSnapshot): Overview {
     meter = { value: steps.filter((step) => step.status === 'completed').length, max: steps.length, unit: 'steps' };
   }
   if (task || snapshot.isProcessing) return { status: 'running', task, media: false, meter };
+  if (snapshot.failure) return { status: 'failed', media: false, meter };
   const waiting = current.find((item) => item.status === 'waiting');
   if (waiting) return { status: 'waiting', media: false, meter };
   const pending = current.find((item) => item.status === 'pending');

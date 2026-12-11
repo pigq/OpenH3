@@ -32,6 +32,8 @@ vi.mock('@/renderer/pages/conversation/Preview/browser/firstUseNotice', () => ({
   maybeNotifyFirstAgentBrowserUse: vi.fn(),
 }));
 
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
 import {
   PreviewProvider,
   usePreviewContext,
@@ -66,7 +68,7 @@ describe('PreviewContext browser tabs', () => {
 
     expect(browserTabs()).toHaveLength(1);
     expect(browserTabs()[0].content).toBe('about:blank');
-    expect(browserTabs()[0].title).toBe('New Tab');
+    expect(browserTabs()[0].title).toBe('preview.browser.newTab');
     expect(ctx.isOpen).toBe(true);
   });
 
