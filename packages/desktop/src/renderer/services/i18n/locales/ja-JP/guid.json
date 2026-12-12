@@ -157,7 +157,7 @@
     }
   },
   "creation": {
-    "accountModelUnavailable": "このモデルは現在のアカウントで利用できません。別のモデルを選択してください。",
+    "accountModelUnavailable": "このモデルは利用できなくなりました。モデル一覧を更新するか、別の利用可能なモデルを選んでください。",
     "accountInputUnsupported": "この入力に対応した動画モデルを選んでください。開始フレームを指定するには画像からの動画生成に対応している必要があります。",
     "chatDefault": "創作の既定",
     "clearChatDefault": "チャットでの自動選択に戻す",

@@ -3846,6 +3846,7 @@ impl ConversationService {
                 .broadcast(WebSocketMessage::new("message.userCreated", created));
         }
         let data = openh3_ai_agent::types::SendMessageData {
+            raw_command_input: None,
             content: execution.agent_content(&resolved.content),
             msg_id: user_msg_id.clone(),
             turn_id: Some(active_turn_id.clone()),
@@ -4179,6 +4180,8 @@ impl ConversationService {
         ConversationTurnOrchestrator::new(self.clone(), Arc::clone(task_manager)).spawn_user_turn(TurnStartInput {
             user_id: user_id.to_owned(),
             conversation: row,
+            raw_command_input: (req.files.is_empty() && req.sessions.is_empty() && resolved.files.is_empty())
+                .then_some(req.content),
             content: execution.agent_content(
                 &recovery_context.map_or_else(|| resolved.content.clone(), |context| context + &resolved.content),
             ),
@@ -4316,6 +4319,7 @@ impl ConversationService {
                 user_id: request.user_id.clone(),
                 conversation: row,
                 content: request.content,
+                raw_command_input: None,
                 files: request.files,
                 inject_skills: request.inject_skills,
                 required_runtime_mode: request.required_runtime_mode,

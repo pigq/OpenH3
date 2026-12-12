@@ -343,6 +343,39 @@ mod tests {
     use openh3_common::{AgentType, ConversationSource, ConversationStatus};
     use serde_json::json;
 
+    #[test]
+    fn compact_reopened_tool_history_preserves_short_image_reference_before_long_chinese_text() {
+        let reference =
+            json!({"generatedImageReference": {"schemaVersion": 1, "path": "/workspace/image.png"}}).to_string();
+        // Native MCP joins text blocks in their original order before saving output.
+        let output = format!(
+            "{reference}\n{}\nGenerated image saved to: /workspace/image.png",
+            "图片说明".repeat(6000)
+        );
+        let content = json!({"name": "mcpToolCall", "status": "completed", "output": output}).to_string();
+        assert!(content.len() > TOOL_CONTENT_COMPACT_THRESHOLD_BYTES);
+        let row = MessageRow {
+            id: "image-result".into(),
+            conversation_id: "conv-image".into(),
+            msg_id: None,
+            r#type: "tool_call".into(),
+            content,
+            position: Some("left".into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 0,
+            backend_turn_id: None,
+            model_source: None,
+        };
+        let persisted = serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+        let compact = row_to_message_response_compact(persisted).unwrap();
+        assert_eq!(compact.content["_compact"]["truncated"], true);
+        let output = compact.content["output"].as_str().unwrap();
+        assert_eq!(output.lines().next(), Some(reference.as_str()));
+        assert!(output.ends_with("...[truncated]"));
+        assert!(!output.contains("Generated image saved to:"));
+    }
+
     fn make_row(
         agent_type: &str,
         status: &str,

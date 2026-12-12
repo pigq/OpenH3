@@ -1330,6 +1330,7 @@ impl AcpAgentManager {
         self.dump_acp_final_input(&sid, data, &content);
 
         let data = SendMessageData {
+            raw_command_input: None,
             content,
             ..data.clone()
         };
@@ -1925,6 +1926,7 @@ mod tests {
     #[test]
     fn acp_final_input_dump_value_contains_post_hook_prompt_and_context() {
         let data = crate::types::SendMessageData {
+            raw_command_input: None,
             content: "original team wake".into(),
             msg_id: "msg-acp-final".into(),
             turn_id: Some("turn-acp-final".into()),

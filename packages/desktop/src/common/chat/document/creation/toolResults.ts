@@ -43,11 +43,18 @@ export function creationOperationIds(messages: Array<{ type: string; content: un
 /** Keep the reference in text as well: ACP transports may discard structuredContent. */
 export function generatedImageToolResult(path: string, text = `Generated image saved to: ${path}`) {
   const structuredContent = { generatedImage: { schemaVersion: 1, path } };
+  const content = [
+    { type: 'text' as const, text },
+    { type: 'text' as const, text: JSON.stringify(structuredContent) },
+  ];
+  // Preserve the short result contract; compact native history retains only the beginning of long text.
+  if (JSON.stringify({ content, structuredContent }).length > 4096)
+    content.unshift({
+      type: 'text',
+      text: JSON.stringify({ generatedImageReference: structuredContent.generatedImage }),
+    });
   return {
-    content: [
-      { type: 'text' as const, text },
-      { type: 'text' as const, text: JSON.stringify(structuredContent) },
-    ],
+    content,
     structuredContent,
   };
 }
@@ -66,61 +73,84 @@ const imagePath = (value: unknown): value is string =>
  */
 export function generatedImagePaths(messages: Array<{ type: string; content: unknown }>): string[] {
   const paths = new Set<string>();
-  const read = (output: unknown) => {
+  const isImageTool = (name: unknown) =>
+    typeof name === 'string' && /^(?:mcp__[^\s]+__)?(?:openh3|aionui)_image_generation$/.test(name);
+  const read = (output: unknown, allowLegacy = false) => {
     let saved: string | undefined;
+    let reference: string | undefined;
+    let completeReference: string | undefined;
     let legacy: string | undefined;
     let failed = false;
     let remaining = 1000;
-    const visit = (value: unknown, depth = 0, fragment = false): void => {
+    const visit = (value: unknown, depth = 0, fragment = false, terminal = false): void => {
       if (depth > 10 || --remaining < 0) return;
       if (typeof value === 'string') {
         if (value.length > 1_000_000) return;
         try {
-          visit(JSON.parse(value), depth + 1, fragment);
+          visit(JSON.parse(value), depth + 1, fragment, terminal);
           return;
         } catch {
           /* Plain or flattened text. */
         }
-        for (const match of value.matchAll(/^Generated image saved to: ([^\r\n]+)$/gim))
-          if (imagePath(match[1])) legacy = match[1];
+        if (allowLegacy)
+          for (const match of value.matchAll(/^Generated image saved to: ([^\r\n]+)$/gim))
+            if (imagePath(match[1])) legacy = match[1];
         // Native MCP joins text blocks. Only parse result envelopes at line roots;
         // never search arbitrary job fields such as a user-authored spec.prompt.
-        for (const line of value.split(/\r?\n/).slice(-1000)) {
-          if (!line.startsWith('{')) continue;
+        const lines = value.trimEnd().split(/\r?\n/);
+        // A compact preview can contain thousands of short lines; always inspect its durable prefix.
+        const candidates = lines.length > 1000 ? [lines[0], ...lines.slice(-1000)] : lines;
+        const inspect = (line: string, last: boolean) => {
+          if (!line.startsWith('{')) return;
           try {
-            visit(JSON.parse(line), depth + 1, true);
+            visit(JSON.parse(line), depth + 1, true, terminal && last);
           } catch {
             /* Ordinary provider prose. */
           }
-        }
-      } else if (Array.isArray(value)) value.forEach((item) => visit(item, depth + 1, fragment));
-      else if (value && typeof value === 'object') {
+        };
+        // The helper appends its canonical metadata. Read it before provider prose can spend the traversal budget.
+        inspect(candidates[candidates.length - 1], true);
+        candidates.slice(0, -1).forEach((line) => inspect(line, false));
+      } else if (Array.isArray(value)) {
+        if (value.length) visit(value[value.length - 1], depth + 1, fragment, terminal);
+        value.slice(0, -1).forEach((item) => visit(item, depth + 1, fragment));
+      } else if (value && typeof value === 'object') {
         const record = value as Record<string, unknown>;
         if (record.isError === true || record.is_error === true) {
           if (!fragment) failed = true;
           return;
         }
         const image = record.generatedImage as Record<string, unknown> | undefined;
-        if (image?.schemaVersion === 1 && imagePath(image.path)) saved = image.path;
+        if (image?.schemaVersion === 1 && imagePath(image.path)) {
+          saved = image.path;
+          if (terminal) completeReference = image.path;
+        }
+        const short = record.generatedImageReference as Record<string, unknown> | undefined;
+        if (!reference && short?.schemaVersion === 1 && imagePath(short.path)) reference = short.path;
         // These are transport wrappers, not arbitrary business payload fields.
         for (const key of ['content', 'text', 'result', 'structuredContent', 'structured_content'])
-          if (key in record) visit(record[key], depth + 1, fragment);
+          if (key in record) visit(record[key], depth + 1, fragment, terminal);
       }
     };
-    visit(output);
-    if (!failed && (saved || legacy)) paths.add((saved || legacy)!);
+    visit(output, 0, false, true);
+    const path = completeReference || reference || saved || legacy;
+    if (!failed && path) paths.add(path);
   };
   for (const message of messages) {
     const content = message.content as Record<string, unknown> | null;
-    if (message.type === 'tool_call' && content?.status === 'completed') read(content.output);
+    if (message.type === 'tool_call' && content?.status === 'completed')
+      read(content.output, isImageTool(content.name));
     if (message.type === 'tool_group' && Array.isArray(message.content))
-      for (const item of message.content) if (item?.status === 'Success') read(item.result_display);
+      for (const item of message.content)
+        if (item?.status === 'Success')
+          read(item.result_display, isImageTool(item.name) || isImageTool(item.confirmationDetails?.tool_name));
     if (message.type === 'acp_tool_call') {
       const update = content?.update as Record<string, unknown> | undefined;
       if (update?.status === 'completed') {
-        read(update.rawOutput);
-        read(update.raw_output);
-        read(update.content);
+        const legacy = isImageTool(update.title);
+        read(update.rawOutput, legacy);
+        read(update.raw_output, legacy);
+        read(update.content, legacy);
       }
     }
   }

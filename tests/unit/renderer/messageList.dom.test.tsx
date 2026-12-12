@@ -16,6 +16,7 @@ import {
   useUpdateMessageList,
 } from '@/renderer/pages/conversation/Messages/hooks';
 import MessageList from '@/renderer/pages/conversation/Messages/MessageList';
+import { useRenderedMedia } from '@/renderer/components/Markdown/RenderedMediaContext';
 import { resetH3JobsForTest } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
 
 const imageRead = vi.hoisted(() => vi.fn());
@@ -44,7 +45,8 @@ vi.mock('@/common/chat/document/h3JobApi', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? _key,
+    t: (_key: string, options?: { defaultValue?: string; count?: number }) =>
+      options?.defaultValue ?? (_key.startsWith('conversation.noiseCollapse.') ? `${_key} · ${options?.count}` : _key),
   }),
 }));
 
@@ -120,16 +122,20 @@ vi.mock('@/renderer/pages/conversation/Messages/components/MessageText', () => (
     showCopyRow?: boolean;
     generatedImagePaths?: ReadonlyMap<string, string>;
     results?: React.ReactNode;
-  }) => (
-    <div
-      data-testid={`msgtext-${message.id}`}
-      data-copy-row={String(showCopyRow ?? true)}
-      data-image-path={generatedImagePaths?.get('img-1795578249176.png')}
-    >
-      {message.content.content}
-      {results}
-    </div>
-  ),
+  }) => {
+    const renderedMedia = useRenderedMedia();
+    return (
+      <div
+        data-testid={`msgtext-${message.id}`}
+        data-copy-row={String(showCopyRow ?? true)}
+        data-image-path={generatedImagePaths?.get('img-1795578249176.png')}
+        data-image-hidden={String(renderedMedia?.contains('/workspace/repeated.png') ?? false)}
+      >
+        {message.content.content}
+        {results}
+      </div>
+    );
+  },
 }));
 
 vi.mock('@/renderer/pages/conversation/Messages/components/MessageTips', () => ({
@@ -715,6 +721,76 @@ describe('MessageList', () => {
     beforeEach(() => {
       // An install intent would render the installation transcript instead; 'generate' keeps the plain list.
       mockCreationRequest = { source: 'local', intent: 'generate' };
+    });
+
+    it('keeps generated image hiding within its own assistant turn when older history is loaded', async () => {
+      const tool: TMessage = {
+        id: 'old-image',
+        conversation_id: 'conversation-1',
+        type: 'tool_call',
+        created_at: 1,
+        content: {
+          call_id: 'old-image',
+          name: 'openh3_image_generation',
+          status: 'completed',
+          args: {},
+          output: JSON.stringify({ generatedImage: { schemaVersion: 1, path: '/workspace/repeated.png' } }),
+        },
+      };
+      const oldReply = { ...createTextMessage(), id: 'old-reply', created_at: 2 };
+      const user = { ...createTextMessage(), id: 'next-user', position: 'right' as const, created_at: 3 };
+      const reply = {
+        ...createTextMessage(),
+        id: 'repeat-reply',
+        created_at: 4,
+        content: { content: '![again](/workspace/repeated.png)' },
+      };
+      render(
+        <Wrapper messages={[user, reply]}>
+          <MessageList />
+          <ReplaceMessagesButton messages={[tool, oldReply, user, reply]} />
+        </Wrapper>
+      );
+      expect(screen.getByTestId('msgtext-repeat-reply')).toHaveAttribute('data-image-hidden', 'false');
+      fireEvent.click(screen.getByText('replace messages'));
+      await waitFor(() => expect(screen.getByTestId('msgtext-old-reply')).toHaveAttribute('data-image-hidden', 'true'));
+      expect(screen.getByTestId('msgtext-repeat-reply')).toHaveAttribute('data-image-hidden', 'false');
+    });
+
+    it('does not offer empty expandable steps for status-only activity and counts visible normalized tools', () => {
+      const statuses = ['openh3_h3_job_status', 'aionui_h3_job_status'].map((name, i) => ({
+        id: `status-${i}`,
+        type: 'tool_call',
+        conversation_id: 'conversation-1',
+        created_at: i,
+        content: { name, call_id: `status-${i}`, status: 'completed', args: {}, output: '{}' },
+      })) as TMessage[];
+      render(
+        <Wrapper messages={statuses}>
+          <MessageList />
+        </Wrapper>
+      );
+      expect(screen.queryByRole('button', { name: /noiseCollapse\.toolSteps/ })).not.toBeInTheDocument();
+      expect(screen.getByTestId('tool-summary')).toHaveAttribute('data-embedded', 'false');
+    });
+
+    it('counts normalized visible calls rather than rows or hidden H3 status calls', () => {
+      const message: IMessageToolGroup = {
+        id: 'mixed-tools',
+        conversation_id: 'conversation-1',
+        type: 'tool_group',
+        content: [
+          { call_id: 'status', name: 'aionui_h3_job_status', status: 'Success', result_display: '{}' },
+          { call_id: 'read', name: 'ReadFile', status: 'Success', result_display: 'contents' },
+          { call_id: 'search', name: 'Search', status: 'Success', result_display: 'matches' },
+        ],
+      };
+      render(
+        <Wrapper messages={[message]}>
+          <MessageList />
+        </Wrapper>
+      );
+      expect(screen.getByRole('button', { name: 'conversation.noiseCollapse.toolSteps · 2' })).toBeInTheDocument();
     });
 
     it('keeps the authoritative generated image while tool steps use the embedded header', async () => {

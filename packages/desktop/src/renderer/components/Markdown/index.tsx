@@ -160,9 +160,7 @@ const MarkdownView: React.FC<MarkdownViewProps> = React.memo(
         td: MarkdownTd,
         img: ({ node: _node, ...rest }: Record<string, unknown>) => {
           const props = rest as React.ImgHTMLAttributes<HTMLImageElement>;
-          const path = resolveLocalFileLinkPath(props.src || '', undefined, workspace);
-          const name = path?.split(/[/\\]/).pop()?.toLowerCase();
-          return <MarkdownImage {...props} src={(name && generatedImagePaths?.get(name)) || props.src} />;
+          return <MarkdownImage {...props} />;
         },
         video: ({ node: _node, ...rest }: Record<string, unknown>) => {
           return <MarkdownVideo {...(rest as React.VideoHTMLAttributes<HTMLVideoElement>)} />;

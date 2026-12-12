@@ -1554,6 +1554,7 @@ mod tests {
         let img = img.to_string_lossy().into_owned();
         let content = format!("hi\n\n{}\n{img}", openh3_common::constants::AIONUI_FILES_MARKER);
         let data = SendMessageData {
+            raw_command_input: None,
             content: content.clone(),
             msg_id: "m1".into(),
             turn_id: None,
@@ -1584,6 +1585,7 @@ mod tests {
             openh3_common::constants::AIONUI_FILES_MARKER
         );
         let data = SendMessageData {
+            raw_command_input: None,
             content,
             msg_id: "m2".into(),
             turn_id: None,
@@ -1636,6 +1638,7 @@ mod tests {
         let img = img.to_string_lossy().into_owned();
         let content = format!("read this\n\n{}\n{img}", openh3_common::constants::AIONUI_FILES_MARKER);
         let data = SendMessageData {
+            raw_command_input: None,
             content: content.clone(),
             msg_id: "m4".into(),
             turn_id: None,
@@ -1668,6 +1671,7 @@ mod tests {
         let img_path = img.to_string_lossy().into_owned();
         let content = format!("gone\n\n{}\n{img_path}", openh3_common::constants::AIONUI_FILES_MARKER);
         let data = SendMessageData {
+            raw_command_input: None,
             content: content.clone(),
             msg_id: "m3".into(),
             turn_id: None,

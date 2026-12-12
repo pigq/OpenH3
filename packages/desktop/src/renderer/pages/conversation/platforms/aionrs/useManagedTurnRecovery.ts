@@ -12,6 +12,15 @@ import { emitter } from '@/renderer/utils/emitter';
 import { Message } from '@arco-design/web-react';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { CreationRequest } from '@/common/chat/document/creation/creation';
+import {
+  creationSelectionKey,
+  getComfySelectionVersion,
+  isComfySelectionPending,
+  useComfySelectionPending,
+  useComfySelectionVersion,
+  type CreationRetrySnapshot,
+} from '@/renderer/pages/conversation/runtime/Creation/useComfySelectionPending';
 import type { ConversationCommandQueueItem } from '../useConversationCommandQueue';
 
 export type AcceptedUserSend = Pick<ConversationCommandQueueItem, 'input' | 'files' | 'sessions'> & {
@@ -19,6 +28,7 @@ export type AcceptedUserSend = Pick<ConversationCommandQueueItem, 'input' | 'fil
   userMessageId: string;
   /** Exact request context retained only for this mounted conversation. */
   agent_context?: string;
+  creationSnapshot: CreationRetrySnapshot;
 };
 
 type ManagedTurnRecovery = {
@@ -31,12 +41,18 @@ type ManagedTurnRecovery = {
 export const useManagedTurnRecovery = (
   conversationId: string,
   selectedModel: TProviderWithModel | undefined,
-  enabled: boolean
+  enabled: boolean,
+  creationRequest?: CreationRequest
 ): ManagedTurnRecovery => {
   const { t } = useTranslation();
   const messages = useMessageList();
   const pagination = useMessagePaginationState();
   const runtime = useConversationRuntimeView(conversationId);
+  const selectionPending = useComfySelectionPending(conversationId);
+  const selectionVersion = useComfySelectionVersion(conversationId);
+  const selectionKey = creationSelectionKey(creationRequest);
+  const selectionRef = useRef(selectionKey);
+  selectionRef.current = selectionKey;
   const [acceptedSend, setAcceptedSend] = useState<AcceptedUserSend>();
   const [draft, setDraft] = useState<{ conversationId: string; text: string }>();
   const [superseded, setSuperseded] = useState<{ conversationId: string; ids: ReadonlySet<string> }>();
@@ -82,14 +98,31 @@ export const useManagedTurnRecovery = (
   });
   // History contains the visible prompt, not necessarily its original hidden
   // context. Only the exact accepted send can be resubmitted automatically.
-  const prefill = !original;
+  const matchesSelection = () =>
+    original?.creationSnapshot?.key === selectionRef.current &&
+    original.creationSnapshot.changeVersion === getComfySelectionVersion(conversationId);
+  const prefill =
+    !original ||
+    original.creationSnapshot?.key !== selectionKey ||
+    original.creationSnapshot?.changeVersion !== selectionVersion;
   const input =
     original?.input ?? (contextStart >= 0 ? storedLines.slice(0, contextStart).join('\n').trimEnd() : storedText);
   if (!input.trim()) return shared;
 
   const resend = async () => {
     const current = getConversationRuntimeViewSnapshot(conversationId);
-    if (pendingRef.current || !current.hydrated || current.isProcessing || !current.canSendMessage) return;
+    if (
+      pendingRef.current ||
+      isComfySelectionPending(conversationId) ||
+      !current.hydrated ||
+      current.isProcessing ||
+      !current.canSendMessage
+    )
+      return;
+    if (!matchesSelection()) {
+      setDraft({ conversationId, text: input });
+      return;
+    }
     pendingRef.current = true;
     setPending(true);
     runtime.markSendStarted();
@@ -118,9 +151,13 @@ export const useManagedTurnRecovery = (
 
   const action: ManagedRecoveryAction = {
     kind: prefill ? 'prefill' : 'resend',
-    disabled: pending || !runtime.hydrated || runtime.isProcessing || !runtime.canSendMessage,
+    disabled: pending || selectionPending || !runtime.hydrated || runtime.isProcessing || !runtime.canSendMessage,
     loading: !prefill && (pending || runtime.isProcessing),
-    onClick: prefill ? () => setDraft({ conversationId, text: input }) : () => void resend(),
+    onClick: prefill
+      ? () => {
+          if (!isComfySelectionPending(conversationId)) setDraft({ conversationId, text: input });
+        }
+      : () => void resend(),
   };
   return { ...shared, recovery: { tipId: latest.id, action } };
 };

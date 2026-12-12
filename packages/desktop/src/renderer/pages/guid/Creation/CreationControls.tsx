@@ -141,7 +141,9 @@ export default function CreationControls({
   };
   const stateName = (item: CreationModel): string => {
     if (item.source === 'cloud')
-      return item.id === defaultId ? t('guid.creation.chatDefault') : t(`guid.creation.states.${item.state}`);
+      return item.available && item.id === defaultId
+        ? t('guid.creation.chatDefault')
+        : t(`guid.creation.states.${item.state}`);
     if (['installed', 'downloaded', 'loadable', 'verified'].includes(item.state))
       return t('guid.creation.localStates.installed');
     if (item.state === 'not-installed') return t('guid.creation.localStates.notInstalled');

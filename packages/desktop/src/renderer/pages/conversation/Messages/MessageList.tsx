@@ -53,7 +53,7 @@ import CloudVideoResult, { cloudVideoTurnResults } from '../runtime/Creation/Clo
 import MessageToolGroup from './components/MessageToolGroup';
 import MessageToolGroupSummary from './components/MessageToolGroupSummary';
 import CollapsibleNoise from '../runtime/GenerationCard/CollapsibleNoise';
-import { hasRunningToolMessages } from '@/common/chat/normalizeToolCall';
+import { hasRunningToolMessages, summarizeToolMessages } from '@/common/chat/normalizeToolCall';
 import MessageCronTrigger from './components/MessageCronTrigger';
 import MessageSkillSuggest from './components/MessageSkillSuggest';
 import MessageText from './components/MessageText';
@@ -518,7 +518,18 @@ const MessageList: React.FC<{
   const comfyResultGroups = useMemo(() => comfyTurnResults(processedList), [processedList]);
   const comfyGenerationGroups = useMemo(() => comfyGenerationTurnResults(processedList), [processedList]);
   const cloudVideoGroups = useMemo(() => cloudVideoTurnResults(processedList), [processedList]);
-  const generatedImageGroups = useMemo(() => creationTurnResults(processedList, generatedImagePaths), [processedList]);
+  const generatedImageGroups = useMemo(
+    () => creationTurnResults(processedList, generatedImagePaths, { deduplicateAcrossTurns: false }),
+    [processedList]
+  );
+  const mediaTurns = useMemo(() => {
+    const turns: IProcessedItem[][] = [];
+    for (const item of processedList) {
+      if (!turns.length || ('position' in item && item.position === 'right')) turns.push([]);
+      turns[turns.length - 1].push(item);
+    }
+    return turns;
+  }, [processedList]);
   const generatedImages = useMemo(() => generatedImagePathsByMessage(list), [list]);
   const h3KnownJobs = useMemo(() => [...h3ResultGroups.values()].flat(), [h3ResultGroups]);
 
@@ -775,9 +786,11 @@ const MessageList: React.FC<{
               <MessageFileChanges diffsChanges={item.diffs} />
             ))}
           {item.type === 'tool_summary' &&
-            (creationRequest ? (
+            (creationRequest && summarizeToolMessages(item.messages).tools.length > 0 ? (
               <CollapsibleNoise
-                label={t('conversation.noiseCollapse.toolSteps', { count: item.messages.length })}
+                label={t('conversation.noiseCollapse.toolSteps', {
+                  count: summarizeToolMessages(item.messages).tools.length,
+                })}
                 forceOpen={hasRunningToolMessages(item.messages)}
               >
                 <MessageToolGroupSummary messages={item.messages} embedded />
@@ -916,12 +929,14 @@ const MessageList: React.FC<{
                   />
                 </div>
               )}
-              <RenderedMediaProvider
-                key={conversationContext?.conversation_id}
-                workspace={conversationContext?.workspace}
-              >
-                {processedList.map(renderTurn)}
-              </RenderedMediaProvider>
+              {mediaTurns.map((turn) => (
+                <RenderedMediaProvider
+                  key={`${conversationContext?.conversation_id}:${turn[0].id}`}
+                  workspace={conversationContext?.workspace}
+                >
+                  {turn.map(renderTurn)}
+                </RenderedMediaProvider>
+              ))}
               <div className='h-20px' />
             </div>
           </div>

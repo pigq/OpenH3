@@ -81,6 +81,7 @@ function LocalProfileSelector({ conversation, snapshot }: { conversation: TChatC
     requestedMissingProfile.current = undefined;
     let disposed = false;
     changing.current = true;
+    const finishSelection = beginComfySelectionChange(conversation.id);
     setBusy(true);
     const sync = async () => {
       const current = await ipcBridge.conversation.get.invoke({ id: conversation.id });
@@ -123,6 +124,7 @@ function LocalProfileSelector({ conversation, snapshot }: { conversation: TChatC
         if (!disposed) setError(cause instanceof Error ? cause.message : String(cause));
       })
       .finally(() => {
+        finishSelection();
         changing.current = false;
         setBusy(false);
       });

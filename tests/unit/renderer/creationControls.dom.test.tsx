@@ -42,6 +42,35 @@ describe('creation model selection', () => {
     state: 'not-installed',
     available: false,
   };
+  it.each(['unavailable', 'unsupported'] as const)('shows %s before the saved account default label', (state) => {
+    const model: CreationModel = {
+      id: 'account-media:["u1","removed"]',
+      name: 'Removed',
+      source: 'cloud',
+      kind: 'video',
+      state,
+      available: false,
+    };
+    render(
+      <CreationControls
+        selection={{ kind: 'video', source: 'cloud', modelIds: {} }}
+        models={[model]}
+        model={model}
+        onChange={vi.fn()}
+        onManageLocal={vi.fn()}
+        accountMedia={{
+          accountId: 'u1',
+          catalog: undefined,
+          catalogState: 'available',
+          defaultModel: { accountId: 'u1', modelId: 'removed' },
+          setDefault: vi.fn(),
+          refresh: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.getByTestId('creation-model-selector')).toHaveTextContent(`guid.creation.states.${state}`);
+    expect(screen.getByTestId('creation-model-selector')).not.toHaveTextContent('guid.creation.chatDefault');
+  });
   function setup() {
     const onChange = vi.fn(),
       onManageLocal = vi.fn();

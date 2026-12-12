@@ -157,7 +157,7 @@
     }
   },
   "creation": {
-    "accountModelUnavailable": "Este modelo não está mais disponível para sua conta. Escolha outro.",
+    "accountModelUnavailable": "Este modelo não está mais disponível. Atualize a lista de modelos ou escolha outro modelo disponível.",
     "accountInputUnsupported": "Escolha um modelo de vídeo compatível com esta entrada. Um quadro inicial exige geração de vídeo a partir de imagem.",
     "chatDefault": "Padrão de criação",
     "clearChatDefault": "Usar seleção automática no chat",

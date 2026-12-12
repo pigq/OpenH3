@@ -458,3 +458,150 @@ async fn creation_context_uses_latest_saved_selection_on_followup() {
     let body: serde_json::Value = serde_json::from_str(&user.content).unwrap();
     assert_eq!(body["creation_settings"]["model"], "H3 BF16");
 }
+
+#[tokio::test]
+async fn creation_context_second_turn_local_commands_do_not_call_provider() {
+    use axum::{Json, Router, routing::post};
+    use openh3_ai_agent::manager::aionrs::AionrsAgentManager;
+    use openh3_ai_agent::types::AionrsResolvedConfig;
+    for command in [" /context all ", "/clear"] {
+        let requests = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let app = Router::new().route("/v1/{*endpoint}", post({
+            let requests = requests.clone();
+            move |Json(body): Json<serde_json::Value>| {
+                let responses = body.get("input").is_some();
+                requests.lock().unwrap().push(body);
+                async move {
+                    let body = if responses {
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n"
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    };
+                    ([("content-type", "text/event-stream")], body)
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let db = init_database_memory().await.unwrap();
+        seed_test_user(db.pool(), "user_1").await;
+        let repo = Arc::new(openh3_db::SqliteConversationRepository::new(db.pool().clone()));
+        let broadcaster = Arc::new(MockBroadcaster::new());
+        let task_mgr = Arc::new(MockTaskManager::new());
+        let task_mgr_dyn: Arc<dyn IWorkerTaskManager> = task_mgr.clone();
+        let svc = ConversationService::new(
+            root.path().to_path_buf(),
+            broadcaster.clone(),
+            Arc::new(FixedSkillResolver { names: vec![] }),
+            task_mgr_dyn.clone(),
+            repo.clone(),
+            Arc::new(StubAgentMetadataRepo),
+            Arc::new(StubAcpSessionRepo::default()),
+        );
+        let mut create = make_create_req();
+        create.extra["creation_request"] = creation_request();
+        create.extra["workspace"] = json!(root.path().to_string_lossy());
+        let conv = svc.create("user_1", create).await.unwrap();
+        let config = AionrsResolvedConfig {
+            thought_level: None,
+            provider: "openai".into(),
+            api_key: "test-only".into(),
+            model: "test-model".into(),
+            base_url: Some(format!("http://{address}/v1")),
+            system_prompt: None,
+            max_tokens: None,
+            max_turns: Some(1),
+            max_tool_call_malformed_turns: None,
+            max_tool_call_failure_turns: None,
+            compat_overrides: Default::default(),
+            session_directory: root.path().join("sessions"),
+            session_mode: None,
+            skills: vec![],
+            extra_mcp_servers: Default::default(),
+            bedrock_config: None,
+            runtime_env: vec![],
+            prompt_dump_dir: None,
+        };
+        let manager = Arc::new(
+            AionrsAgentManager::new(
+                conv.id.clone(),
+                root.path().to_string_lossy().into_owned(),
+                config,
+                None,
+            )
+            .await
+            .unwrap(),
+        );
+        task_mgr.insert_agent(&conv.id, AgentInstance::Aionrs(manager));
+        for input in [
+            "FIRST_TURN_SENTINEL",
+            command,
+            "FOLLOWUP_SENTINEL",
+            "/contextual",
+            "/nonexistent",
+        ] {
+            let before = requests.lock().unwrap().len();
+            let req =
+                serde_json::from_value(json!({"content": input, "agent_context": "PRIVATE_COMMAND_CONTEXT"})).unwrap();
+            let sent = svc.send_message("user_1", &conv.id, req, &task_mgr_dyn).await.unwrap();
+            wait_for_turn_released(&svc, &conv.id).await;
+            let events = broadcaster.take_events();
+            if input == command {
+                assert_eq!(
+                    requests.lock().unwrap().len(),
+                    before,
+                    "local command reached provider: {command}"
+                );
+                let expected = if command.contains("context") {
+                    "Context Usage"
+                } else {
+                    "Conversation cleared"
+                };
+                assert!(
+                    events.iter().any(|event| event.data.to_string().contains(expected)),
+                    "missing local result {expected}"
+                );
+            } else {
+                assert_eq!(
+                    requests.lock().unwrap().len(),
+                    before + 1,
+                    "ordinary input must reach provider"
+                );
+            }
+            let rows = repo
+                .list_messages_page(
+                    "user_1",
+                    &conv.id,
+                    &MessagePageParams {
+                        limit: 100,
+                        direction: MessagePageDirection::InitialLatest,
+                    },
+                )
+                .await
+                .unwrap()
+                .items;
+            let user = rows
+                .iter()
+                .find(|row| row.msg_id.as_deref() == Some(sent.msg_id.as_str()))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&user.content).unwrap()["content"],
+                input
+            );
+            assert!(!user.content.contains("PRIVATE_COMMAND_CONTEXT"));
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[1].to_string().contains("h3-profile"));
+        assert_eq!(
+            requests[1].to_string().contains("FIRST_TURN_SENTINEL"),
+            command.contains("context")
+        );
+        assert!(requests[2].to_string().contains("openh3_creation_context"));
+        assert!(requests[3].to_string().contains("PRIVATE_COMMAND_CONTEXT"));
+        drop(requests);
+        server.abort();
+    }
+}

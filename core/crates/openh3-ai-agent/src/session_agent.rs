@@ -6737,6 +6737,7 @@ mod persist_tests {
         let err = crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: "hi".into(),
                 msg_id: "m1".into(),
                 turn_id: None,
@@ -7208,6 +7209,7 @@ mod pump_tests {
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: format!("see\n\n{marker}\n{img}\n{pdf}"),
                 msg_id: "m-media".into(),
                 turn_id: None,
@@ -7280,6 +7282,7 @@ mod pump_tests {
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: format!("replace the qr code\n\n{marker}\n{img}"),
                 msg_id: "m-link".into(),
                 turn_id: None,
@@ -7344,6 +7347,7 @@ mod pump_tests {
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: "look".into(),
                 msg_id: "m-nolink".into(),
                 turn_id: None,
@@ -8194,6 +8198,7 @@ mod pump_tests {
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: "hi".into(),
                 msg_id: "m1".into(),
                 turn_id: None,
@@ -8248,6 +8253,7 @@ mod pump_tests {
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: "hello".into(),
                 msg_id: "m-1".into(),
                 turn_id: None,
@@ -8329,6 +8335,7 @@ mod pump_tests {
         crate::agent_task::IAgentTask::send_message(
             task.as_ref(),
             SendMessageData {
+                raw_command_input: None,
                 content: "hi".into(),
                 msg_id: "m-2".into(),
                 turn_id: None,
@@ -10717,6 +10724,7 @@ mod force_kill_tests {
         IAgentTask::send_message(
             task,
             SendMessageData {
+                raw_command_input: None,
                 content: "hello".into(),
                 msg_id: "m1".into(),
                 turn_id: None,

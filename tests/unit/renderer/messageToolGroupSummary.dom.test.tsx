@@ -19,6 +19,17 @@ vi.mock('@/common', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 describe('MessageToolGroupSummary', () => {
+  it('shows an activity line for an embedded group containing only status checks', () => {
+    const messages = ['openh3_h3_job_status', 'aionui_h3_job_status'].map((name, index) => ({
+      id: `status-${index}`,
+      type: 'tool_call',
+      content: { name, call_id: `status-${index}`, status: 'completed', output: '{}' },
+    })) as ToolMessage[];
+    const { container } = render(<MessageToolGroupSummary messages={messages} embedded />);
+    expect(screen.getByText('conversation.h3Activity.title · 2')).toBeVisible();
+    expect(container.querySelector('.tool-group-summary__arrow')).toBeNull();
+    expect(container.querySelector('.tool-group-summary__body')).toBeNull();
+  });
   it('collapses repeated H3 status calls and hides the legacy tool id', () => {
     render(
       <MessageToolGroupSummary

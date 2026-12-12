@@ -613,7 +613,11 @@ impl IAgentTask for AionrsAgentManager {
                 engine.abort_current_turn("Managed account invocation cancelled");
                 None
             }
-            res = engine.run_with_blocks(content_blocks, &data.msg_id) => Some(res),
+            res = engine.run_with_blocks_and_command_input(
+                content_blocks,
+                &data.msg_id,
+                data.raw_command_input.as_deref().filter(|_| data.files.is_empty()),
+            ) => Some(res),
             _ = self.cancel_notify.notified() => {
                 info!(
                     conversation_id = %self.runtime.conversation_id(),

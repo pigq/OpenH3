@@ -18,6 +18,8 @@ import {
 import { join, resolve as pathResolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { processImageUri, saveGeneratedImage, executeImageGeneration } from '@/common/chat/imageGenCore';
+import { ClientFactory, type RotatingClient } from '@/common/api/ClientFactory';
+import { generatedImagePaths, generatedImageToolResult } from '@/common/chat/document/creation/toolResults';
 
 let cleanupDirs: string[] = [];
 
@@ -267,6 +269,52 @@ describe('saveGeneratedImage', () => {
 });
 
 describe('executeImageGeneration', () => {
+  it('keeps a generated file discoverable after saving a long Chinese response and reopening compact history', async () => {
+    const workspace = createWorkspace();
+    const prose = '图片说明'.repeat(6000);
+    const client = {
+      createChatCompletion: vi.fn().mockResolvedValue({
+        choices: [
+          {
+            message: {
+              content: prose,
+              images: [{ type: 'image_url', image_url: { url: DATA_URL_PNG } }],
+            },
+          },
+        ],
+      }),
+    };
+    const createClient = vi
+      .spyOn(ClientFactory, 'createRotatingClient')
+      .mockResolvedValue(client as unknown as RotatingClient);
+    try {
+      const result = await executeImageGeneration(
+        { prompt: 'A cat' },
+        {
+          id: 'byok',
+          name: 'BYOK',
+          platform: 'openai',
+          base_url: 'https://unused.invalid',
+          api_key: 'test-only',
+          use_model: 'multimodal-image',
+        },
+        workspace
+      );
+      expect(result.success).toBe(true);
+      expect(readFileSync(result.imagePath!)).toEqual(PNG_1x1);
+      expect(result.text).toContain(prose);
+      // The native MCP manager joins the actual response text blocks before persistence.
+      const output = generatedImageToolResult(result.imagePath!, result.text)
+        .content.map((block) => block.text)
+        .join('\n');
+      expect(Buffer.byteLength(JSON.stringify({ output }))).toBeGreaterThan(64 * 1024);
+      const persisted = JSON.parse(JSON.stringify({ name: 'mcpToolCall', status: 'completed', output }));
+      persisted.output = [...persisted.output].slice(0, 4096).join('') + '\n...[truncated]';
+      expect(generatedImagePaths([{ type: 'tool_call', content: persisted }])).toEqual([result.imagePath]);
+    } finally {
+      createClient.mockRestore();
+    }
+  });
   it('should return error for a non-existent workspace directory', async () => {
     const result = await executeImageGeneration(
       { prompt: 'a cat' },

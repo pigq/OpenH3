@@ -5,6 +5,10 @@ import type { ComfyProfile } from '@/common/chat/document/creation/comfy';
 import { getComfyModelSetId } from '@/common/chat/document/creation/workflows/identity';
 import type { TChatConversation } from '@/common/config/storage';
 import ComfySessionProfile from '@/renderer/pages/conversation/runtime/Creation/ComfySessionProfile';
+import {
+  getComfySelectionVersion,
+  isComfySelectionPending,
+} from '@/renderer/pages/conversation/runtime/Creation/useComfySelectionPending';
 
 const mocks = vi.hoisted(() => ({
   profiles: [
@@ -221,6 +225,31 @@ describe('conversation local profile selection', () => {
       })
     );
     expect(mocks.bind).not.toHaveBeenCalled();
+  });
+
+  it('blocks retry throughout an authoritative workflow sync and retains its change version', async () => {
+    mocks.selection = {
+      ...snapshot,
+      conversationId: 'conv-1',
+      profileId: 'qwen-bf16',
+      family: 'qwen-edit',
+      kind: 'image',
+    };
+    let finish!: (value: boolean) => void;
+    mocks.update.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const before = getComfySelectionVersion('conv-1');
+    render(<ComfySessionProfile conversation={conversation()} />);
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
+    expect(isComfySelectionPending('conv-1')).toBe(true);
+    expect(getComfySelectionVersion('conv-1')).toBe(before + 1);
+    finish(true);
+    await waitFor(() => expect(isComfySelectionPending('conv-1')).toBe(false));
+    expect(getComfySelectionVersion('conv-1')).toBe(before + 1);
   });
 
   it('does not persist a polled selection over a newer conversation request', async () => {
