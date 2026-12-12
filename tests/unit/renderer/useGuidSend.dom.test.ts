@@ -815,6 +815,22 @@ describe('useGuidSend', () => {
     expect(JSON.stringify(initial)).not.toContain('selected-test-key');
   });
 
+  it('asks for a refreshed catalog or another model when a saved account model has been removed', async () => {
+    const deps = createDeps();
+    deps.creationModel = {
+      id: 'account-media:["u1","removed"]',
+      name: 'Removed',
+      kind: 'image',
+      source: 'cloud',
+      state: 'unavailable',
+      available: false,
+    };
+    const { result } = renderHook(() => useGuidSend(deps));
+    await act(async () => expect(await result.current.handleSend()).toBe(false));
+    expect(createConversationInvokeMock).not.toHaveBeenCalled();
+    expect(Message.error).toHaveBeenCalledWith('guid.creation.accountModelUnavailable');
+  });
+
   it.each(['not-configured', 'unavailable', 'missing-provider', 'unsupported'] as const)(
     'blocks a %s cloud selection instead of inheriting global image credentials',
     async (state) => {

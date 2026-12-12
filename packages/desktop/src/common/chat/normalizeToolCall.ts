@@ -234,6 +234,13 @@ export function normalizeToolMessages(messages: ToolMessage[]): NormalizedToolCa
     .filter((item): item is NormalizedToolCall => item !== undefined);
 }
 
+/** Status polling is represented by one activity line rather than expandable steps. */
+export function summarizeToolMessages(messages: ToolMessage[]) {
+  const all = normalizeToolMessages(messages);
+  const isStatus = (item: NormalizedToolCall) => item.name.replace(/^aionui_/, 'openh3_') === 'openh3_h3_job_status';
+  return { tools: all.filter((item) => !isStatus(item)), h3StatusCount: all.filter(isStatus).length };
+}
+
 export function hasRunningToolMessages(messages: ToolMessage[]): boolean {
   return messages.some((m) => {
     if (m.type === 'tool_group') {

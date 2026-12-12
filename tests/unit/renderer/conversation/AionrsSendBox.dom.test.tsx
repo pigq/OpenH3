@@ -8,7 +8,10 @@ import type { AionrsModelSelection } from '@/renderer/pages/conversation/platfor
 import type { IProvider } from '@/common/config/storage';
 import type { TeamSendBoxRuntime } from '@/renderer/pages/team/components/teamSendRuntime';
 import { resetGuidDraft, useGuidDraft } from '@/renderer/pages/guid/hooks/useGuidDraft';
-import { beginComfySelectionChange } from '@/renderer/pages/conversation/runtime/Creation/useComfySelectionPending';
+import {
+  beginComfySelectionChange,
+  captureCreationRetrySnapshot,
+} from '@/renderer/pages/conversation/runtime/Creation/useComfySelectionPending';
 import { templateSnapshotFixture } from '../../contentCatalog/galleryFixture';
 const bindComfy = vi.fn().mockResolvedValue({ ok: true });
 const requestInstall = vi.fn();
@@ -469,6 +472,48 @@ describe('AionrsSendBox', () => {
       templateSnapshot: templateSnapshotFixture,
     });
     expect(bindComfy.mock.invocationCallOrder[0]).toBeLessThan(sendMessageInvokeMock.mock.invocationCallOrder[0]);
+  });
+
+  it('captures the Guid creation request before acceptance even when the live conversation changes', async () => {
+    const creationRequest = {
+      requestId: 'capture-request',
+      id: 'h3',
+      name: 'H3',
+      source: 'local' as const,
+      kind: 'video' as const,
+      state: 'verified' as const,
+      family: 'h3' as const,
+      profileId: 'workflow-a',
+      intent: 'generate' as const,
+    };
+    sessionStorage.setItem(
+      'aionrs_initial_message_capture-conv',
+      JSON.stringify({
+        input: 'Original prompt',
+        agent_context: 'Use A',
+        creationRequestId: creationRequest.requestId,
+        creationRequest,
+      })
+    );
+    let acknowledge!: (value: unknown) => void;
+    sendMessageInvokeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          acknowledge = resolve;
+        })
+    );
+    const onSendAccepted = vi.fn();
+    render(
+      <AionrsSendBox conversation_id='capture-conv' modelSelection={modelSelection} onSendAccepted={onSendAccepted} />
+    );
+    await waitFor(() => expect(sendMessageInvokeMock).toHaveBeenCalledOnce());
+    const snapshot = captureCreationRetrySnapshot('capture-conv', creationRequest);
+    act(() => beginComfySelectionChange('capture-conv')());
+    await act(async () => acknowledge({ turn_id: 'turn', msg_id: 'message', runtime: {} }));
+    expect(onSendAccepted).toHaveBeenCalledWith(
+      expect.objectContaining({ input: 'Original prompt', agent_context: 'Use A', creationSnapshot: snapshot })
+    );
+    expect(sendMessageInvokeMock.mock.calls[0][0]).not.toHaveProperty('creationSnapshot');
   });
 
   it('sends the bound model-card request before installation preparation', async () => {

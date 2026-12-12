@@ -291,6 +291,7 @@ async fn aionrs_byok_source_uses_resolved_project_protocol_and_actual_model() {
         assert!(agent.historical_source("foreign-owner").is_none());
         agent
             .send_message(openh3_ai_agent::types::SendMessageData {
+                raw_command_input: None,
                 content: "Reply OK".into(),
                 msg_id: "byok-resolved-message".into(),
                 turn_id: None,
@@ -647,6 +648,7 @@ async fn managed_factory_requires_verified_row_and_preserves_actual_selected_mod
         assert!(agent.historical_source("foreign-owner").is_none());
         agent
             .send_message(openh3_ai_agent::types::SendMessageData {
+                raw_command_input: None,
                 content: "Reply OK".into(),
                 msg_id: "factory-message".into(),
                 turn_id: None,

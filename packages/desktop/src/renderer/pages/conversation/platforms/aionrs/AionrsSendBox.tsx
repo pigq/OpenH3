@@ -16,6 +16,7 @@ import {
   isGuidDraftScopeCurrent,
 } from '@/renderer/pages/guid/hooks/useGuidDraft';
 import type { IConversationMcpStatus } from '@/common/config/storage';
+import type { CreationRequest } from '@/common/chat/document/creation/creation';
 import { mergeLoadedSkillNames } from '@/common/chat/slash/mergeSlashCommands';
 import AgentModeSelector from '@/renderer/components/agent/AgentModeSelector';
 import CommandQueuePanel from '@/renderer/components/chat/CommandQueuePanel';
@@ -47,6 +48,7 @@ import {
 import { useConversationRuntimeView } from '@/renderer/pages/conversation/runtime/useConversationRuntimeView';
 import {
   beginComfySelectionChange,
+  captureCreationRetrySnapshot,
   useComfySelectionPending,
 } from '@/renderer/pages/conversation/runtime/Creation/useComfySelectionPending';
 import { getConversationRuntimeWorkspaceErrorMessage } from '@/renderer/pages/conversation/utils/conversationCreateError';
@@ -346,7 +348,11 @@ const AionrsSendBox: React.FC<{
       files,
       sessions,
       agent_context,
-    }: Pick<ConversationCommandQueueItem, 'input' | 'files' | 'sessions'> & { agent_context?: string }) => {
+      creationRequest = conversationContext?.creationRequest,
+    }: Pick<ConversationCommandQueueItem, 'input' | 'files' | 'sessions'> & {
+      agent_context?: string;
+      creationRequest?: CreationRequest;
+    }) => {
       if (teamPermission) await teamPermission.warmupSession();
       if (!current_model?.use_model) {
         Message.warning(t('conversation.chat.noModelSelected'));
@@ -369,6 +375,7 @@ const AionrsSendBox: React.FC<{
 
         markSendStarted();
         setWaitingResponse(true);
+        const creationSnapshot = captureCreationRetrySnapshot(conversation_id, creationRequest);
         const res = await ipcBridge.conversation.sendMessage.invoke({
           input,
           ...(agent_context ? { agent_context } : {}),
@@ -386,6 +393,7 @@ const AionrsSendBox: React.FC<{
           input,
           files,
           sessions,
+          creationSnapshot,
           ...(agent_context ? { agent_context } : {}),
         });
         emitter.emit('chat.history.refresh');
@@ -416,6 +424,7 @@ const AionrsSendBox: React.FC<{
     [
       checkAndUpdateTitle,
       conversation_id,
+      conversationContext?.creationRequest,
       current_model?.use_model,
       markSendAccepted,
       markSendFailed,
@@ -512,6 +521,9 @@ const AionrsSendBox: React.FC<{
         await executeCommand({
           input,
           files: initialRefs,
+          ...(creationRequest
+            ? { creationRequest: { ...creationRequest, requestId: creationRequestId ?? creationRequest.requestId } }
+            : {}),
           ...(typeof agent_context === 'string' ? { agent_context } : {}),
         });
         if (typeof guidDraft === 'string') clearGuidDraftIfMatches(guidDraft, guidDraftScope);

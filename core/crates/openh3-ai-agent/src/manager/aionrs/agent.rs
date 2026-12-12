@@ -613,7 +613,11 @@ impl IAgentTask for AionrsAgentManager {
                 engine.abort_current_turn("Managed account invocation cancelled");
                 None
             }
-            res = engine.run_with_blocks(content_blocks, &data.msg_id) => Some(res),
+            res = engine.run_with_blocks_and_command_input(
+                content_blocks,
+                &data.msg_id,
+                data.raw_command_input.as_deref().filter(|_| data.files.is_empty()),
+            ) => Some(res),
             _ = self.cancel_notify.notified() => {
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
@@ -628,13 +632,15 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.bump_activity();
 
         let send_result = match result {
-            Some(Ok(_)) => {
+            Some(Ok(result)) => {
+                let local_completion = result.turns == 0;
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
                     elapsed_ms,
+                    local_completion,
                     "Aionrs engine.run() completed, emitting Finish"
                 );
-                self.runtime.emit_finish(None);
+                self.runtime.emit_finish_with_provenance(None, local_completion);
                 Ok(())
             }
             Some(Err(e)) => {

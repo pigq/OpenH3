@@ -233,6 +233,7 @@ fn config(dir: &std::path::Path, _mode: OpenAiApiMode) -> AionrsResolvedConfig {
 }
 fn message() -> SendMessageData {
     SendMessageData {
+        raw_command_input: None,
         content: "Reply OK".into(),
         msg_id: "synthetic-message".into(),
         turn_id: None,

@@ -2,7 +2,7 @@
   "aiCreation": "AI 创作",
   "aiCreationSubtitle": "让创作随灵感而生",
   "creation": {
-    "accountModelUnavailable": "此模型已对当前账号停用，请重新选择模型。",
+    "accountModelUnavailable": "这个模型已不可用。请刷新模型列表，或选择另一个可用模型。",
     "accountInputUnsupported": "请选择支持本次输入的视频模型。使用图片作为首帧时，需要支持图生视频。",
     "chatDefault": "创作默认",
     "clearChatDefault": "恢复聊天自动选择",

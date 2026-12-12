@@ -35,6 +35,7 @@ pub(crate) struct TurnStartInput {
     /// form (HTTP path resolves `ChatFileRef`s; internal agent turns pass a
     /// pre-formed string).
     pub content: String,
+    pub raw_command_input: Option<String>,
     /// Attachment absolute paths, already resolved.
     pub files: Vec<String>,
     pub inject_skills: Vec<String>,
@@ -450,6 +451,7 @@ impl ConversationTurnOrchestrator {
             aggregate_summary.merge(&outcome.attempt);
             if matches!(outcome.terminal, crate::stream_relay::RelayTerminal::Finish)
                 && !outcome.attempt.needs_auth
+                && !outcome.attempt.local_completion
                 && let Some(user_message_id) = input.recovery_user_message_id.as_deref()
             {
                 self.service
@@ -474,6 +476,7 @@ impl ConversationTurnOrchestrator {
                     let next_turn_msg_id = ConversationService::mint_msg_id();
                     pending_send = Some((
                         SendMessageData {
+                            raw_command_input: None,
                             content,
                             msg_id: next_turn_msg_id.clone(),
                             turn_id: Some(input.turn_id.clone()),
@@ -506,6 +509,7 @@ impl ConversationTurnOrchestrator {
         let allowed_skill_names = input.build_options.context.skills.clone();
         let first_turn_msg_id = ConversationService::mint_msg_id();
         let initial_send = SendMessageData {
+            raw_command_input: input.raw_command_input,
             content: input.content,
             msg_id: first_turn_msg_id.clone(),
             turn_id: Some(turn_id.clone()),

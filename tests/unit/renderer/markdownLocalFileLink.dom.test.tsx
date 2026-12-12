@@ -93,6 +93,27 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('MarkdownView local file links', () => {
+  it.each(['again', ''])(
+    'keeps an image with alt %s from a different directory despite a same-name result card',
+    (alt) => {
+      const saved = '/workspace/first/image.png';
+      const sources = [saved];
+      function ExistingCard() {
+        useRegisterRenderedMedia('generated-image', sources);
+        return <img src={saved} alt='result card' />;
+      }
+      const { container } = render(
+        <RenderedMediaProvider>
+          <ExistingCard />
+          <MarkdownView
+            generatedImagePaths={new Map([['image.png', saved]])}
+          >{`![${alt}](/workspace/second/image.png)`}</MarkdownView>
+        </RenderedMediaProvider>
+      );
+      expect(container.querySelector('img[src="/workspace/second/image.png"]')).toHaveAttribute('alt', alt);
+      expect(container.querySelectorAll('img')).toHaveLength(2);
+    }
+  );
   it('opens and downloads the exact Windows image reported by the generation tool', async () => {
     const onOpen = vi.fn();
     const name = 'img-1795578249176.png';

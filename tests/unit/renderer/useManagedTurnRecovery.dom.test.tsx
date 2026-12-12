@@ -2,6 +2,11 @@ import type { IMessageText, IMessageTips, TMessage } from '@/common/chat/chatLib
 import type { TProviderWithModel } from '@/common/config/storage';
 import { projectFileRef } from '@/common/types/chatFile';
 import { useManagedTurnRecovery } from '@/renderer/pages/conversation/platforms/aionrs/useManagedTurnRecovery';
+import {
+  beginComfySelectionChange,
+  captureCreationRetrySnapshot,
+} from '@/renderer/pages/conversation/runtime/Creation/useComfySelectionPending';
+import type { CreationRequest } from '@/common/chat/document/creation/creation';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -74,6 +79,133 @@ describe('Managed turn recovery', () => {
     fixture.send.mockResolvedValue({ msg_id: 'hidden-retry', turn_id: 'new-turn', runtime: {} });
   });
 
+  it('prefills the original text when the workflow changes without changing the text model', async () => {
+    const first = {
+      requestId: 'request-a',
+      id: 'a',
+      profileId: 'workflow-a',
+      kind: 'video' as const,
+      source: 'local' as const,
+      name: 'A',
+      state: 'verified' as const,
+    };
+    const { result, rerender } = renderHook(
+      ({ creation }) => useManagedTurnRecovery('selection-change', selectedModel, true, creation),
+      { initialProps: { creation: first } }
+    );
+    fixture.messages = [
+      { ...userMessage, conversation_id: 'selection-change' },
+      { ...tip, conversation_id: 'selection-change' },
+    ];
+    act(() =>
+      result.current.setAcceptedSend({
+        conversationId: 'selection-change',
+        userMessageId: 'user-1',
+        input: 'Original prompt',
+        files: [],
+        agent_context: 'Use workflow A',
+        creationSnapshot: captureCreationRetrySnapshot('selection-change', first),
+      })
+    );
+    rerender({ creation: { ...first, profileId: 'workflow-b' } });
+    expect(result.current.recovery?.action.kind).toBe('prefill');
+    await act(async () => result.current.recovery?.action.onClick());
+    expect(fixture.send).not.toHaveBeenCalled();
+    expect(result.current.draft?.text).toBe('Original prompt');
+  });
+
+  it('blocks a saved retry callback during binding and invalidates it after binding even with stale cached selection', async () => {
+    const { result } = renderHook(() => useManagedTurnRecovery('pending-selection', selectedModel, true));
+    act(() =>
+      result.current.setAcceptedSend({
+        conversationId: 'pending-selection',
+        userMessageId: 'user-1',
+        input: 'Original prompt',
+        files: [],
+        creationSnapshot: captureCreationRetrySnapshot('pending-selection', undefined),
+      })
+    );
+    const oldAction = result.current.recovery!.action;
+    let finish!: () => void;
+    act(() => {
+      finish = beginComfySelectionChange('pending-selection');
+    });
+    expect(result.current.recovery?.action.disabled).toBe(true);
+    await act(async () => oldAction.onClick());
+    expect(fixture.send).not.toHaveBeenCalled();
+    act(() => finish());
+    expect(result.current.recovery?.action.kind).toBe('prefill');
+    await act(async () => oldAction.onClick());
+    expect(fixture.send).not.toHaveBeenCalled();
+    expect(result.current.draft?.text).toBe('Original prompt');
+  });
+
+  it.each(['request', 'profile', 'workflow', 'mode', 'revision', 'model-set', 'removed', 'added'])(
+    'prefills instead of sending old private context after the %s selection changes',
+    async (field) => {
+      const first: CreationRequest = {
+        requestId: 'request',
+        id: 'h3',
+        name: 'H3',
+        source: 'local',
+        kind: 'video',
+        state: 'verified',
+        profileId: 'profile-a',
+        modelConstraint: {
+          modelSetId: 'models',
+          selectionRevision: 1,
+          workflowMode: 'fixed',
+          fixedWorkflowId: 'workflow-a',
+        },
+      };
+      const next: CreationRequest = { ...first, modelConstraint: { ...first.modelConstraint! } };
+      if (field === 'request') next.requestId = 'request-b';
+      if (field === 'profile') next.profileId = 'profile-b';
+      if (field === 'workflow') next.modelConstraint!.fixedWorkflowId = 'workflow-b';
+      if (field === 'mode') next.modelConstraint!.workflowMode = 'auto';
+      if (field === 'revision') next.modelConstraint!.selectionRevision = 2;
+      if (field === 'model-set') next.modelConstraint!.modelSetId = 'models-b';
+      const { result, rerender } = renderHook(
+        ({ creation }: { creation?: CreationRequest }) =>
+          useManagedTurnRecovery('conversation', selectedModel, true, creation),
+        { initialProps: { creation: field === 'added' ? undefined : first } }
+      );
+      act(() =>
+        result.current.setAcceptedSend({
+          conversationId: 'conversation',
+          userMessageId: 'user-1',
+          input: 'Original prompt',
+          files: [],
+          agent_context: 'Use workflow A',
+          creationSnapshot: captureCreationRetrySnapshot('conversation', field === 'added' ? undefined : first),
+        })
+      );
+      const staleAction = result.current.recovery!.action;
+      rerender({ creation: field === 'removed' ? undefined : next });
+      expect(result.current.recovery?.action.kind).toBe('prefill');
+      await act(async () => staleAction.onClick());
+      expect(fixture.send).not.toHaveBeenCalled();
+      expect(result.current.draft?.text).toBe('Original prompt');
+    }
+  );
+
+  it('does not invalidate a captured retry when another conversation changes its workflow', async () => {
+    const { result } = renderHook(() => useManagedTurnRecovery('conversation', selectedModel, true));
+    act(() =>
+      result.current.setAcceptedSend({
+        conversationId: 'conversation',
+        userMessageId: 'user-1',
+        input: 'Original prompt',
+        files: [],
+        creationSnapshot: captureCreationRetrySnapshot('conversation', undefined),
+      })
+    );
+    act(() => beginComfySelectionChange('other-conversation')());
+    expect(result.current.recovery?.action.kind).toBe('resend');
+    await act(async () => result.current.recovery?.action.onClick());
+    expect(fixture.send).toHaveBeenCalledOnce();
+  });
+
   it('submits a captured prompt with its original refs once and supersedes the failed tip', async () => {
     const files = [projectFileRef('project', 'image.png')];
     const sessions = [{ id: 'another-session' }];
@@ -85,6 +217,7 @@ describe('Managed turn recovery', () => {
         input: 'Original prompt',
         files,
         sessions,
+        creationSnapshot: captureCreationRetrySnapshot('conversation', undefined),
       })
     );
     await act(async () => {
@@ -125,6 +258,7 @@ describe('Managed turn recovery', () => {
         input: 'Original prompt',
         files: [],
         agent_context: 'Private creation settings for this accepted request',
+        creationSnapshot: captureCreationRetrySnapshot('conversation', undefined),
       })
     );
     await act(async () => result.current.recovery?.action.onClick());

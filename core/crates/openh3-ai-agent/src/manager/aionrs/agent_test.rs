@@ -209,6 +209,7 @@ async fn assert_continuation_stream_recovery(
         let result = timeout(
             Duration::from_secs(15),
             manager.send_message(SendMessageData {
+                raw_command_input: None,
                 content: content.into(),
                 msg_id: format!("message-{index}"),
                 turn_id: None,
@@ -491,6 +492,7 @@ fn aionrs_final_input_dump_value_contains_raw_split_input_and_context() {
         runtime_env: vec![("AIONUI_RAW".to_owned(), "raw-env-value".to_owned())],
     };
     let data = SendMessageData {
+        raw_command_input: None,
         content: "team wake raw content".to_owned(),
         msg_id: "msg-aionrs-final".to_owned(),
         turn_id: Some("turn-aionrs-final".to_owned()),
@@ -691,9 +693,10 @@ async fn runtime_can_emit_error_and_finish() {
     agent.runtime.emit_error("test error");
     // emit_error sets status to Finished, so emit_finish is a no-op here.
     // We emit directly for the Finish broadcast path test:
-    agent
-        .runtime
-        .emit(AgentStreamEvent::Finish(FinishEventData { session_id: None }));
+    agent.runtime.emit(AgentStreamEvent::Finish(FinishEventData {
+        session_id: None,
+        ..Default::default()
+    }));
 
     match rx.try_recv().unwrap() {
         AgentStreamEvent::Error(data) => assert_eq!(data.message, "test error"),
@@ -711,6 +714,7 @@ mod approval_integration {
     async fn write_turn(manager: &AionrsAgentManager, msg: &str, answers: &[&str]) {
         let mut rx = manager.subscribe();
         let work = manager.send_message(SendMessageData {
+            raw_command_input: None,
             content: format!("write {msg}"),
             msg_id: msg.into(),
             turn_id: Some(msg.into()),

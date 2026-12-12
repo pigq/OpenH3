@@ -479,6 +479,23 @@ impl AgentEngine {
         self.run_inner(content_blocks, msg_id).instrument(span).await
     }
 
+    /// Dispatch a host's original standalone input before its enriched model content.
+    /// The registry decides recognition; unknown commands retain all application context.
+    pub async fn run_with_blocks_and_command_input(
+        &mut self,
+        content_blocks: Vec<ContentBlock>,
+        msg_id: &str,
+        command_input: Option<&str>,
+    ) -> Result<AgentResult, AgentError> {
+        if matches!(content_blocks.as_slice(), [ContentBlock::Text { .. }])
+            && let Some(input) = command_input
+            && let Some(result) = self.handle_command(input).await?
+        {
+            return Ok(result);
+        }
+        self.run_with_blocks(content_blocks, msg_id).await
+    }
+
     /// Set the turn id for the NEXT run. Hosts that mint their own turn ids
     /// (e.g. AionCore) pass them in so the session-side anchor matches their
     /// message store; without a pending id the engine mints one per run.

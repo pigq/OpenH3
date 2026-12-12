@@ -30,7 +30,7 @@ type RenderedMedia = {
 };
 const RenderedMediaContext = createContext<RenderedMedia | null>(null);
 
-/** A conversation owns this registry; only mounted result cards contribute media. */
+/** An assistant turn owns this registry; only mounted result cards contribute media. */
 export function RenderedMediaProvider({ children, workspace }: React.PropsWithChildren<{ workspace?: string }>) {
   const [cards, setCards] = useState<Record<string, readonly string[]>>({});
   const register = useCallback((id: string, sources: readonly string[]) => {

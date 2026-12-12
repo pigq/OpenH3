@@ -64,7 +64,12 @@ const AionrsChat: React.FC<{
   useMessageLstCache(conversation_id);
   usePendingConfirmationsRecovery(conversation_id);
   usePlanRecovery(conversation_id);
-  const recovery = useManagedTurnRecovery(conversation_id, modelSelection.current_model, !teamSendMessage);
+  const recovery = useManagedTurnRecovery(
+    conversation_id,
+    modelSelection.current_model,
+    !teamSendMessage,
+    creationRequest
+  );
   const conversationValue = useMemo<ConversationContextValue>(() => {
     return {
       creationRequest,

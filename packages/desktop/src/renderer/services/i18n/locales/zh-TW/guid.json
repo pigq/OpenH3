@@ -157,7 +157,7 @@
     }
   },
   "creation": {
-    "accountModelUnavailable": "此模型已無法供目前帳號使用，請重新選擇模型。",
+    "accountModelUnavailable": "這個模型已無法使用。請重新整理模型清單，或選擇另一個可用模型。",
     "accountInputUnsupported": "請選擇支援此輸入的影片模型。使用圖片作為首幀時，需要支援圖生影片。",
     "chatDefault": "創作預設",
     "clearChatDefault": "恢復聊天自動選擇",

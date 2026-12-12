@@ -12,6 +12,9 @@ use openh3_api_types::{SessionMcpServer, SessionMcpTransport};
 /// Data payload for sending a user message to an Agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageData {
+    /// Original standalone input for local command dispatch before application context is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_command_input: Option<String>,
     /// User message content.
     pub content: String,
     /// Client-generated message ID for correlation.
@@ -380,6 +383,7 @@ mod tests {
     #[test]
     fn send_message_data_serde_roundtrip() {
         let data = SendMessageData {
+            raw_command_input: None,
             content: "Hello".into(),
             msg_id: "msg-001".into(),
             turn_id: Some("turn-001".into()),

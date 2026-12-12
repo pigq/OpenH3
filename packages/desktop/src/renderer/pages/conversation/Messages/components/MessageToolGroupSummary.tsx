@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { ipcBridge } from '@/common';
 import { getAcpImageFileName } from '@/common/chat/acpToolCallOutput';
 import type { NormalizedToolCall, NormalizedToolStatus, ToolMessage } from '@/common/chat/normalizeToolCall';
-import { normalizeToolMessages, hasRunningToolMessages } from '@/common/chat/normalizeToolCall';
+import { normalizeToolMessages, summarizeToolMessages, hasRunningToolMessages } from '@/common/chat/normalizeToolCall';
 import LocalImageView from '@/renderer/components/media/LocalImageView';
 import { downloadFileFromPath } from '@/renderer/utils/file/download';
 import './MessageToolGroupSummary.css';
@@ -30,10 +30,6 @@ const statusToBadge = (status: NormalizedToolStatus): BadgeProps['status'] => {
 
 const H3_STATUS_TOOL = 'openh3_h3_job_status';
 const H3_GENERATE_TOOL = 'openh3_h3_generate_video';
-
-function isH3StatusTool(item: NormalizedToolCall): boolean {
-  return item.name.replace(/^aionui_/, 'openh3_') === H3_STATUS_TOOL;
-}
 
 function displayToolName(item: NormalizedToolCall, translate: (key: string) => string): string {
   const name = item.name.replace(/^aionui_/, 'openh3_');
@@ -161,9 +157,7 @@ const MessageToolGroupSummary: React.FC<{ messages: ToolMessage[]; embedded?: bo
   embedded = false,
 }) => {
   const { t } = useTranslation();
-  const allTools = useMemo(() => normalizeToolMessages(messages), [messages]);
-  const h3StatusCount = allTools.filter(isH3StatusTool).length;
-  const tools = useMemo(() => allTools.filter((item) => !isH3StatusTool(item)), [allTools]);
+  const { tools, h3StatusCount } = useMemo(() => summarizeToolMessages(messages), [messages]);
   const hasRunning = hasRunningToolMessages(messages) && tools.some((item) => item.status === 'running');
   const [showMore, setShowMore] = useState(false);
 
@@ -173,8 +167,8 @@ const MessageToolGroupSummary: React.FC<{ messages: ToolMessage[]; embedded?: bo
 
   return (
     <div className='tool-group-summary'>
-      {!embedded && (
-        <div className='tool-group-summary__header' onClick={() => setShowMore(!showMore)}>
+      {(!embedded || tools.length === 0) && (
+        <div className='tool-group-summary__header' onClick={tools.length ? () => setShowMore(!showMore) : undefined}>
           <span className='tool-group-summary__icon'>
             {hasRunning ? <Spin size={12} /> : <Checklist theme='outline' size='14' />}
           </span>

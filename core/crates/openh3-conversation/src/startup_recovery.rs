@@ -134,8 +134,8 @@ impl ConversationService {
         context
     }
 
-    /// Consume the pending hint only after a successful user turn. A cold
-    /// build/send failure must leave the snapshot available for the next input.
+    /// Consume the pending hint only after a successful model turn. A local
+    /// command or build/send failure leaves the snapshot available for the next input.
     pub(crate) async fn acknowledge_task_recovery(&self, user_id: &str, conversation_id: &str, user_message_id: &str) {
         if !self
             .runtime_persistence()

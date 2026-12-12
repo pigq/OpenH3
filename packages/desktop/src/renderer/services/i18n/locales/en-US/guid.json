@@ -2,7 +2,7 @@
   "aiCreation": "AI Creation",
   "aiCreationSubtitle": "Make something with your imagination",
   "creation": {
-    "accountModelUnavailable": "This model is no longer available for your account. Choose another model.",
+    "accountModelUnavailable": "This model is no longer available. Refresh the model list or choose another available model.",
     "accountInputUnsupported": "Choose a video model that supports this input. A first frame requires image-to-video support.",
     "chatDefault": "Creation default",
     "clearChatDefault": "Use automatic routing in chat",

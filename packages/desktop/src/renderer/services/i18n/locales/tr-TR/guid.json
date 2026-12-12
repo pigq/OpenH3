@@ -157,7 +157,7 @@
     }
   },
   "creation": {
-    "accountModelUnavailable": "Bu model artık hesabınızda kullanılamıyor. Başka bir model seçin.",
+    "accountModelUnavailable": "Bu model artık kullanılamıyor. Model listesini yenileyin veya kullanılabilir başka bir model seçin.",
     "accountInputUnsupported": "Bu girdiyi destekleyen bir video modeli seçin. İlk kare için görüntüden video üretimi gerekir.",
     "chatDefault": "Oluşturma varsayılanı",
     "clearChatDefault": "Sohbette otomatik seçimi kullan",

@@ -471,6 +471,7 @@ describe('account media selection, execution and artifact delivery', () => {
         type: 'tool_call',
         content: {
           name: 'mcpToolCall',
+          args: { tool: 'openh3_image_generation' },
           status: 'completed',
           output: reply!.content.map((item) => item.text).join('\n'),
         },

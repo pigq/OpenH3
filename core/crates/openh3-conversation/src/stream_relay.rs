@@ -96,6 +96,8 @@ pub struct TurnAttemptSummary {
     /// orchestrator reflect "needs auth" into the agent's availability even
     /// though the turn itself is not an error.
     pub needs_auth: bool,
+    /// Only the terminal attempt's provenance; local output does not consume model context.
+    pub local_completion: bool,
 }
 
 impl TurnAttemptSummary {
@@ -108,6 +110,7 @@ impl TurnAttemptSummary {
         self.saw_tool_or_side_effect |= other.saw_tool_or_side_effect;
         self.persisted_assistant_output |= other.persisted_assistant_output;
         self.needs_auth |= other.needs_auth;
+        self.local_completion = other.local_completion;
         if other.terminal_error.is_some() {
             self.terminal_error = other.terminal_error.clone();
         }
@@ -489,6 +492,9 @@ impl StreamRelay {
                             }
                         }
                         AgentStreamEvent::Finish(_) | AgentStreamEvent::Error(_) => {
+                            if let AgentStreamEvent::Finish(data) = &event {
+                                attempt.local_completion = data.local_completion;
+                            }
                             let elapsed_ms = now_ms() - started_at;
                             let event_type = if matches!(event, AgentStreamEvent::Finish(_)) {
                                 "Finish"

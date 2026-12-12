@@ -458,3 +458,341 @@ async fn creation_context_uses_latest_saved_selection_on_followup() {
     let body: serde_json::Value = serde_json::from_str(&user.content).unwrap();
     assert_eq!(body["creation_settings"]["model"], "H3 BF16");
 }
+
+async fn creation_context_local_command_scenario(command: &str, recovery: Option<&str>) {
+    use axum::{Json, Router, routing::post};
+    use openh3_ai_agent::manager::aionrs::AionrsAgentManager;
+    use openh3_ai_agent::types::AionrsResolvedConfig;
+    {
+        let requests = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let app = Router::new().route("/v1/{*endpoint}", post({
+            let requests = requests.clone();
+            move |Json(body): Json<serde_json::Value>| {
+                let responses = body.get("input").is_some();
+                requests.lock().unwrap().push(body);
+                async move {
+                    let body = if responses {
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n"
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    };
+                    ([("content-type", "text/event-stream")], body)
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let db = init_database_memory().await.unwrap();
+        seed_test_user(db.pool(), "user_1").await;
+        let repo = Arc::new(openh3_db::SqliteConversationRepository::new(db.pool().clone()));
+        let broadcaster = Arc::new(MockBroadcaster::new());
+        let task_mgr = Arc::new(MockTaskManager::new());
+        let task_mgr_dyn: Arc<dyn IWorkerTaskManager> = task_mgr.clone();
+        let svc = ConversationService::new(
+            root.path().to_path_buf(),
+            broadcaster.clone(),
+            Arc::new(FixedSkillResolver { names: vec![] }),
+            task_mgr_dyn.clone(),
+            repo.clone(),
+            Arc::new(StubAgentMetadataRepo),
+            Arc::new(StubAcpSessionRepo::default()),
+        );
+        let mut create = make_create_req();
+        create.extra["creation_request"] = creation_request();
+        create.extra["workspace"] = json!(root.path().to_string_lossy());
+        let conv = svc.create("user_1", create).await.unwrap();
+        let config = AionrsResolvedConfig {
+            thought_level: None,
+            provider: "openai".into(),
+            api_key: "test-only".into(),
+            model: "test-model".into(),
+            base_url: Some(format!("http://{address}/v1")),
+            system_prompt: None,
+            max_tokens: None,
+            max_turns: Some(1),
+            max_tool_call_malformed_turns: None,
+            max_tool_call_failure_turns: None,
+            compat_overrides: Default::default(),
+            session_directory: root.path().join("sessions"),
+            session_mode: None,
+            skills: vec![],
+            extra_mcp_servers: Default::default(),
+            bedrock_config: None,
+            runtime_env: vec![],
+            prompt_dump_dir: None,
+        };
+        let manager = Arc::new(
+            AionrsAgentManager::new(
+                conv.id.clone(),
+                root.path().to_string_lossy().into_owned(),
+                config,
+                None,
+            )
+            .await
+            .unwrap(),
+        );
+        task_mgr.insert_agent(&conv.id, AgentInstance::Aionrs(manager));
+        let local_command = matches!(command.trim(), "/context all" | "/clear");
+        let mut recovery_inserted = false;
+        let mut inputs = vec![
+            "FIRST_TURN_SENTINEL",
+            command,
+            "FOLLOWUP_SENTINEL",
+            "/contextual",
+            "/nonexistent",
+        ];
+        if recovery.is_some() && local_command {
+            inputs.insert(2, command);
+        }
+        for input in inputs {
+            if recovery.is_some() && input == command && !recovery_inserted {
+                recovery_inserted = true;
+                if recovery == Some("plan") {
+                    repo.insert_message(
+                        "user_1",
+                        &MessageRow {
+                            id: "plan:unfinished".into(),
+                            conversation_id: conv.id.clone(),
+                            msg_id: Some("unfinished".into()),
+                            r#type: "plan".into(),
+                            content: json!({"entries": [{"content": "RECOVERY_STEP_SENTINEL", "status": "pending"}]})
+                                .to_string(),
+                            position: Some("left".into()),
+                            status: Some("finish".into()),
+                            hidden: false,
+                            created_at: openh3_common::now_ms() + 1,
+                            backend_turn_id: None,
+                            model_source: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+                if recovery == Some("restart") {
+                    repo.insert_message(
+                        "user_1",
+                        &MessageRow {
+                            id: "interrupted-tool".into(),
+                            conversation_id: conv.id.clone(),
+                            msg_id: Some("interrupted-tool".into()),
+                            r#type: "tool_call".into(),
+                            content: json!({"call_id": "interrupted-tool", "name": "Bash", "status": "running"})
+                                .to_string(),
+                            position: Some("left".into()),
+                            status: Some("work".into()),
+                            hidden: false,
+                            created_at: openh3_common::now_ms(),
+                            backend_turn_id: None,
+                            model_source: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    svc.recover_stale_runtime_state_on_startup().await;
+                }
+                // The command row must be newer than the plan: retaining only the
+                // historical timestamp would lose the next ordinary input's hint.
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let before = requests.lock().unwrap().len();
+            let req =
+                serde_json::from_value(json!({"content": input, "agent_context": "PRIVATE_COMMAND_CONTEXT"})).unwrap();
+            let sent = svc.send_message("user_1", &conv.id, req, &task_mgr_dyn).await.unwrap();
+            wait_for_turn_released(&svc, &conv.id).await;
+            let events = broadcaster.take_events();
+            if input == command && local_command {
+                assert_eq!(
+                    requests.lock().unwrap().len(),
+                    before,
+                    "local command reached provider: {command}"
+                );
+                let expected = if command.contains("context") {
+                    "Context Usage"
+                } else {
+                    "Conversation cleared"
+                };
+                assert!(
+                    events.iter().any(|event| event.data.to_string().contains(expected)),
+                    "missing local result {expected}"
+                );
+            } else {
+                assert_eq!(
+                    requests.lock().unwrap().len(),
+                    before + 1,
+                    "ordinary input must reach provider"
+                );
+            }
+            let rows = repo
+                .list_messages_page(
+                    "user_1",
+                    &conv.id,
+                    &MessagePageParams {
+                        limit: 100,
+                        direction: MessagePageDirection::InitialLatest,
+                    },
+                )
+                .await
+                .unwrap()
+                .items;
+            let user = rows
+                .iter()
+                .find(|row| row.msg_id.as_deref() == Some(sent.msg_id.as_str()))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&user.content).unwrap()["content"],
+                input
+            );
+            assert!(!user.content.contains("PRIVATE_COMMAND_CONTEXT"));
+            if recovery.is_some() && input == command && local_command {
+                let snapshot_id = if recovery == Some("plan") {
+                    "plan:unfinished"
+                } else {
+                    "interrupted-tool"
+                };
+                assert!(user.created_at > rows.iter().find(|row| row.id == snapshot_id).unwrap().created_at);
+                assert!(
+                    serde_json::from_str::<serde_json::Value>(&user.content)
+                        .unwrap()
+                        .get(crate::startup_recovery::PENDING_RECOVERY_CONTEXT)
+                        .is_some(),
+                    "a local Finish must retain the pending recovery marker"
+                );
+            }
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), if local_command { 4 } else { 5 });
+        if recovery.is_some() {
+            for index in 1..requests.len() {
+                let expected = usize::from(index == 1);
+                let request = &requests[index];
+                let current = request
+                    .get("input")
+                    .or_else(|| request.get("messages"))
+                    .and_then(|value| value.as_array())
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|message| message.get("role").and_then(|role| role.as_str()) == Some("user"))
+                    .expect("provider request must contain the current user input")
+                    .to_string();
+                assert_eq!(
+                    current.matches("<openh3_task_recovery>").count(),
+                    expected,
+                    "ordinary input {index} must receive the pending recovery hint exactly once: {current}"
+                );
+                assert_eq!(
+                    current.contains("RECOVERY_STEP_SENTINEL"),
+                    recovery == Some("plan") && expected == 1
+                );
+                if recovery == Some("restart") {
+                    assert_eq!(current.contains("interrupted-tool"), expected == 1);
+                }
+            }
+        }
+        assert!(requests[1].to_string().contains("h3-profile"));
+        assert_eq!(
+            requests[1].to_string().contains("FIRST_TURN_SENTINEL"),
+            command.contains("context") || !local_command
+        );
+        assert!(requests[2].to_string().contains("openh3_creation_context"));
+        assert!(requests[3].to_string().contains("PRIVATE_COMMAND_CONTEXT"));
+        drop(requests);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn creation_context_second_turn_local_commands_do_not_call_provider() {
+    for command in [" /context all ", "/clear"] {
+        creation_context_local_command_scenario(command, None).await;
+    }
+}
+
+#[tokio::test]
+async fn pending_task_recovery_survives_local_context_until_model_receives_it_once() {
+    for command in [" /context all ", "/clear", "/not-registered"] {
+        for recovery in ["plan", "restart"] {
+            creation_context_local_command_scenario(command, Some(recovery)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn pending_task_recovery_survives_a_model_error_until_a_successful_model_turn() {
+    let db = init_database_memory().await.unwrap();
+    seed_test_user(db.pool(), "user_1").await;
+    let repo = Arc::new(openh3_db::SqliteConversationRepository::new(db.pool().clone()));
+    let task_mgr = Arc::new(MockTaskManager::new());
+    let task_mgr_dyn: Arc<dyn IWorkerTaskManager> = task_mgr.clone();
+    let svc = ConversationService::new(
+        std::env::temp_dir(),
+        Arc::new(MockBroadcaster::new()),
+        Arc::new(FixedSkillResolver { names: vec![] }),
+        task_mgr_dyn.clone(),
+        repo.clone(),
+        Arc::new(StubAgentMetadataRepo),
+        Arc::new(StubAcpSessionRepo::default()),
+    );
+    let conv = svc.create("user_1", make_create_req()).await.unwrap();
+    repo.insert_message(
+        "user_1",
+        &MessageRow {
+            id: "plan:pending".into(),
+            conversation_id: conv.id.clone(),
+            msg_id: Some("pending".into()),
+            r#type: "plan".into(),
+            content: json!({"entries": [{"content": "RETRY_PENDING_SENTINEL", "status": "pending"}]}).to_string(),
+            position: Some("left".into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 1,
+            backend_turn_id: None,
+            model_source: None,
+        },
+    )
+    .await
+    .unwrap();
+    let agent = Arc::new(
+        ScriptedAgent::new(
+            &conv.id,
+            vec![
+                vec![AgentStreamEvent::Error(ErrorEventData::legacy(
+                    "provider failed",
+                    Some(AgentErrorCode::UnknownUpstreamError),
+                ))],
+                vec![AgentStreamEvent::Finish(FinishEventData::default())],
+                vec![AgentStreamEvent::Finish(FinishEventData::default())],
+            ],
+        )
+        .with_agent_type(AgentType::Aionrs),
+    );
+    task_mgr.insert_agent(&conv.id, AgentInstance::Mock(agent.clone()));
+    for (index, input) in ["try", "retry", "later"].into_iter().enumerate() {
+        let req = serde_json::from_value(json!({"content": input})).unwrap();
+        let sent = svc.send_message("user_1", &conv.id, req, &task_mgr_dyn).await.unwrap();
+        wait_for_turn_released(&svc, &conv.id).await;
+        let contents = agent.sent_contents();
+        assert_eq!(
+            contents.len(),
+            index + 1,
+            "a provider error must not silently replay the input"
+        );
+        assert_eq!(
+            contents[index].matches("<openh3_task_recovery>").count(),
+            usize::from(index < 2)
+        );
+        assert_eq!(contents[index].contains("RETRY_PENDING_SENTINEL"), index < 2);
+        let user = repo
+            .get_message("user_1", &conv.id, &sent.msg_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let content: serde_json::Value = serde_json::from_str(&user.content).unwrap();
+        assert_eq!(
+            content.get(crate::startup_recovery::PENDING_RECOVERY_CONTEXT).is_some(),
+            index == 0
+        );
+    }
+}

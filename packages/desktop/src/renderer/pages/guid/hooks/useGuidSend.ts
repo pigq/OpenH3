@@ -225,6 +225,10 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
           }
         : undefined;
     if (creationRequest?.source === 'cloud') {
+      if (accountMediaRef(creationRequest.id) && ['unavailable', 'unsupported'].includes(creationRequest.state)) {
+        Message.error(t('guid.creation.accountModelUnavailable'));
+        return false;
+      }
       if (creationRequest.kind === 'video' && creationRequest.state === 'unsupported') {
         Message.error(t('guid.creation.cloudVideoUnsupported'));
         return false;
