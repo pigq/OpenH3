@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { IMAGE_GEN_ENV_KEYS } from '@/common/config/imageGenerationMcpEnv';
 import { BUILTIN_BROWSER_MCP_NAME } from '@/common/config/constants';
+import * as paperBananaProvisioning from '@/process/services/skills/provisionPaperBananaSkill';
 import {
   BUILTIN_IMAGE_GEN_NAME,
   BUILTIN_VIDEO_MEDIA_NAME,
@@ -74,6 +75,10 @@ vi.mock('@/process/utils/initStorage', () => ({
 
 vi.mock('@/process/utils/migrateAssistants', () => ({
   migrateAssistantsToBackend: vi.fn().mockResolvedValue(true),
+}));
+
+vi.mock('@/process/services/skills/provisionPaperBananaSkill', () => ({
+  provisionPaperBananaSkill: vi.fn().mockResolvedValue('current'),
 }));
 
 const provider: IProvider = {
@@ -169,6 +174,7 @@ function useServerInventory(initial: IMcpServer[]): IMcpServer[] {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(paperBananaProvisioning.provisionPaperBananaSkill).mockResolvedValue('current');
   configFileGetMock.mockResolvedValue(undefined);
   configFileSetMock.mockResolvedValue(undefined);
   batchImportServersMock.mockResolvedValue([]);
@@ -423,6 +429,38 @@ describe('built-in browser upgrades', () => {
 });
 
 describe('runBackendMigrations', () => {
+  it.each(['preserved', 'failed', 'pending'] as const)(
+    'keeps media ready when optional PaperBanana provisioning is %s',
+    async (result) => {
+      listServersMock.mockResolvedValue([imageServer()]);
+      const existingRequest = httpRequestMock.getMockImplementation()!;
+      httpRequestMock.mockImplementation(async (...args: unknown[]) => {
+        if (args[0] === 'GET' && args[1] === '/api/skills') {
+          return [{ name: 'comfyui-local', location: '/custom/owned/SKILL.md', source: 'custom', is_custom: true }];
+        }
+        return existingRequest(...args);
+      });
+      const provision = vi.spyOn(paperBananaProvisioning, 'provisionPaperBananaSkill');
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      if (result === 'pending') provision.mockImplementation(() => new Promise(() => {}));
+      else if (result === 'failed') provision.mockRejectedValue(new Error('PaperBanana import unavailable'));
+      else provision.mockResolvedValue(result);
+      try {
+        const ready = runBackendMigrations(configFile as never);
+        await expect(
+          Promise.race([ready, new Promise((resolve) => setTimeout(() => resolve('blocked'), 2000))])
+        ).resolves.toBe(true);
+        expect(provision).toHaveBeenCalledWith(httpRequestMock);
+        expect([...errorLog.mock.calls, ...warnLog.mock.calls].flat().join(' ')).not.toMatch(/paperbanana/i);
+      } finally {
+        provision.mockRestore();
+        warnLog.mockRestore();
+        errorLog.mockRestore();
+      }
+    }
+  );
+
   it('keeps startup recoverable but not ready when the bundled ComfyUI skill cannot be provisioned', async () => {
     listServersMock.mockResolvedValue([imageServer()]);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -11,5 +11,10 @@
   "quoteProps": "as-needed",
   "jsxSingleQuote": true,
   "bracketSameLine": false,
-  "ignorePatterns": ["mobile/**", "core/**"]
+  "ignorePatterns": [
+    "mobile/**",
+    "core/**",
+    "resources/skills/paperbanana/README.md",
+    "resources/skills/paperbanana/style_guides/*.md"
+  ]
 }

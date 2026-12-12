@@ -1,0 +1,39 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Modified by OpenH3 for separate text and image gateway routes.
+# Credentials belong only in the writable user-data copy of model_config.yaml.
+defaults:
+  main_model_name: 'local/gpt-6.1-sol'
+  image_gen_model_name: 'images/nano-banana-3'
+
+api_keys:
+  local_openai_api_key: '<文本令牌>' # Text token: default group.
+  openai_api_key: '<生图令牌>' # Image token: 主流生图 group.
+  google_api_key: '<生图令牌>' # Same image token, Gemini native endpoint.
+  openrouter_api_key: ''
+  orcarouter_api_key: ''
+
+base_urls:
+  local_openai_base_url: 'https://hhapi.site.bhhaihuan.com/v1'
+  openai_base_url: 'https://hhapi.site.bhhaihuan.com/v1'
+  gemini_base_url: 'https://hhapi.site.bhhaihuan.com'
+
+data:
+  hf_endpoint: 'https://hf-mirror.com'
+
+gateway:
+  base_url: 'https://hhapi.site.bhhaihuan.com'
+  text_group: 'default'
+  image_group: '主流生图'

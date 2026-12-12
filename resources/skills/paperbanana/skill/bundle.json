@@ -1,0 +1,6 @@
+{
+  "name": "paperbanana",
+  "version": "1.0.0",
+  "upstream": "https://github.com/dwzhu-pku/PaperBanana",
+  "commit": "9ceea039be86dd40294361856a4b7bf097d9e2b7"
+}
