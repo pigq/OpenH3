@@ -249,3 +249,10 @@ temp/
 
 # Local acceptance captures include machine paths and private conversations.
 /output/
+
+# PaperBanana runtime data belongs in the user-data directory, never in resources.
+resources/skills/paperbanana/configs/model_config.yaml
+resources/skills/paperbanana/data/
+resources/skills/paperbanana/results/
+resources/skills/paperbanana/**/__pycache__/
+resources/skills/paperbanana/**/*.pyc

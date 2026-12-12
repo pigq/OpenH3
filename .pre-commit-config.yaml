@@ -31,13 +31,14 @@ repos:
       - id: check-case-conflict
       - id: check-added-large-files
         args: [--maxkb=1000]
+      # Preserve pinned PaperBanana source text for exact patch replay.
       - id: end-of-file-fixer
         # Only fix text files, exclude binary files and special OS files
-        exclude: '^(\.DS_Store|Thumbs\.db|.*\.(png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot|otf|pdf|zip|tar|gz|bz2|7z|exe|dll|so|dylib|node|bin))$'
+        exclude: '^(resources/skills/paperbanana/(README\.md|(agents|prompts|style_guides|utils)/.*)|\.DS_Store|Thumbs\.db|.*\.(png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot|otf|pdf|zip|tar|gz|bz2|7z|exe|dll|so|dylib|node|bin))$'
       - id: trailing-whitespace
         # Auto-fix trailing whitespace in text files
         # Excludes binary files (matching end-of-file-fixer pattern)
-        exclude: '^(\.DS_Store|Thumbs\.db|.*\.(png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot|otf|pdf|zip|tar|gz|bz2|7z|exe|dll|so|dylib|node|bin|patch))$'
+        exclude: '^(resources/skills/paperbanana/(README\.md|(agents|prompts|style_guides|utils)/.*)|\.DS_Store|Thumbs\.db|.*\.(png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot|otf|pdf|zip|tar|gz|bz2|7z|exe|dll|so|dylib|node|bin|patch))$'
 
   # TypeScript type checking (full project check required)
   - repo: local

@@ -12,6 +12,12 @@ copyright and modification notices remain in the source tree.
 
 Fixed runtime and node evidence shipped beside this file
 ---------------------------------------------------------
+- PaperBanana (Google LLC and upstream contributors), Apache-2.0.
+  https://github.com/dwzhu-pku/PaperBanana/tree/9ceea039be86dd40294361856a4b7bf097d9e2b7
+  The installed skills/paperbanana directory contains the upstream LICENSE,
+  README.md (including its patent and commercial use disclaimer) and the
+  OpenH3 changes in scripts/paperbanana-engine.patch. No upstream NOTICE
+  was present. The optional PaperBananaBench dataset is not bundled.
 - ComfyUI v0.35.0: LICENSE.ComfyUI-v0.35.0-LICENSE (GPL-3.0).
 - ComfyUI-MAINodes commit f4868b4a08e8a504ce86db54a17961d399ffa2bc:
   LICENSE.ComfyUI-MAINodes-f4868b4a-LICENSE (GPL-3.0-or-later).

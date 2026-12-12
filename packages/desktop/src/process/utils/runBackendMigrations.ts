@@ -33,6 +33,7 @@ import {
 import { migrateAssistantsToBackend } from './migrateAssistants';
 import { provisionVideoProvider, DEFAULT_VIDEO_GATEWAY_URL } from './videoProviderPreset';
 import { provisionComfySkill } from '../services/skills/provisionComfySkill';
+import { provisionPaperBananaSkill } from '../services/skills/provisionPaperBananaSkill';
 
 type ConfigFile = typeof ProcessConfigType;
 type MigrationStepResult = boolean;
@@ -702,5 +703,9 @@ export async function runBackendMigrations(configFile: ConfigFile): Promise<bool
   } catch (error) {
     console.error(`[OpenH3] Backend migration step failed: syncBuiltinMcpConfig (${Date.now() - syncStart}ms)`, error);
   }
+  // Keep optional setup off the shared chat/media readiness path and omit raw HTTP errors.
+  void provisionPaperBananaSkill(httpRequest).catch(() => {
+    console.debug('[OpenH3] Optional paper figures setup deferred until next startup');
+  });
   return requiredMediaReady;
 }

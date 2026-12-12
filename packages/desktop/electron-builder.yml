@@ -129,6 +129,19 @@ extraResources:
     to: skills/comfyui-local
   - from: resources/skills/apiyi-image-generation
     to: skills/apiyi-image-generation
+  - from: resources/skills/paperbanana
+    to: skills/paperbanana
+    filter:
+      - 'LICENSE'
+      - 'README.md'
+      - 'requirements.txt'
+      - 'configs/model_config.template.yaml'
+      - 'configs/README.md'
+      - '{agents,prompts,utils,style_guides,scripts,skill}/*.py'
+      - 'style_guides/*.md'
+      - 'scripts/paperbanana-engine.patch'
+      - 'skill/SKILL.md'
+      - 'skill/bundle.json'
 win:
   target:
     - nsis
