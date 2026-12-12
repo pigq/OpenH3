@@ -308,7 +308,9 @@ describe('executeImageGeneration', () => {
         .content.map((block) => block.text)
         .join('\n');
       expect(Buffer.byteLength(JSON.stringify({ output }))).toBeGreaterThan(64 * 1024);
-      const persisted = JSON.parse(JSON.stringify({ name: 'mcpToolCall', status: 'completed', output }));
+      const persisted = JSON.parse(
+        JSON.stringify({ name: 'mcpToolCall', args: { tool: 'openh3_image_generation' }, status: 'completed', output })
+      );
       persisted.output = [...persisted.output].slice(0, 4096).join('') + '\n...[truncated]';
       expect(generatedImagePaths([{ type: 'tool_call', content: persisted }])).toEqual([result.imagePath]);
     } finally {

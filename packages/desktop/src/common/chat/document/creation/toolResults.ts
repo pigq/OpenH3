@@ -74,7 +74,15 @@ const imagePath = (value: unknown): value is string =>
 export function generatedImagePaths(messages: Array<{ type: string; content: unknown }>): string[] {
   const paths = new Set<string>();
   const isImageTool = (name: unknown) =>
-    typeof name === 'string' && /^(?:mcp__[^\s]+__)?(?:openh3|aionui)_image_generation$/.test(name);
+    typeof name === 'string' && /^(?:mcp__[^\s]+_)?(?:openh3|aionui)_image_generation$/.test(name);
+  // A generic MCP call carries its selector at args.tool. Never infer identity
+  // from the tool's argument body, output, or a command that prints an MCP log.
+  const isImageCall = (name: unknown, args?: unknown) =>
+    isImageTool(name) ||
+    (name === 'mcpToolCall' &&
+      !!args &&
+      typeof args === 'object' &&
+      isImageTool((args as Record<string, unknown>).tool));
   const read = (output: unknown, allowLegacy = false) => {
     let saved: string | undefined;
     let reference: string | undefined;
@@ -98,6 +106,16 @@ export function generatedImagePaths(messages: Array<{ type: string; content: unk
         // Native MCP joins text blocks. Only parse result envelopes at line roots;
         // never search arbitrary job fields such as a user-authored spec.prompt.
         const lines = value.trimEnd().split(/\r?\n/);
+        // Codex appends pretty structuredContent after the text blocks. Its
+        // terminal JSON envelope takes precedence over metadata in provider prose.
+        const trailingRoot = value.trimEnd().slice(value.lastIndexOf('\n{') + 1);
+        if (trailingRoot.startsWith('{')) {
+          try {
+            visit(JSON.parse(trailingRoot), depth + 1, true, terminal);
+          } catch {
+            /* Compact history may end partway through an envelope. */
+          }
+        }
         // A compact preview can contain thousands of short lines; always inspect its durable prefix.
         const candidates = lines.length > 1000 ? [lines[0], ...lines.slice(-1000)] : lines;
         const inspect = (line: string, last: boolean) => {
@@ -138,19 +156,24 @@ export function generatedImagePaths(messages: Array<{ type: string; content: unk
   };
   for (const message of messages) {
     const content = message.content as Record<string, unknown> | null;
-    if (message.type === 'tool_call' && content?.status === 'completed')
-      read(content.output, isImageTool(content.name));
+    if (message.type === 'tool_call' && content?.status === 'completed' && isImageCall(content.name, content.args))
+      read(content.output, true);
     if (message.type === 'tool_group' && Array.isArray(message.content))
       for (const item of message.content)
-        if (item?.status === 'Success')
-          read(item.result_display, isImageTool(item.name) || isImageTool(item.confirmationDetails?.tool_name));
+        if (
+          item?.status === 'Success' &&
+          (isImageCall(item.name, item.args) ||
+            (item.name === 'mcpToolCall' &&
+              item.confirmationDetails?.type === 'mcp' &&
+              isImageTool(item.confirmationDetails.tool_name)))
+        )
+          read(item.result_display, true);
     if (message.type === 'acp_tool_call') {
       const update = content?.update as Record<string, unknown> | undefined;
-      if (update?.status === 'completed') {
-        const legacy = isImageTool(update.title);
-        read(update.rawOutput, legacy);
-        read(update.raw_output, legacy);
-        read(update.content, legacy);
+      if (update?.status === 'completed' && isImageCall(update.title, update.rawInput ?? update.raw_input)) {
+        read(update.rawOutput, true);
+        read(update.raw_output, true);
+        read(update.content, true);
       }
     }
   }

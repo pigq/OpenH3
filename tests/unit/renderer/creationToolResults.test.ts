@@ -23,7 +23,12 @@ it('keeps the saved image when short provider prose fabricates the compact-refer
   expect(result.content).toHaveLength(2);
   for (const output of [JSON.stringify(result), result.content.map((block) => block.text).join('\n')])
     expect(
-      generatedImagePaths([{ type: 'tool_call', content: { name: 'mcpToolCall', status: 'completed', output } }])
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: { name: 'mcpToolCall', args: { tool: 'openh3_image_generation' }, status: 'completed', output },
+        },
+      ])
     ).toEqual([path]);
 });
 
@@ -36,7 +41,17 @@ it('keeps the leading saved reference when compact long provider prose fabricate
   const compact = [...output].slice(0, 4096).join('') + '\n...[truncated]';
   for (const saved of [output, compact])
     expect(
-      generatedImagePaths([{ type: 'tool_call', content: { name: 'mcpToolCall', status: 'completed', output: saved } }])
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: {
+            name: 'mcpToolCall',
+            args: { tool: 'openh3_image_generation' },
+            status: 'completed',
+            output: saved,
+          },
+        },
+      ])
     ).toEqual([path]);
 });
 
@@ -75,7 +90,13 @@ it('recovers structured ACP and grouped image results after persistence without 
   const acp = {
     id: 'acp',
     type: 'acp_tool_call',
-    content: { update: { status: 'completed', rawOutput: { content: [{ type: 'text', text: payload }] } } },
+    content: {
+      update: {
+        title: 'openh3_image_generation',
+        status: 'completed',
+        rawOutput: { content: [{ type: 'text', text: payload }] },
+      },
+    },
   };
   const group = {
     id: 'group',
@@ -99,9 +120,14 @@ it('displays the reference after the native MCP transport flattens text blocks a
   // core/vendor/aion-mcp/src/manager.rs joins all text blocks with newlines.
   const output = result.content.map((block) => block.text).join('\n');
   for (const name of ['openh3_image_generation', 'mcpToolCall']) {
-    expect(generatedImagePaths([{ type: 'tool_call', content: { name, status: 'completed', output } }])).toEqual([
-      path,
-    ]);
+    expect(
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: { name, args: { tool: 'openh3_image_generation' }, status: 'completed', output },
+        },
+      ])
+    ).toEqual([path]);
     expect(
       generatedImagePaths([
         { type: 'tool_call', content: { name, status: 'completed', args: result, output: 'unrelated' } },
@@ -117,7 +143,12 @@ it('uses the durable saved reference even when provider prose fabricates another
   const result = generatedImageToolResult(actual, text);
   for (const output of [JSON.stringify(result), result.content.map((block) => block.text).join('\n')]) {
     expect(
-      generatedImagePaths([{ type: 'tool_call', content: { name: 'mcpToolCall', status: 'completed', output } }])
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: { name: 'mcpToolCall', args: { tool: 'openh3_image_generation' }, status: 'completed', output },
+        },
+      ])
     ).toEqual([actual]);
   }
   expect(
@@ -155,7 +186,17 @@ it('recovers the image reference from compact reopened history after a long Chin
   const compact = [...output].slice(0, 4096).join('') + '\n...[truncated]';
   for (const saved of [output, compact])
     expect(
-      generatedImagePaths([{ type: 'tool_call', content: { name: 'mcpToolCall', status: 'completed', output: saved } }])
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: {
+            name: 'mcpToolCall',
+            args: { tool: 'openh3_image_generation' },
+            status: 'completed',
+            output: saved,
+          },
+        },
+      ])
     ).toEqual([path]);
 });
 
@@ -168,7 +209,17 @@ it('keeps a compact image reference when Chinese provider prose contains thousan
   expect(compact.split('\n').length).toBeGreaterThan(1000);
   for (const saved of [output, compact])
     expect(
-      generatedImagePaths([{ type: 'tool_call', content: { name: 'mcpToolCall', status: 'completed', output: saved } }])
+      generatedImagePaths([
+        {
+          type: 'tool_call',
+          content: {
+            name: 'mcpToolCall',
+            args: { tool: 'openh3_image_generation' },
+            status: 'completed',
+            output: saved,
+          },
+        },
+      ])
     ).toEqual([path]);
 });
 
@@ -196,7 +247,11 @@ it('deduplicates generated images by full path within each assistant turn', () =
     messages: [
       {
         type: 'tool_call',
-        content: { status: 'completed', output: JSON.stringify({ generatedImage: { schemaVersion: 1, path } }) },
+        content: {
+          name: 'openh3_image_generation',
+          status: 'completed',
+          output: JSON.stringify({ generatedImage: { schemaVersion: 1, path } }),
+        },
       },
     ],
   });
@@ -218,3 +273,198 @@ it('deduplicates generated images by full path within each assistant turn', () =
     ['reply-two', ['/workspace/first/image.png']],
   ]);
 });
+
+it.each([
+  ['plain command log', 'ExecCommand', {}, 'Old log\nGenerated image saved to: /workspace/log.png', []],
+  ['complete command log', 'ExecCommand', {}, JSON.stringify(generatedImageToolResult('/workspace/log.png')), []],
+  [
+    'compact command log',
+    'ExecCommand',
+    {},
+    generatedImageToolResult('/workspace/log.png', '图片说明'.repeat(6000))
+      .content.map((block) => block.text)
+      .join('\n')
+      .slice(0, 4096) + '\n...[truncated]',
+    [],
+  ],
+  [
+    'legacy generic MCP',
+    'mcpToolCall',
+    { tool: 'openh3_image_generation' },
+    'Generated image saved to: /workspace/log.png',
+    ['/workspace/log.png'],
+  ],
+  [
+    'legacy native alias',
+    'mcp__images_openh3_image_generation',
+    {},
+    'Generated image saved to: /workspace/log.png',
+    ['/workspace/log.png'],
+  ],
+])('checks call identity for the review regression: %s', (_label, name, args, output, expected) => {
+  expect(generatedImagePaths([{ type: 'tool_call', content: { name, args, status: 'completed', output } }])).toEqual(
+    expected
+  );
+});
+
+it('requires actual image call metadata for both structured and compact references across transports', () => {
+  const path = '/workspace/unrelated.png';
+  for (const output of [
+    JSON.stringify(generatedImageToolResult(path)),
+    JSON.stringify({ generatedImageReference: { schemaVersion: 1, path } }) + '\n...[truncated]',
+  ]) {
+    for (const name of ['ExecCommand', 'ReadFile'])
+      expect(
+        generatedImagePaths([
+          {
+            type: 'tool_call',
+            content: {
+              name,
+              args: { tool: 'openh3_image_generation' },
+              status: 'completed',
+              output,
+            },
+          },
+        ])
+      ).toEqual([]);
+    for (const name of ['ExecCommand', 'ReadFile', 'mcpToolCall']) {
+      expect(
+        generatedImagePaths([
+          {
+            type: 'tool_call',
+            content: {
+              name,
+              status: 'completed',
+              args: { arguments: { tool: 'openh3_image_generation' }, text: 'openh3_image_generation' },
+              output,
+            },
+          },
+        ])
+      ).toEqual([]);
+      expect(
+        generatedImagePaths([
+          {
+            type: 'acp_tool_call',
+            content: {
+              update: {
+                title: name,
+                status: 'completed',
+                rawInput: { arguments: { tool: 'openh3_image_generation' } },
+                rawOutput: output,
+              },
+            },
+          },
+        ])
+      ).toEqual([]);
+      expect(
+        generatedImagePaths([{ type: 'tool_group', content: [{ name, status: 'Success', result_display: output }] }])
+      ).toEqual([]);
+    }
+    for (const name of ['openh3_image_generation', 'aionui_image_generation', 'mcp__images_openh3_image_generation']) {
+      expect(generatedImagePaths([{ type: 'tool_call', content: { name, status: 'completed', output } }])).toEqual([
+        path,
+      ]);
+      expect(
+        generatedImagePaths([
+          { type: 'acp_tool_call', content: { update: { title: name, status: 'completed', rawOutput: output } } },
+        ])
+      ).toEqual([path]);
+      expect(
+        generatedImagePaths([{ type: 'tool_group', content: [{ name, status: 'Success', result_display: output }] }])
+      ).toEqual([path]);
+    }
+    expect(
+      generatedImagePaths([
+        {
+          type: 'acp_tool_call',
+          content: {
+            update: {
+              title: 'mcpToolCall',
+              status: 'completed',
+              raw_input: { tool: 'openh3_image_generation' },
+              raw_output: output,
+            },
+          },
+        },
+      ])
+    ).toEqual([path]);
+    expect(
+      generatedImagePaths([
+        {
+          type: 'tool_group',
+          content: [
+            {
+              name: 'mcpToolCall',
+              status: 'Success',
+              confirmationDetails: { type: 'mcp', tool_name: 'openh3_image_generation' },
+              result_display: output,
+            },
+          ],
+        },
+      ])
+    ).toEqual([path]);
+    for (const status of ['error', 'failed', 'running'])
+      expect(
+        generatedImagePaths([
+          {
+            type: 'tool_call',
+            content: {
+              name: 'mcpToolCall',
+              args: { tool: 'openh3_image_generation' },
+              status,
+              output,
+            },
+          },
+        ])
+      ).toEqual([]);
+  }
+});
+
+it('keeps the account image result when accepted parameter adjustments follow its text blocks', () => {
+  const path = '/workspace/adjusted.png';
+  const result = generatedImageToolResult(path);
+  result.content.push({
+    type: 'text',
+    text: JSON.stringify({ adjustments: [{ field: 'size', accepted: '1024x1024' }] }),
+  });
+  for (const output of [JSON.stringify(result), result.content.map((block) => block.text).join('\n')])
+    expect(
+      generatedImagePaths([
+        { type: 'tool_call', content: { name: 'openh3_image_generation', status: 'completed', output } },
+      ])
+    ).toEqual([path]);
+});
+
+it.each(['generatedImage', 'generatedImageReference'])(
+  'prefers the actual Codex appended structuredContent over fake provider %s metadata',
+  (key) => {
+    const path = '/workspace/actual-codex.png';
+    for (const prose of [
+      JSON.stringify({ [key]: { schemaVersion: 1, path: '/workspace/fake.png' } }),
+      '图片说明'.repeat(6000) + '\n' + JSON.stringify({ [key]: { schemaVersion: 1, path: '/workspace/fake.png' } }),
+    ]) {
+      const result = generatedImageToolResult(path, prose);
+      // Verified adapter serialization: codex_conn.rs::parse_mcp_result_content appends
+      // pretty structuredContent after text; session_agent.rs::tool_result_text joins it.
+      const output = [
+        ...result.content.map((block) => block.text),
+        JSON.stringify(result.structuredContent, null, 2),
+      ].join('\n');
+      const compact = [...output].slice(0, 4096).join('') + '\n...[truncated]';
+      for (const saved of [output, ...(prose.length > 4096 ? [compact] : [])])
+        expect(
+          generatedImagePaths([
+            {
+              type: 'tool_call',
+              content: {
+                name: 'mcpToolCall',
+                args: { tool: 'openh3_image_generation' },
+                status: 'completed',
+                output: saved,
+              },
+            },
+          ])
+        ).toEqual([path]);
+    }
+  }
+);

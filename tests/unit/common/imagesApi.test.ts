@@ -86,6 +86,7 @@ describe('creation images API', () => {
         type: 'tool_call',
         content: {
           name: 'mcpToolCall',
+          args: { tool: 'openh3_image_generation' },
           status: 'completed',
           output: result.content.map((block) => block.text).join('\n'),
         },
