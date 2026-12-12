@@ -16,6 +16,7 @@ import {
   type AccountMediaModelV2,
   type AccountMediaRole,
 } from '@/common/chat/document/creation/accountMedia';
+import { VideoSubmissionNotice } from './videoSubmission';
 import { prepareAccountReferences } from './referenceImages';
 
 const env = (name: string) => process.env['OPENH3_' + name] ?? process.env['AIONUI_' + name];
@@ -80,6 +81,10 @@ async function request(kind: 'image' | 'video' | 'context' | 'video-replay', pay
   );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { error?: unknown };
+    if (kind === 'video-replay' || kind === 'video') {
+      const notice = VideoSubmissionNotice.fromResponse(error);
+      if (notice) throw notice;
+    }
     throw new Error(
       typeof error.error === 'string' && /^[A-Z0-9_]+$/.test(error.error)
         ? error.error
@@ -321,15 +326,16 @@ export type AccountVideoToolInput = Omit<CloudVideoInput, 'aspectRatio'> & {
   referenceRoles?: AccountMediaRole[];
   audio?: boolean;
 };
-/** Look up an accepted submission before reading a catalog or local image. */
+/** Read only the original scoped record, without consulting the generation default. */
 export async function replayAccountVideo(submissionId: string): Promise<CloudVideoJob | undefined> {
   const response = await request('video-replay', { submissionId });
   if (response.status === 204) return;
   return response.json() as Promise<CloudVideoJob>;
 }
-// A duplicate may start while the original call is still on the other side of
-// the desktop handshake. A different selection may recover that call, never
-// replace it if the original reservation disappears during the handshake.
+
+// Before there is a desktop record, overlapping calls in this process must
+// agree on the invocation's selection. Once recorded, the desktop alone owns
+// the decision, including refusals, across all clients and restarts.
 const activeVideoDefaults = new Map<string, { marker: string; count: number }>();
 
 export async function accountVideo(
@@ -346,10 +352,10 @@ export async function accountVideo(
   })();
   const selection = initialSelection.snapshot;
   const marker = selection?.defaultMarker;
-  const key = JSON.stringify([env('CONVERSATION_ID'), env('CREATION_REQUEST_ID'), submissionId]);
+  const key = JSON.stringify([env('CONVERSATION_ID'), env('CREATION_REQUEST_ID'), submissionId.toLowerCase()]);
   const active = activeVideoDefaults.get(key);
-  const replayOnly = active && active.marker !== marker;
-  const entry = marker && !replayOnly ? (active ?? { marker, count: 0 }) : undefined;
+  const conflict = active && active.marker !== marker;
+  const entry = marker && !conflict ? (active ?? { marker, count: 0 }) : undefined;
   if (entry) {
     entry.count++;
     activeVideoDefaults.set(key, entry);
@@ -359,7 +365,7 @@ export async function accountVideo(
     if (prior) return prior;
     if ('error' in initialSelection) throw initialSelection.error;
     if (!selection) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
-    if (replayOnly) throw new Error('CLOUD_VIDEO_SUBMISSION_PENDING');
+    if (conflict) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     return await submitAccountVideo(input, submissionId, selection);
   } finally {
     if (entry && --entry.count === 0) activeVideoDefaults.delete(key);

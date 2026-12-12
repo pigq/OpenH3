@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createHmac, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { videoMcpClient } from './media/videoMcpClient';
 import { AccountMediaBroker } from '@/process/services/media/cloud/accountMediaBroker';
 import { CloudVideoService } from '@/process/services/media/cloud/CloudVideoService';
 import { handleCloudVideoRoute } from '@/process/services/media/cloud/routes';
@@ -248,7 +249,13 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
     signChallenge: (challenge: Buffer) => sign(null, challenge, key.privateKey).toString('base64'),
   };
   let service = new CloudVideoService(options);
+  let nextChallenge: (() => Promise<void>) | undefined;
   const server = http.createServer(async (req, res) => {
+    if (nextChallenge && req.url?.includes('/account-challenge?')) {
+      const pause = nextChallenge;
+      nextChallenge = undefined;
+      await pause();
+    }
     const json = (r: http.ServerResponse, status: number, data: unknown) => {
       r.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data));
     };
@@ -308,6 +315,9 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
         body,
       }),
     service: () => service,
+    pauseNextChallenge: (pause: () => Promise<void>) => {
+      nextChallenge = pause;
+    },
     reload: (beforeRestart?: () => void) => {
       service.close();
       beforeRestart?.();
@@ -343,13 +353,217 @@ describe('account media selection, execution and artifact delivery', () => {
       await import('@/process/resources/builtinMcp/videoMediaServer');
       f.service().setAccountDefault('video', f.vid);
       const submissionId = randomUUID();
-      const generate = () => invoke('openh3_cloud_video_generate', { input: { prompt: 'original' }, submissionId });
+      const generate = (id = submissionId) =>
+        invoke('openh3_cloud_video_generate', { input: { prompt: 'original' }, submissionId: id });
       const status = (jobId: string) => invoke('openh3_cloud_video_status', { jobId, waitMs: 0 });
       const defaults = JSON.parse(process.env.OPENH3_DESKTOP_MEDIA_CONTEXT!).defaultsFile as string;
       const runtime = { conversationId: f.conversationId, userId: 'system_default_user', token: 'valid' };
-      const replay = () => f.service().replayAccount({ conversationId: f.conversationId }, runtime, submissionId);
+      const replay = (id = submissionId) =>
+        f.service().replayAccount({ conversationId: f.conversationId }, runtime, id);
       return { ...f, submissionId, generate, status, defaults, replay };
     };
+
+    const expectNotSent = (reply: ToolReply, reason = 'CLOUD_MEDIA_SELECTION_CHANGED') => {
+      const result = JSON.parse(reply.content[0].text);
+      expect(result).toMatchObject({
+        code: 'CLOUD_VIDEO_SUBMISSION_NOT_SENT',
+        state: 'not_sent',
+        reason,
+        transient: false,
+        stopPolling: true,
+        automaticRetryAllowed: false,
+      });
+      expect(result.instruction).toMatch(/new submissionId/i);
+      expect(result.instruction).toMatch(/new user request/i);
+      expect(reply.content[0].text).not.toMatch(/cloudVideoJobId|jobId|"job"|wait|pending/i);
+    };
+
+    it.each(['delayed handshake', 'pending then replay', 'accepted', 'lost receipt'])(
+      'keeps one identity across real MCP process replacement (%s)',
+      async (scenario) => {
+        const f = await setup();
+        const producer = await videoMcpClient('account');
+        const reached = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const broker = f.service().accountBroker;
+        const send = broker.video.bind(broker);
+        const lost = scenario === 'lost receipt';
+        const withdrawn = scenario !== 'accepted' && !lost;
+        vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+          if (lost) await send(...args);
+          reached.resolve();
+          await release.promise;
+          if (lost) throw new Error('lost receipt');
+          return send(...args);
+        });
+        const original = producer.generate(f.submissionId).catch(() => null);
+        const resume = Promise.withResolvers<void>();
+        try {
+          await Promise.race([
+            reached.promise,
+            original.then(() => {
+              throw new Error('did not pause before completion');
+            }),
+          ]);
+          const id = JSON.parse(f.persisted()).jobs[0].job.id;
+          if (withdrawn || lost) f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+          await producer.close();
+          expect(await original).toBeNull();
+          const reader = await videoMcpClient(scenario === 'accepted' ? 'ordinary' : 'account');
+          expect(reader.pid).not.toBe(producer.pid);
+          const delayed = scenario === 'delayed handshake';
+          const connected = Promise.withResolvers<void>();
+          if (delayed)
+            f.pauseNextChallenge(async () => {
+              connected.resolve();
+              await resume.promise;
+            });
+          // Even an old Agent that replays generate must not be able to pay B.
+          const duplicate = reader.generate(f.submissionId);
+          if (delayed) await connected.promise;
+          else {
+            const pending = await duplicate;
+            expect(JSON.parse(pending.content[0].text)).toMatchObject({
+              code: 'CLOUD_VIDEO_SUBMISSION_PENDING',
+              transient: true,
+            });
+            expect(pending.content[0].text).not.toContain(id);
+          }
+          expect(f.upstream).toHaveLength(lost ? 1 : 0);
+          release.resolve();
+          await vi.waitFor(() => expect(f.service().updateIdle()).toBe(true));
+          await f.service().poll();
+          resume.resolve();
+          const late = delayed ? await duplicate : await reader.generate(f.submissionId);
+          expect(f.upstream).toHaveLength(withdrawn ? 0 : 1);
+          if (withdrawn) expectNotSent(late);
+          else expect(JSON.parse(late.content[0].text).job.id).toBe(id);
+          f.reload();
+          const recovered = await reader.recover(f.submissionId);
+          if (withdrawn) {
+            expectNotSent(recovered);
+            expectNotSent(await reader.generate(f.submissionId));
+            expect(f.upstream).toEqual([]);
+            expect(f.statusReads()).toBe(0);
+          } else {
+            const result = JSON.parse(recovered.content[0].text);
+            expect(result).toMatchObject({
+              cloudVideoJobId: id,
+              stopPolling: true,
+              job: { id, model: f.vid.modelId, status: lost ? 'failed' : 'succeeded' },
+            });
+            expect(!!result.job.submissionUncertain).toBe(lost);
+            expect(f.upstream).toEqual([expect.objectContaining({ model: f.vid.modelId })]);
+            expect(f.statusReads()).toBe(lost ? 0 : 1);
+          }
+          expect(await reader.describeGenerate()).toMatch(
+            /lost response.*reconnect.*restart.*openh3_cloud_video_recover/i
+          );
+        } finally {
+          resume.resolve();
+          release.resolve();
+          await original;
+        }
+      },
+      30000
+    );
+
+    it.each(['verify', 'grant', 'read-only'] as const)(
+      'reports a definite withdrawal after delayed %s authorization',
+      async (phase) => {
+        const f = await setup();
+        const checking = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const broker = f.service().accountBroker;
+        const send = broker.video.bind(broker);
+        vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+          checking.resolve();
+          await release.promise;
+          return send(...args);
+        });
+        const original = f.generate();
+        await checking.promise;
+        const readOnly = phase === 'read-only';
+        f.service().setAccountDefault('video', readOnly ? null : { ...f.vid, modelId: 'other-video' });
+        const reader = readOnly ? await videoMcpClient('recovery') : undefined;
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        const method = phase === 'grant' ? 'assertAccount' : 'verify';
+        const authorize = broker[method].bind(broker);
+        vi.spyOn(broker, method).mockImplementationOnce(async (value) => {
+          started.resolve();
+          await finish.promise;
+          await authorize(value);
+        });
+        try {
+          const late = reader ? reader.recover(f.submissionId) : f.generate();
+          await started.promise;
+          release.resolve();
+          expect((await original).content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
+          expect(f.service().updateIdle()).toBe(true);
+          finish.resolve();
+          expectNotSent(await late);
+          if (reader) expectNotSent(await reader.recover(f.submissionId));
+          expect(f.upstream).toEqual([]);
+          expect(f.statusReads()).toBe(0);
+        } finally {
+          release.resolve();
+          finish.resolve();
+          await original;
+        }
+      },
+      20000
+    );
+
+    it('bounds checking by the original reservation and never generates from a read-only miss', async () => {
+      const f = await setup();
+      const recover = () => invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+      const before = f.persisted();
+      const catalog = vi.spyOn(f.service().accountBroker, 'catalog');
+      expect((await recover()).content[0].text).toContain('CLOUD_VIDEO_JOB_MISSING');
+      expect(f.persisted()).toEqual(before);
+      expect(catalog).not.toHaveBeenCalled();
+      const checking = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const broker = f.service().accountBroker;
+      const send = broker.video.bind(broker);
+      vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+        checking.resolve();
+        await finish.promise;
+        return send(...args);
+      });
+      const first = f.generate();
+      await checking.promise;
+      try {
+        const reserved = JSON.parse(f.persisted()).jobs[0].job;
+        const result = JSON.parse((await recover()).content[0].text);
+        expect(result).toMatchObject({
+          state: 'checking',
+          transient: true,
+          stopPolling: true,
+          automaticRetryAllowed: false,
+        });
+        expect(result.retryAfterMs).toBeGreaterThan(0);
+        expect(result.maxWaitMs).toBeGreaterThan(result.retryAfterMs);
+        expect(result.maxWaitMs).toBeLessThanOrEqual(310000);
+        expect(result.instruction).toMatch(/openh3_cloud_video_recover/);
+        expect(JSON.stringify(result)).not.toContain(reserved.id);
+        const elapsed = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(reserved.createdAt) + 311000);
+        const last = JSON.parse((await recover()).content[0].text);
+        expect(last.maxWaitMs).toBe(0);
+        expect(last).not.toHaveProperty('retryAfterMs');
+        expect(last.instruction).toMatch(/stop/i);
+        expect(f.upstream).toHaveLength(0);
+        finish.resolve();
+        expectNotSent(await first, 'CLOUD_VIDEO_SUBMISSION_TIMEOUT');
+        elapsed.mockRestore();
+        expectNotSent(await recover(), 'CLOUD_VIDEO_SUBMISSION_TIMEOUT');
+        expect(f.upstream).toHaveLength(0);
+      } finally {
+        finish.resolve();
+        await first;
+      }
+    });
 
     it.each(['switch', 'invalid', 'stable'])(
       'never gives a concurrent caller a revocable ID during the final check (%s)',
@@ -402,17 +616,42 @@ describe('account media selection, execution and artifact delivery', () => {
             change === 'switch' ? 'CLOUD_MEDIA_SELECTION_CHANGED' : 'CLOUD_MEDIA_DEFAULT_INVALID'
           );
           expect(f.upstream).toHaveLength(0);
-          expect(f.persisted()).not.toContain(f.submissionId);
-          expect(await f.replay()).toBeUndefined();
+          expect(f.persisted()).toContain(f.submissionId);
+          await expect(f.replay()).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_NOT_SENT');
           if (change === 'invalid') fs.writeFileSync(f.defaults, saved);
           f.service().setAccountDefault('video', f.vid);
-          const retry = JSON.parse((await f.generate()).content[0].text);
+          const freshId = randomUUID();
+          const retry = JSON.parse((await f.generate(freshId)).content[0].text);
           expect(retry.job.id).not.toBe(reserved.id);
-          expect((await f.replay())?.id).toBe(retry.job.id);
+          expect((await f.replay(freshId))?.id).toBe(retry.job.id);
           expect(f.upstream).toHaveLength(1);
         }
       }
     );
+
+    it('blocks an overlapping changed selection even before the original lookup reaches the desktop', async () => {
+      const f = await setup();
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      f.pauseNextChallenge(async () => {
+        paused.resolve();
+        await resume.promise;
+      });
+      const original = f.generate();
+      await paused.promise;
+      try {
+        f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+        const duplicate = await f.generate(f.submissionId.toUpperCase());
+        expect(duplicate.content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
+        expect(f.upstream).toHaveLength(0);
+      } finally {
+        resume.resolve();
+        await original;
+      }
+      expect((await original).content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
+      expect(f.persisted()).not.toContain(f.submissionId);
+      expect(f.upstream).toHaveLength(0);
+    });
 
     it('does not submit to a different model if the duplicate is delayed before desktop replay', async () => {
       const f = await setup();
@@ -444,9 +683,10 @@ describe('account media selection, execution and artifact delivery', () => {
       const concurrent = await duplicate;
       expect(rejected.content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
       expect(f.upstream).toHaveLength(0);
-      expect(concurrent.content[0].text).toContain('CLOUD_VIDEO_SUBMISSION_PENDING');
+      expectNotSent(concurrent);
       expect(concurrent.content[0].text).not.toContain('cloudVideoJobId');
-      const retry = await f.generate();
+      expectNotSent(await f.generate());
+      const retry = await f.generate(randomUUID());
       expect(JSON.parse(retry.content[0].text).job.model).toBe('other-video');
       expect(f.upstream).toHaveLength(1);
     });
@@ -481,9 +721,9 @@ describe('account media selection, execution and artifact delivery', () => {
       const concurrent = await duplicate;
       expect(rejected.content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
       expect(f.upstream).toHaveLength(0);
-      expect(concurrent.content[0].text).toContain('CLOUD_VIDEO_SUBMISSION_PENDING');
+      expectNotSent(concurrent);
       expect(concurrent.content[0].text).not.toContain('cloudVideoJobId');
-      expect(f.persisted()).not.toContain(f.submissionId);
+      expect(f.persisted()).toContain(f.submissionId);
     });
 
     it('withholds the reservation from the second lookup even if a grant check finishes after withdrawal', async () => {
@@ -531,10 +771,13 @@ describe('account media selection, execution and artifact delivery', () => {
       finishCheck.resolve();
       const rejected = await first;
       finishGrant.resolve();
-      await expect(duplicate).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_PENDING');
+      await expect(duplicate).rejects.toMatchObject({
+        message: 'CLOUD_VIDEO_SUBMISSION_NOT_SENT',
+        details: { state: 'not_sent', reason: 'CLOUD_MEDIA_DEFAULT_INVALID' },
+      });
       expect(rejected.content[0].text).toContain('CLOUD_MEDIA_DEFAULT_INVALID');
       expect(f.upstream).toHaveLength(0);
-      expect(f.persisted()).not.toContain(f.submissionId);
+      expect(f.persisted()).toContain(f.submissionId);
     });
 
     it.each(['once', 'until poll', 'until shutdown'])(
@@ -566,28 +809,30 @@ describe('account media selection, execution and artifact delivery', () => {
         expect(f.upstream).toHaveLength(0);
         fs.writeFileSync(f.defaults, saved);
         if (outage !== 'once') {
-          expect(await f.replay()).toBeUndefined();
+          await expect(f.replay()).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_NOT_SENT');
           await f.service().poll();
           expect(f.upstream).toHaveLength(0);
           offline = false;
           if (outage === 'until poll') await f.service().poll();
           else f.service().close();
         }
-        expect(f.persisted()).not.toContain(f.submissionId);
+        expect(f.persisted()).toContain(f.submissionId);
         f.reload();
-        expect(await f.replay()).toBeUndefined();
+        await expect(f.replay()).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_NOT_SENT');
         expect(f.statusReads()).toBe(0);
-        const retry = JSON.parse((await f.generate()).content[0].text);
+        expectNotSent(await f.generate(), 'CLOUD_MEDIA_DEFAULT_INVALID');
+        const freshId = randomUUID();
+        const retry = JSON.parse((await f.generate(freshId)).content[0].text);
         expect(retry.job).toMatchObject({ status: 'queued', stage: 'queued' });
         await f.service().poll();
         f.reload();
-        expect(await f.replay()).toMatchObject({ id: retry.job.id, status: 'succeeded' });
+        expect(await f.replay(freshId)).toMatchObject({ id: retry.job.id, status: 'succeeded' });
         expect(f.upstream).toHaveLength(1);
       }
     );
 
     it.each([false, true])(
-      'releases only proven unsent reservations after restart (initial backup failure %s)',
+      'restores proven refusals after restart (initial backup failure %s)',
       async (backupFailure) => {
         const f = await setup();
         const saved = fs.readFileSync(f.defaults);
@@ -630,19 +875,158 @@ describe('account media selection, execution and artifact delivery', () => {
           offline = false;
           fs.writeFileSync(f.defaults, saved);
         });
-        expect(await f.replay()).toBeUndefined();
-        expect(f.persisted()).not.toContain(f.submissionId);
+        await expect(f.replay()).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_NOT_SENT');
+        expect(f.persisted()).toContain(f.submissionId);
         expect((await accountVideo({ prompt: 'existing' }, other)).id).toBe(accepted.id);
         expect(f.upstream).toHaveLength(1);
-        const retry = JSON.parse((await f.generate()).content[0].text);
+        const freshId = randomUUID();
+        const retry = JSON.parse((await f.generate(freshId)).content[0].text);
         expect(retry.job.stage).toBe('queued');
-        // A stale cleanup record must never delete a newer job using the same UUID.
+        // Stale proof must never invalidate the next paid job or erase the original refusal.
         fs.writeFileSync(proofFile, proof);
         f.reload();
-        expect((await f.replay())?.id).toBe(retry.job.id);
+        expect((await f.replay(freshId))?.id).toBe(retry.job.id);
+        expectNotSent(await f.generate(), 'CLOUD_MEDIA_DEFAULT_INVALID');
         expect(f.upstream).toHaveLength(2);
       }
     );
+
+    it('keeps withdrawn identities scoped to the original session and never exposes a pollable ID', async () => {
+      const f = await setup();
+      const broker = f.service().accountBroker;
+      const send = broker.video.bind(broker);
+      vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+        f.service().setAccountDefault('video', null);
+        return send(...args);
+      });
+      expectNotSent(await f.generate());
+      f.reload();
+      const [record] = JSON.parse(f.persisted()).jobs;
+      expect(record).toMatchObject({
+        withdrawalReason: 'CLOUD_MEDIA_SELECTION_CHANGED',
+        job: { status: 'failed', stage: 'failed', submissionId: f.submissionId },
+      });
+      const recover = () => invoke('openh3_cloud_video_recover', { submissionId: f.submissionId.toUpperCase() });
+      expectNotSent(await recover());
+      f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+      expectNotSent(await f.generate(f.submissionId.toUpperCase()));
+      vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'revoked');
+      expect((await recover()).content[0].text).toContain('CLOUD_MEDIA_RUNTIME_REQUIRED');
+      vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'valid');
+      const requestId = randomUUID();
+      f.service().bindAccount('video', f.vid, requestId, f.conversationId);
+      const model = accountMediaId(f.vid.accountId, f.vid.modelId);
+      f.setCreation({ requestId, kind: 'video', source: 'cloud', id: model });
+      vi.stubEnv('OPENH3_CREATION_REQUEST_ID', requestId);
+      vi.stubEnv('OPENH3_CREATION_KIND', 'video');
+      vi.stubEnv('OPENH3_CREATION_SOURCE', 'cloud');
+      vi.stubEnv('OPENH3_CREATION_MODEL', model);
+      expect((await recover()).content[0].text).toContain('CLOUD_VIDEO_JOB_MISSING');
+      expect((await f.generate()).content[0].text).toContain('CLOUD_VIDEO_SCOPE_MISMATCH');
+      f.setCreation(undefined);
+      for (const key of ['REQUEST_ID', 'KIND', 'SOURCE', 'MODEL']) vi.stubEnv('OPENH3_CREATION_' + key, '');
+      f.relogin();
+      expect((await recover()).content[0].text).toContain('CLOUD_MEDIA_ACCOUNT_CHANGED');
+      expect((await f.generate()).content[0].text).toContain('CLOUD_MEDIA_ACCOUNT_CHANGED');
+      expect(f.upstream).toEqual([]);
+    });
+
+    it.each(['before', 'after', 'late receipt'])(
+      'closes a stalled check %s dispatch without a late send or re-billing',
+      async (phase) => {
+        const f = await setup();
+        const broker = f.service().accountBroker;
+        const send = broker.video.bind(broker);
+        const paused = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const finished = Promise.withResolvers<void>();
+        const dispatched = phase !== 'before';
+        vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+          const receipt = dispatched ? await send(...args) : undefined;
+          paused.resolve();
+          await resume.promise;
+          try {
+            if (phase === 'after') throw new Error('lost receipt');
+            return receipt ?? (await send(...args));
+          } finally {
+            finished.resolve();
+          }
+        });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const original = f
+            .service()
+            .submitAccount(
+              { conversationId: f.conversationId },
+              { conversationId: f.conversationId, userId: 'system_default_user', token: 'valid' },
+              f.submissionId,
+              { prompt: 'stalled', ...(version === 2 ? { mode: 'text_to_video' as const } : {}) },
+              f.vid
+            );
+          const outcome = original.catch((error: unknown) => error);
+          await paused.promise;
+          await vi.advanceTimersByTimeAsync(311000);
+          expect(f.service().updateIdle()).toBe(true);
+          if (dispatched)
+            expect(await outcome).toMatchObject({ status: 'failed', stage: 'failed', submissionUncertain: true });
+          else
+            expect(await outcome).toMatchObject({
+              details: { state: 'not_sent', reason: 'CLOUD_VIDEO_SUBMISSION_TIMEOUT' },
+            });
+          resume.resolve();
+          await finished.promise;
+        } finally {
+          resume.resolve();
+          vi.useRealTimers();
+        }
+        const id = JSON.parse(f.persisted()).jobs[0].job.id;
+        if (phase === 'late receipt')
+          await vi.waitFor(() =>
+            expect(f.service().job(id, f.conversationId)).toMatchObject({ status: 'queued', stage: 'queued' })
+          );
+        f.reload();
+        if (phase === 'late receipt') {
+          const recovered = JSON.parse(
+            (await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId })).content[0].text
+          );
+          expect(recovered).toMatchObject({ cloudVideoJobId: id, stopPolling: false, job: { id, status: 'queued' } });
+          expect(recovered.job.submissionUncertain).toBeFalsy();
+          expect(recovered.job.error).toBeUndefined();
+        } else if (dispatched)
+          expect(JSON.parse((await f.generate()).content[0].text).job).toMatchObject({
+            status: 'failed',
+            submissionUncertain: true,
+          });
+        else expectNotSent(await f.generate(), 'CLOUD_VIDEO_SUBMISSION_TIMEOUT');
+        expect(f.upstream).toHaveLength(dispatched ? 1 : 0);
+        expect(f.statusReads()).toBe(0);
+      }
+    );
+
+    it('never labels an interrupted reservation as still submitting after restart', async () => {
+      const f = await setup();
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (f.upstream.length && path.basename(String(to)) === 'cloud-video.json')
+          throw new Error('lost receipt write');
+        return rename(from, to);
+      });
+      expect((await f.generate()).isError).toBe(true);
+      vi.mocked(fs.renameSync).mockRestore();
+      const original = JSON.parse(f.persisted()).jobs[0].job;
+      f.reload();
+      const recovered = await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+      expect(JSON.parse(recovered.content[0].text)).toMatchObject({
+        stopPolling: true,
+        job: { id: original.id, status: 'failed', stage: 'failed', submissionUncertain: true },
+      });
+      const legacy = JSON.parse(f.persisted());
+      legacy.jobs[0].job.stage = 'submitting';
+      fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(legacy));
+      f.reload();
+      expect((await f.replay())?.stage).toBe('failed');
+      expect(f.upstream).toHaveLength(1);
+    });
 
     it('keeps a sent submission with a lost response deduplicated across replay and restart', async () => {
       const f = await setup();
@@ -734,11 +1118,14 @@ describe('account media selection, execution and artifact delivery', () => {
       });
       expect(f.upstream).toHaveLength(0);
       if (kind === 'video') {
-        expect(f.persisted()).not.toContain(submissionId);
+        expect(f.persisted()).toContain(submissionId);
         intercept = undefined;
+        expect(
+          (await invoke('openh3_cloud_video_generate', { input: { prompt: 'original' }, submissionId })).content[0].text
+        ).toContain('CLOUD_VIDEO_SUBMISSION_NOT_SENT');
         const retry = await invoke('openh3_cloud_video_generate', {
           input: { prompt: 'confirmed fresh invocation' },
-          submissionId,
+          submissionId: randomUUID(),
         });
         expect(retry.isError).not.toBe(true);
         expect(JSON.parse(retry.content[0].text).job).toMatchObject({ status: 'queued', stage: 'queued' });
@@ -1839,7 +2226,16 @@ describe('account media selection, execution and artifact delivery', () => {
       models[0].duration.max_seconds = 5;
       return value;
     });
-    const job = await accountVideo({ prompt: 'eight', duration: 8 }, randomUUID());
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    const submissionId = randomUUID();
+    await expect(accountVideo({ prompt: 'eight', duration: 8 }, submissionId)).rejects.toMatchObject({
+      details: { state: 'not_sent', reason: 'CLOUD_MEDIA_CATALOG_CHANGED' },
+    });
+    const { job } = JSON.parse(f.persisted()).jobs[0];
+    expect(JSON.parse((await invoke('openh3_cloud_video_recover', { submissionId })).content[0].text)).toMatchObject({
+      state: 'not_sent',
+      reason: 'CLOUD_MEDIA_CATALOG_CHANGED',
+    });
     expect(job).toMatchObject({ status: 'failed', submissionUncertain: false, error: 'CLOUD_MEDIA_CATALOG_CHANGED' });
     expect(f.upstream).toHaveLength(0);
   });
@@ -1962,11 +2358,13 @@ describe('account media selection, execution and artifact delivery', () => {
       'aionui_account_image_capabilities',
       'aionui_account_video_capabilities',
       'aionui_cloud_video_generate',
+      'aionui_cloud_video_recover',
       'aionui_cloud_video_status',
       'aionui_image_generation',
       'openh3_account_image_capabilities',
       'openh3_account_video_capabilities',
       'openh3_cloud_video_generate',
+      'openh3_cloud_video_recover',
       'openh3_cloud_video_status',
       'openh3_image_generation',
     ]);
@@ -2015,6 +2413,58 @@ describe('account media selection, execution and artifact delivery', () => {
     expect(await accountImage('poster')).toBeUndefined();
     expect(f.upstream).toHaveLength(1);
   });
+  it.each([false, true])(
+    'reads an existing connection submission only in its live creation request (managed %s)',
+    async (managed) => {
+      const f = await fixture();
+      const requestId = randomUUID();
+      const submissionId = randomUUID();
+      const connection = f.service().saveConnection({
+        name: 'manual',
+        protocol: 'vllm-h3',
+        baseUrl: 'http://127.0.0.1:9999/v1',
+        apiKey: 'private',
+      });
+      f.service().bind(requestId, f.conversationId, connection.id, managed);
+      const creation = {
+        requestId,
+        kind: 'video',
+        source: managed ? 'local' : 'cloud',
+        id: managed ? 'managed-h3' : 'cloud-video:' + connection.id,
+      };
+      f.setCreation(creation);
+      vi.stubEnv('OPENH3_CREATION_KIND', creation.kind);
+      vi.stubEnv('OPENH3_CREATION_SOURCE', creation.source);
+      vi.stubEnv('OPENH3_CREATION_MODEL', creation.id);
+      vi.stubEnv('OPENH3_CREATION_REQUEST_ID', requestId);
+      await import('@/process/resources/builtinMcp/videoMediaServer');
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ id: 'remote', status: 'queued' }));
+      const accepted = await f
+        .service()
+        .submit(
+          requestId,
+          { prompt: 'original' },
+          submissionId,
+          managed ? { protocol: connection.protocol, baseUrl: connection.baseUrl } : undefined
+        );
+      expect(accepted.status).toBe('queued');
+      expect(fetch).toHaveBeenCalledOnce();
+      fetch.mockRestore();
+      await f.service().setAccountDefault('video', f.vid);
+      const recover = () => invoke('openh3_cloud_video_recover', { submissionId });
+      const result = await recover();
+      expect(JSON.parse(result.content[0].text).cloudVideoJobId).toBe(accepted.id);
+      expect(result.content[0].text).not.toContain('private');
+      f.setCreation({ ...creation, requestId: randomUUID() });
+      expect((await recover()).content[0].text).toContain('CLOUD_VIDEO_SCOPE_MISMATCH');
+      f.setCreation({ ...creation, id: 'cloud-video:' + randomUUID() });
+      expect((await recover()).content[0].text).toContain('CLOUD_VIDEO_SCOPE_MISMATCH');
+      expect(f.upstream).toEqual([]);
+    }
+  );
+
   it('submits and monitors a bound account video from the ordinary video tool callback', async () => {
     const f = await fixture();
     const requestId = randomUUID();
@@ -2047,6 +2497,15 @@ describe('account media selection, execution and artifact delivery', () => {
     });
     expect(reply.isError).not.toBe(true);
     const { cloudVideoJobId } = JSON.parse(reply.content[0].text);
+    const recover = () => invoke('openh3_cloud_video_recover', { submissionId });
+    expect(JSON.parse((await recover()).content[0].text).cloudVideoJobId).toBe(cloudVideoJobId);
+    vi.stubEnv('OPENH3_CREATION_REQUEST_ID', randomUUID());
+    expect((await recover()).isError).toBe(true);
+    expect((await recover()).content[0].text).not.toContain(cloudVideoJobId);
+    vi.stubEnv('OPENH3_CREATION_REQUEST_ID', requestId);
+    f.setCreation({ requestId: randomUUID(), kind: 'video', source: 'cloud', id: model });
+    expect((await recover()).content[0].text).toContain('CLOUD_VIDEO_SCOPE_MISMATCH');
+    f.setCreation({ requestId, kind: 'video', source: 'cloud', id: model });
     expect(f.upstream).toEqual([
       { model: f.vid.modelId, prompt: 'timelapse', binding: 'grant-subject', size: '1024x768', seconds: 8 },
     ]);

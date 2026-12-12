@@ -18,6 +18,7 @@ import { BUILTIN_VIDEO_MEDIA_NAME } from './constants';
 import { cloudVideoInputSchema, type CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import type { CreationOperation } from '@/common/chat/document/creation/operation';
 import { MANAGED_H3_MODEL_ID } from '@/common/chat/document/creation/creation';
+import { VIDEO_SUBMISSION_LIMIT_MS, VideoSubmissionNotice } from '../../services/media/cloud/videoSubmission';
 import { accountMediaFetch, desktopMediaContext } from '../../services/media/cloud/accountMediaChannel';
 import {
   accountCreationSelected,
@@ -311,17 +312,48 @@ function managedH3Selected(): boolean {
   );
 }
 
-function pendingVideoSubmission(error: unknown) {
-  if (!(error instanceof Error) || error.message !== 'CLOUD_VIDEO_SUBMISSION_PENDING') return;
+function submissionNotice(error: VideoSubmissionNotice) {
+  const details = error.details;
+  const flags = { code: error.message, state: details.state, stopPolling: true, automaticRetryAllowed: false };
+  if (details.state === 'not_sent') {
+    return toolResult({
+      ...flags,
+      reason: details.reason,
+      transient: false,
+      instruction:
+        'The video was not sent. Explain the reason in the user’s language. Only a new user request may start a generation with a new submissionId.',
+    });
+  }
+  const maxWaitMs = Math.max(0, Math.min(VIDEO_SUBMISSION_LIMIT_MS, details.deadline - Date.now()));
+  const retryAfterMs = Math.min(2000, maxWaitMs);
   return toolResult({
-    code: error.message,
+    ...flags,
     transient: true,
-    stopPolling: true,
-    automaticRetryAllowed: false,
-    instruction:
-      'The original call is still being checked. Wait for its result. Do not poll by job ID or start another generation. Keep the original submissionId for recovery if the response is lost.',
+    maxWaitMs,
+    ...(maxWaitMs ? { retryAfterMs } : {}),
+    instruction: maxWaitMs
+      ? `Checking the original submission. Check again in ${retryAfterMs} ms with openh3_cloud_video_recover and the original submissionId. Wait at most ${maxWaitMs} ms in total from now. If still unresolved, stop and tell the user. Never generate again to recover.`
+      : 'Stop waiting. The result is unconfirmed. Tell the user and keep the original submissionId for a later read-only check with openh3_cloud_video_recover. Never resubmit.',
   });
 }
+
+function videoJobResult(job: CloudVideoJob) {
+  return toolResult({
+    cloudVideoJobId: job.id,
+    job,
+    stopPolling: job.status !== 'queued' && job.status !== 'running',
+    automaticRetryAllowed: false,
+    ...(job.mediaAdjustments?.length
+      ? {
+          adjustments: job.mediaAdjustments,
+          instruction: 'Tell the user which requested values were adjusted and their actual values, in their language.',
+        }
+      : {}),
+  });
+}
+
+const recoveryGuide =
+  'For a lost response, reconnect or process restart, call only openh3_cloud_video_recover with the original submissionId. Never call generate again for recovery, even if no record is found. Create a new submissionId only for a new user request.';
 
 function registerCloudVideoTools(server: McpServer) {
   const recoveryOnly = process.env.OPENH3_MEDIA_RECOVERY_ONLY === '1';
@@ -349,31 +381,29 @@ function registerCloudVideoTools(server: McpServer) {
     : cloudVideoInputSchema;
   const accountGuide = accountInput ? ACCOUNT_MEDIA_AGENT_RULES : '';
   let generation: ReturnType<typeof registerProductTool> | undefined;
-  if (recoveryOnly) {
-    registerProductTool(
-      server,
-      'openh3_cloud_video_recover',
-      'Read an already accepted account video using its original submissionId when its response was lost. This read-only tool never generates or retries a video, reads a model catalog, or uploads files. Retain the returned job ID and monitor that same job with openh3_cloud_video_status.',
-      { submissionId: z.string().uuid() },
-      async ({ submissionId }) => {
-        try {
-          if (!canRecoverAccountVideo()) throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
-          const job = await replayAccountVideo(submissionId);
-          if (!job) throw new Error('CLOUD_VIDEO_JOB_MISSING');
-          return toolResult({
-            cloudVideoJobId: job.id,
-            job,
-            stopPolling: job.status !== 'queued' && job.status !== 'running',
-            automaticRetryAllowed: false,
-          });
-        } catch (error) {
-          const pending = pendingVideoSubmission(error);
-          if (pending) return pending;
-          return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
-        }
+  registerProductTool(
+    server,
+    'openh3_cloud_video_recover',
+    'Read the original video submission by submissionId after a lost response, reconnect or restart. This read-only lookup never generates a video or uploads files. Follow the bounded checking instructions. If no record is found or the video was not sent, stop. Monitor a returned active job with openh3_cloud_video_status.',
+    { submissionId: z.string().uuid() },
+    async ({ submissionId }) => {
+      try {
+        if (!desktopMediaContext() || !envValue('OPENH3_CONVERSATION_ID', 'AIONUI_CONVERSATION_ID')?.trim())
+          throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
+        if (
+          envValue('OPENH3_CREATION_KIND', 'AIONUI_CREATION_KIND') &&
+          !envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID')?.trim()
+        )
+          throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
+        const job = await replayAccountVideo(submissionId);
+        if (!job) throw new Error('CLOUD_VIDEO_JOB_MISSING');
+        return videoJobResult(job);
+      } catch (error) {
+        if (error instanceof VideoSubmissionNotice) return submissionNotice(error);
+        return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
       }
-    );
-  }
+    }
+  );
   if (!recoveryOnly) {
     registerProductTool(
       server,
@@ -397,14 +427,17 @@ function registerCloudVideoTools(server: McpServer) {
       accountGuide +
         ' ' +
         inputGuide +
-        ' Never install or start local ComfyUI for a cloud selection. If the same submission is still being checked, wait for the original call. Do not start another generation. When a job is returned, retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
+        ' ' +
+        recoveryGuide +
+        ' Never install or start local ComfyUI for a cloud selection. When a job is returned, retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
       {
         input: inputSchema,
         submissionId: z
           .string()
           .uuid()
           .describe(
-            'A new UUID for each user-requested generation. Reuse this exact UUID when recovering a lost response. Never create a replacement UUID to retry automatically.'
+            'A UUID for this user request. Correct invalid input with the same UUID only if validation failed before a record was created. ' +
+              recoveryGuide
           ),
       },
       async ({ input, submissionId }) => {
@@ -439,22 +472,10 @@ function registerCloudVideoTools(server: McpServer) {
                   '/api/cloud-video/jobs',
                   jsonRequest({ requestId: creationRequestId(), submissionId, input })
                 )) as CloudVideoJob));
-          return toolResult({
-            cloudVideoJobId: job.id,
-            job,
-            stopPolling: job.status !== 'queued' && job.status !== 'running',
-            automaticRetryAllowed: false,
-            ...(job.mediaAdjustments?.length
-              ? {
-                  adjustments: job.mediaAdjustments,
-                  instruction:
-                    'Tell the user which requested values were adjusted and their actual values, in their language.',
-                }
-              : {}),
-          });
+          return videoJobResult(job);
         } catch (error) {
-          const pending = pendingVideoSubmission(error);
-          if (pending) return pending;
+          if (error instanceof VideoSubmissionNotice)
+            return { ...submissionNotice(error), isError: error.details.state === 'not_sent' };
           return {
             isError: true,
             content: [{ type: 'text' as const, text: 'Cloud video generation failed: ' + accountMediaFailure(error) }],
@@ -506,7 +527,7 @@ async function main() {
     {
       instructions:
         process.env.OPENH3_MEDIA_RECOVERY_ONLY === '1'
-          ? 'Recover previously accepted account videos by their original submissionId with openh3_cloud_video_recover, then monitor the returned job ID. These tools are read-only and cannot start a generation.'
+          ? 'Read the original video submission with openh3_cloud_video_recover using its submissionId. Monitor only a returned active job ID. These tools are read-only and cannot start a generation.'
           : process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1'
             ? 'Generate and monitor videos using the user-selected account video model.'
             : managedH3Selected()

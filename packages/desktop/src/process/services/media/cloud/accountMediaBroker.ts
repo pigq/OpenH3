@@ -171,25 +171,13 @@ export class AccountMediaBroker {
       headers.set('x-csrf-token', csrf);
       headers.set('content-type', 'application/json');
     }
-    const beforeWrite = beforeSend
-      ? () => {
-          try {
-            beforeSend();
-          } catch (error) {
-            // Only a local guard before dispatch can prove that no paid request was sent.
-            throw Object.assign(error instanceof Error ? error : new Error('CLOUD_MEDIA_INPUT_INVALID'), {
-              submissionNotSent: true,
-            });
-          }
-        }
-      : undefined;
     const response = await this.fetchCore(
       ctx,
       '/api/cloud-account/' + path,
       headers,
       AbortSignal.timeout(300000),
       body ? JSON.stringify(body) : undefined,
-      beforeWrite
+      beforeSend
     );
     if (!response.ok) {
       if (path === 'media-models-v2' && [404, 405].includes(response.status)) {
@@ -215,6 +203,26 @@ export class AccountMediaBroker {
     conversationId: string,
     requestId?: string
   ): Promise<BoundMediaTarget> {
+    await this.assertCreation(
+      conversationId,
+      requestId,
+      kind,
+      'cloud',
+      accountMediaId(target.accountId, target.modelId)
+    );
+    const current = await this.session();
+    if (current.account_key !== target.accountId) throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
+    // Core admits the exact model, modality and references against the live catalog at submission.
+    return { ...target, binding: current.binding };
+  }
+  /** Verify the live creation request without resolving a new model or account. */
+  async assertCreation(
+    conversationId: string,
+    requestId: string | undefined,
+    kind: MediaKind,
+    source: 'cloud' | 'local',
+    modelId: string
+  ): Promise<void> {
     const conversation = await this.fetchCore(
       this.config(),
       '/api/conversations/' + encodeURIComponent(conversationId),
@@ -245,16 +253,12 @@ export class AccountMediaBroker {
       (requestId
         ? !creation ||
           creation.requestId !== requestId ||
-          creation.source !== 'cloud' ||
+          creation.source !== source ||
           creation.kind !== kind ||
-          creation.id !== accountMediaId(target.accountId, target.modelId)
+          creation.id !== modelId
         : Boolean(creation))
     )
       throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
-    const current = await this.session();
-    if (current.account_key !== target.accountId) throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
-    // Core admits the exact model, modality and references against the live catalog at submission.
-    return { ...target, binding: current.binding };
   }
   private async session() {
     return z
