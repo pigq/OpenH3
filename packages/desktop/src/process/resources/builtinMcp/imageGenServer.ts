@@ -209,7 +209,8 @@ async function main() {
               ratio: aspectRatio,
               seed,
             });
-            if (generated) return generated;
+            if (!generated) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+            return generated;
           }
           if (process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1') throw new Error('CLOUD_MEDIA_NOT_SELECTED');
         } catch (error) {

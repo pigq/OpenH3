@@ -14,6 +14,7 @@ import {
   type VideoAdapter,
 } from '@/common/chat/document/creation/cloudVideo';
 import { buildVideoForm, createVideoAdapter, validateVideoInput } from './videoAdapters';
+import { validateLegacyAccountInput } from './accountMediaBroker';
 import type {
   AccountMediaBroker,
   AccountGeneration,
@@ -185,39 +186,66 @@ export class CloudVideoService {
     input: AccountGeneration,
     expectedTarget?: MediaTarget
   ) {
-    const requestId = scope.requestId ?? scope.conversationId;
-    const matches = (r: RecordJob) =>
-      'account' in r &&
-      r.job.conversationId === scope.conversationId &&
-      r.job.requestId === requestId &&
-      r.job.submissionId === submissionId;
-    const prior = this.state.jobs.find(matches);
-    if (prior) {
-      await this.accountBroker.verify(runtime);
-      if ('account' in prior) await this.accountBroker.assertAccount(prior.account);
-      return publicJob(prior);
-    }
+    const prior = await this.replayAccount(scope, runtime, submissionId);
+    if (prior) return prior;
+    const selected = this.accountSelection('video', scope);
+    if (
+      expectedTarget &&
+      (!selected || expectedTarget.accountId !== selected.accountId || expectedTarget.modelId !== selected.modelId)
+    )
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     const account = await this.resolveAccount('video', scope, runtime);
     if (
-      input.mode &&
+      (input.mode || expectedTarget) &&
       (!expectedTarget || expectedTarget.accountId !== account.accountId || expectedTarget.modelId !== account.modelId)
     )
       throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
-    const duplicate = this.state.jobs.find(matches);
-    if (duplicate) return publicJob(duplicate);
+    if (!input.mode) validateLegacyAccountInput(input);
+    // A concurrent request may have reserved this identity during account resolution.
+    const duplicate = this.accountJob(scope, submissionId);
+    if (duplicate) {
+      if ('account' in duplicate) await this.accountBroker.assertAccount(duplicate.account);
+      return publicJob(duplicate);
+    }
     const [width, height] = input.size?.split('x').map(Number) ?? [];
+    const { size, seconds, mode, ratio, options } = input;
     return this.startJob(
       {
-        requestId,
+        requestId: scope.requestId ?? scope.conversationId,
         submissionId,
         conversationId: scope.conversationId,
         connectionId: 'account-media',
         model: account.modelId,
         width,
         height,
+        mediaParameters: { size, seconds, mode, ratio, options },
       },
       { account },
       () => this.accountBroker.video(account, input)
+    );
+  }
+  /** Recover a scoped task using its original account, without reading the catalog or attachments. */
+  async replayAccount(
+    scope: AccountScope,
+    runtime: MediaRuntime,
+    submissionId: string
+  ): Promise<CloudVideoJob | undefined> {
+    if (runtime.conversationId !== scope.conversationId) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    await this.accountBroker.verify(runtime);
+    const prior = this.accountJob(scope, submissionId);
+    if (prior) {
+      if ('account' in prior) await this.accountBroker.assertAccount(prior.account);
+      return publicJob(prior);
+    }
+  }
+  private accountJob(scope: AccountScope, submissionId: string): RecordJob | undefined {
+    const requestId = scope.requestId ?? scope.conversationId;
+    return this.state.jobs.find(
+      (r) =>
+        'account' in r &&
+        r.job.conversationId === scope.conversationId &&
+        r.job.requestId === requestId &&
+        r.job.submissionId === submissionId
     );
   }
   saveConnection(raw: CloudVideoConnectionInput): PublicVideoConnection {
@@ -298,7 +326,15 @@ export class CloudVideoService {
   private async startJob(
     identity: Pick<
       CloudVideoJob,
-      'requestId' | 'submissionId' | 'conversationId' | 'connectionId' | 'model' | 'width' | 'height' | 'aspectRatio'
+      | 'requestId'
+      | 'submissionId'
+      | 'conversationId'
+      | 'connectionId'
+      | 'model'
+      | 'width'
+      | 'height'
+      | 'aspectRatio'
+      | 'mediaParameters'
     >,
     route: JobConnection,
     submit: () => Promise<RemoteVideoJob>

@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { accountMediaFetch, hasAccountDefault } from './accountMediaChannel';
+import { accountMediaFetch, desktopMediaContext, hasAccountDefault } from './accountMediaChannel';
 import path from 'node:path';
 import { imageBytesToDataUrl } from '@/common/chat/document/creation/imagesApi';
 import { saveGeneratedImage } from '@/common/chat/imageGenCore';
@@ -37,7 +37,16 @@ export function canCheckAccountDefault(kind: 'image' | 'video') {
     hasAccountDefault(kind)
   );
 }
-async function request(kind: 'image' | 'video' | 'context', payload: Record<string, unknown>) {
+export function canRecoverAccountVideo(): boolean {
+  return (
+    !env('CREATION_REQUEST_ID')?.trim() &&
+    !env('CREATION_KIND')?.trim() &&
+    !env('CREATION_SOURCE')?.trim() &&
+    !!env('CONVERSATION_ID')?.trim() &&
+    !!desktopMediaContext()
+  );
+}
+async function request(kind: 'image' | 'video' | 'context' | 'video-replay', payload: Record<string, unknown>) {
   const conversationId = env('CONVERSATION_ID');
   if (!conversationId) throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
   const requestId = env('CREATION_REQUEST_ID')?.trim() || undefined;
@@ -49,7 +58,7 @@ async function request(kind: 'image' | 'video' | 'context', payload: Record<stri
       'x-openh3-user-id': env('USER_ID') ?? '',
     },
     JSON.stringify({ ...payload, requestId, conversationId, required: !!requestId }),
-    AbortSignal.timeout(kind === 'context' ? 15000 : 310000)
+    AbortSignal.timeout(kind === 'context' || kind === 'video-replay' ? 15000 : 310000)
   );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { error?: unknown };
@@ -207,9 +216,15 @@ export async function accountImage(
   } else {
     if (options?.size || options?.ratio || options?.seed !== undefined)
       throw new Error('CLOUD_MEDIA_OPTION_UNSUPPORTED');
-    response = await request('image', { input: { prompt }, width, height, hasImageReferences: !!imageUris?.length });
+    response = await request('image', {
+      input: { prompt },
+      width,
+      height,
+      hasImageReferences: !!imageUris?.length,
+      expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+    });
   }
-  if (response.status === 204) return undefined;
+  if (response.status === 204) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
   const data = new Uint8Array(await response.arrayBuffer());
   if (data.length > 32 * 1024 * 1024) throw new Error('CLOUD_MEDIA_IMAGE_TOO_LARGE');
   const dataUrl = imageBytesToDataUrl(data, response.headers.get('content-type') ?? undefined);
@@ -266,10 +281,18 @@ export type AccountVideoToolInput = Omit<CloudVideoInput, 'aspectRatio'> & {
   referenceRoles?: AccountMediaRole[];
   audio?: boolean;
 };
+/** Look up an accepted submission before reading a catalog or local image. */
+export async function replayAccountVideo(submissionId: string): Promise<CloudVideoJob | undefined> {
+  const response = await request('video-replay', { submissionId });
+  if (response.status === 204) return;
+  return response.json() as Promise<CloudVideoJob>;
+}
 export async function accountVideo(
   input: AccountVideoToolInput,
   submissionId: string
 ): Promise<CloudVideoJob & { mediaAdjustments?: ReturnType<typeof normalizeAccountMediaInput>['adjustments'] }> {
+  const prior = await replayAccountVideo(submissionId);
+  if (prior) return prior;
   const context = await accountMediaCapabilities('video');
   if (!context) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
   const paths = input.imagePaths ?? [];
@@ -338,11 +361,12 @@ export async function accountVideo(
     const job = (await response.json()) as CloudVideoJob;
     return { ...job, ...(normalized.adjustments.length ? { mediaAdjustments: normalized.adjustments } : {}) };
   }
+  const legacyMode = paths.length ? 'first_frame_to_video' : 'text_to_video';
   if (
-    input.mode !== undefined ||
-    input.referenceRoles !== undefined ||
-    input.audio !== undefined ||
-    input.size !== undefined
+    (input.mode !== undefined && input.mode !== legacyMode) ||
+    (input.referenceRoles !== undefined &&
+      (paths.length > 1 || input.referenceRoles.some((role) => role !== 'first_frame'))) ||
+    input.audio !== undefined
   )
     throw new Error('CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED');
   if ((input.imagePaths?.length ?? 0) > 1)
@@ -354,7 +378,13 @@ export async function accountVideo(
   const reference = input.imagePaths?.[0] ? await firstFrame(input.imagePaths[0]) : undefined;
   const response = await request('video', {
     submissionId,
-    input: { prompt: input.prompt, size: size(input.width, input.height), seconds: input.duration, reference },
+    input: {
+      prompt: input.prompt,
+      size: input.size ?? size(input.width, input.height),
+      seconds: input.duration,
+      reference,
+    },
+    expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
   });
   return response.json() as Promise<CloudVideoJob>;
 }

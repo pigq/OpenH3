@@ -17,6 +17,7 @@ import {
 import { accountMediaFetch, desktopChallenge } from '@/process/services/media/cloud/accountMediaChannel';
 import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
 import { generatedImagePaths } from '@/common/chat/document/creation/toolResults';
+import * as imageGenCore from '@/common/chat/imageGenCore';
 import { buildSpawnEnv } from '../../../../packages/web-host/src/backend-launcher';
 type ToolReply = { content: Array<{ text: string }>; isError?: boolean };
 type Callback = (args: Record<string, unknown>, extra: { signal: AbortSignal }) => Promise<ToolReply>;
@@ -266,6 +267,218 @@ async function fixture(v2?: unknown[]) {
 }
 
 describe('account media selection, execution and artifact delivery', () => {
+  it.each(
+    [1, 2].flatMap((version) =>
+      (['image', 'video'] as const).flatMap((kind) =>
+        (['switch', 'clear'] as const).map((change) => ({ version, kind, change }))
+      )
+    )
+  )('pins ordinary $kind v$version context when the default changes ($change)', async ({ version, kind, change }) => {
+    const f = await fixture(
+      version === 2
+        ? [
+            { model_id: 'img-fixture', display_name: 'Image', kind: 'image', modes: ['text_to_image'] },
+            { model_id: 'vid-fixture', display_name: 'Video', kind: 'video', modes: ['text_to_video'] },
+          ]
+        : undefined
+    );
+    const target = kind === 'image' ? f.ref : f.vid;
+    f.service().setAccountDefault(kind, target);
+    const original = f.service().accountBroker.catalog.bind(f.service().accountBroker);
+    vi.spyOn(f.service().accountBroker, 'catalog').mockImplementationOnce(async (selected) => {
+      const catalog = await original(selected);
+      f.service().setAccountDefault(kind, change === 'clear' ? null : { ...target, modelId: 'other-model' });
+      return catalog;
+    });
+    await expect(
+      kind === 'image'
+        ? accountImage('keep the selected model')
+        : accountVideo({ prompt: 'keep the selected model' }, randomUUID())
+    ).rejects.toThrow('CLOUD_MEDIA_SELECTION_CHANGED');
+    expect(f.upstream).toHaveLength(0);
+  });
+  it('does not fall through to a configured image provider after the account default is cleared', async () => {
+    const f = await fixture([
+      { model_id: 'img-fixture', display_name: 'Image', kind: 'image', modes: ['text_to_image'] },
+    ]);
+    await import('@/process/resources/builtinMcp/imageGenServer');
+    vi.stubEnv('OPENH3_IMG_PLATFORM', 'openai');
+    vi.stubEnv('OPENH3_IMG_MODEL', 'byok-image');
+    vi.stubEnv('OPENH3_IMG_API_KEY', 'synthetic-key');
+    const byok = vi
+      .spyOn(imageGenCore, 'executeImageGeneration')
+      .mockResolvedValue({ success: true, text: 'unexpected fallback' });
+    f.service().setAccountDefault('image', f.ref);
+    const original = f.service().accountBroker.catalog.bind(f.service().accountBroker);
+    vi.spyOn(f.service().accountBroker, 'catalog').mockImplementationOnce(async (target) => {
+      const catalog = await original(target);
+      f.service().setAccountDefault('image', null);
+      return catalog;
+    });
+    const result = await invoke('openh3_image_generation', { prompt: 'selected account image' });
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_MEDIA_SELECTION_CHANGED') }],
+    });
+    expect(byok).not.toHaveBeenCalled();
+    expect(f.upstream).toHaveLength(0);
+  });
+  it('stops the selected account image callback if the default clears before the context request resolves', async () => {
+    const f = await fixture();
+    await import('@/process/resources/builtinMcp/imageGenServer');
+    vi.stubEnv('OPENH3_IMG_PLATFORM', 'openai');
+    vi.stubEnv('OPENH3_IMG_MODEL', 'byok-image');
+    vi.stubEnv('OPENH3_IMG_API_KEY', 'synthetic-key');
+    const byok = vi
+      .spyOn(imageGenCore, 'executeImageGeneration')
+      .mockResolvedValue({ success: true, text: 'unexpected fallback' });
+    f.service().setAccountDefault('image', f.ref);
+    const original = f.service().accountSelection.bind(f.service());
+    vi.spyOn(f.service(), 'accountSelection').mockImplementationOnce((kind, scope) => {
+      f.service().setAccountDefault('image', null);
+      return original(kind, scope);
+    });
+    const reply = await invoke('openh3_image_generation', { prompt: 'keep account route' });
+    expect(reply).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_MEDIA_SELECTION_CHANGED') }],
+    });
+    expect(byok).not.toHaveBeenCalled();
+    expect(f.upstream).toHaveLength(0);
+    expect(await accountImage('initially unselected')).toBeUndefined();
+  });
+  it.each([false, true])(
+    'recovers the durable original video before catalog or attachment processing (cleared default: %s)',
+    async (cleared) => {
+      const f = await fixture();
+      f.service().setAccountDefault('video', f.vid);
+      const submissionId = randomUUID();
+      const original = await accountVideo({ prompt: 'original', duration: 8, width: 1280, height: 720 }, submissionId);
+      f.reload();
+      if (cleared) f.service().setAccountDefault('video', null);
+      const catalog = vi.spyOn(f.service().accountBroker, 'catalog').mockRejectedValue(new Error('catalog offline'));
+      const replay = await accountVideo(
+        { prompt: 'changed retry', duration: 4, imagePaths: ['missing.png'] },
+        submissionId
+      );
+      expect(replay).toMatchObject({
+        id: original.id,
+        model: f.vid.modelId,
+        mediaParameters: { size: '1280x720', seconds: 8 },
+      });
+      expect(catalog).not.toHaveBeenCalled();
+      expect(f.upstream).toHaveLength(1);
+      expect(JSON.stringify(replay)).not.toMatch(/original|changed retry|private-remote-receipt|grant-subject/);
+      vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'revoked');
+      await expect(accountVideo({ prompt: 'recover' }, submissionId)).rejects.toThrow('CLOUD_MEDIA_RUNTIME_REQUIRED');
+      vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'valid');
+      f.relogin();
+      await expect(accountVideo({ prompt: 'recover' }, submissionId)).rejects.toThrow('CLOUD_MEDIA_ACCOUNT_CHANGED');
+      expect(f.upstream).toHaveLength(1);
+    }
+  );
+  it('recovers a video from the tool callback after clearing its ordinary default', async () => {
+    const f = await fixture();
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    f.service().setAccountDefault('video', f.vid);
+    const submissionId = randomUUID();
+    const original = await accountVideo({ prompt: 'accepted' }, submissionId);
+    f.service().setAccountDefault('video', null);
+    const catalog = vi.spyOn(f.service().accountBroker, 'catalog').mockRejectedValue(new Error('catalog offline'));
+    const reply = await invoke('openh3_cloud_video_generate', { input: { prompt: 'recover' }, submissionId });
+    expect(reply.isError).not.toBe(true);
+    expect(JSON.parse(reply.content[0].text).job.id).toBe(original.id);
+    expect(catalog).not.toHaveBeenCalled();
+    expect(f.upstream).toHaveLength(1);
+  });
+  it.each([
+    { mode: 'text_to_video' as const, imagePaths: [], referenceRoles: [] },
+    { mode: 'first_frame_to_video' as const, imagePaths: ['first.png'], referenceRoles: ['first_frame' as const] },
+    { mode: undefined, imagePaths: ['first.png'], referenceRoles: ['first_frame' as const] },
+  ])('translates representable v1 video roles and mode ($mode)', async (input) => {
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    fs.writeFileSync(path.join(f.workspace, 'first.png'), f.firstFrame);
+    const result = await accountVideo({ prompt: 'legacy compatible', ...input }, randomUUID());
+    expect(result.status).toBe('queued');
+    expect(f.upstream).toEqual([
+      {
+        prompt: 'legacy compatible',
+        model: f.vid.modelId,
+        binding: 'grant-subject',
+        ...(input.imagePaths.length
+          ? { reference: { mime_type: 'image/png', data: f.firstFrame.toString('base64') } }
+          : {}),
+      },
+    ]);
+  });
+  it('rejects v1 roles or modes that would discard or reinterpret attachments', async () => {
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    for (const input of [
+      { mode: 'text_to_video' as const, imagePaths: ['first.png'] },
+      { mode: 'first_frame_to_video' as const, imagePaths: [] },
+      { imagePaths: ['first.png'], referenceRoles: ['last_frame' as const] },
+      { imagePaths: ['first.png'], referenceRoles: ['reference' as const] },
+      { imagePaths: ['first.png', 'last.png'], referenceRoles: ['first_frame' as const, 'last_frame' as const] },
+    ])
+      await expect(accountVideo({ prompt: 'keep roles', ...input }, randomUUID())).rejects.toThrow(
+        'CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED'
+      );
+    expect(f.upstream).toHaveLength(0);
+  });
+  it('advertises account inputs when an ordinary account default exists at registration', async () => {
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    vi.resetModules();
+    registered.clear();
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    const schema = z.object(toolSchemas.get('openh3_cloud_video_generate')!);
+    expect(
+      schema.safeParse({
+        submissionId: randomUUID(),
+        input: { prompt: 'ordinary account', mode: 'text_to_video', duration: 3600 },
+      }).success
+    ).toBe(true);
+  });
+  it('accepts account mode after an ordinary default is selected without restarting the registered tool', async () => {
+    const f = await fixture();
+    vi.resetModules();
+    registered.clear();
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    const schema = z.object(toolSchemas.get('openh3_cloud_video_generate')!);
+    f.service().setAccountDefault('video', f.vid);
+    const input = schema.parse({
+      submissionId: randomUUID(),
+      input: { prompt: 'newly selected', mode: 'text_to_video' },
+    });
+    const reply = await invoke('openh3_cloud_video_generate', input);
+    expect(reply.isError).not.toBe(true);
+    expect(f.upstream).toEqual([{ prompt: 'newly selected', model: f.vid.modelId, binding: 'grant-subject' }]);
+  });
+  it.each(['5000x3000', '1280x4097', '0x720', 'named-size'])(
+    'rejects invalid legacy size %s before reserving its submission identity',
+    async (size) => {
+      const f = await fixture();
+      f.service().setAccountDefault('video', f.vid);
+      const submissionId = randomUUID();
+      const input = { conversationId: f.conversationId, submissionId, input: { prompt: 'size check', size } };
+      const rejected = await f.rawApi('video', JSON.stringify(input));
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED' });
+      expect(f.persisted()).not.toContain(submissionId);
+      expect(f.upstream).toHaveLength(0);
+      const corrected = await f.rawApi(
+        'video',
+        JSON.stringify({ ...input, input: { ...input.input, size: '1280x720' } })
+      );
+      expect(corrected.status).toBe(202);
+      expect(await corrected.json()).toMatchObject({ status: 'queued', width: 1280, height: 720 });
+      expect(f.upstream).toEqual([
+        { prompt: 'size check', size: '1280x720', model: f.vid.modelId, binding: 'grant-subject' },
+      ]);
+    }
+  );
   it.each([
     ['image', 24],
     ['video', 32],

@@ -75,6 +75,14 @@ export type CloudVideoJob = {
   remoteId?: string;
   submissionUncertain?: boolean;
   error?: string;
+  /** Public values accepted for an account job, retained for submission recovery. */
+  mediaParameters?: {
+    size?: string;
+    seconds?: number;
+    mode?: string;
+    ratio?: string;
+    options?: { seed?: number; audio?: boolean };
+  };
   createdAt: string;
 };
 export type RemoteVideoJob = {

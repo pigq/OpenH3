@@ -23,6 +23,8 @@ import {
   accountCreationSelected,
   accountVideo,
   canCheckAccountDefault,
+  canRecoverAccountVideo,
+  replayAccountVideo,
   accountMediaCapabilities,
   accountMediaDescription,
   ACCOUNT_MEDIA_AGENT_RULES,
@@ -318,22 +320,29 @@ function managedH3Selected(): boolean {
 }
 
 function registerCloudVideoTools(server: McpServer) {
-  const accountInput = process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1' || accountCreationSelected('video');
-  const inputSchema = cloudVideoInputSchema.extend({
-    duration: z.number().finite().positive().max(3600).optional(),
-    imagePaths: z.array(z.string().min(1)).max(9).default([]),
-    aspectRatio: z.string().min(1).max(32).optional(),
-    size: z.string().min(1).max(256).optional(),
-    mode: z
-      .enum(['text_to_video', 'first_frame_to_video', 'first_last_frame_to_video', 'multi_reference_video'])
-      .optional(),
-    referenceRoles: z
-      .array(z.enum(['first_frame', 'last_frame', 'reference']))
-      .max(9)
-      .optional(),
-    audio: z.boolean().optional(),
-  });
-  const accountGuide = ACCOUNT_MEDIA_AGENT_RULES;
+  const manualInput =
+    envValue('OPENH3_CREATION_SOURCE', 'AIONUI_CREATION_SOURCE') === 'cloud' &&
+    envValue('OPENH3_CREATION_KIND', 'AIONUI_CREATION_KIND') === 'video' &&
+    !accountCreationSelected('video');
+  // Ordinary chats may acquire an account default while this MCP process lives.
+  const accountInput = process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1' || !manualInput;
+  const inputSchema = accountInput
+    ? cloudVideoInputSchema.extend({
+        duration: z.number().finite().positive().max(3600).optional(),
+        imagePaths: z.array(z.string().min(1)).max(9).default([]),
+        aspectRatio: z.string().min(1).max(32).optional(),
+        size: z.string().min(1).max(256).optional(),
+        mode: z
+          .enum(['text_to_video', 'first_frame_to_video', 'first_last_frame_to_video', 'multi_reference_video'])
+          .optional(),
+        referenceRoles: z
+          .array(z.enum(['first_frame', 'last_frame', 'reference']))
+          .max(9)
+          .optional(),
+        audio: z.boolean().optional(),
+      })
+    : cloudVideoInputSchema;
+  const accountGuide = accountInput ? ACCOUNT_MEDIA_AGENT_RULES : '';
   registerProductTool(
     server,
     'openh3_account_video_capabilities',
@@ -349,7 +358,7 @@ function registerCloudVideoTools(server: McpServer) {
   );
   const inputGuide = accountInput
     ? 'Generate a video using the selected account model. Send the prompt, optional whole seconds as duration, and width and height together for a specific size. Pass all attached workspace image paths in order and explicit referenceRoles or mode when the user specifies first/last/reference roles. Read the current model catalog for its limits.'
-    : 'Generate a cloud video using the connection selected in the client. Provide prompt, optional duration/width/height/seed, and ordered absolute imagePaths. H3 supports text, first frame or first+last frame (at most two images); deployed H3 does not support Ref2VA, video or audio inputs. H3 defaults to 4.4 seconds and 24fps; explicit sizes require short side 768 and multiples of 32. Direct OpenAI video connections support one image and seconds/size. Account models follow their capability catalog.';
+    : 'Generate a cloud video using the connection selected in the client. Provide prompt, optional duration/width/height/seed, and ordered absolute imagePaths. H3 supports text, first frame or first+last frame (at most two images); deployed H3 does not support Ref2VA, video or audio inputs. H3 defaults to 4.4 seconds and 24fps; explicit sizes require short side 768 and multiples of 32. Direct OpenAI video connections support one image and seconds/size.';
   const generation = registerProductTool(
     server,
     'openh3_cloud_video_generate',
@@ -369,23 +378,27 @@ function registerCloudVideoTools(server: McpServer) {
     async ({ input, submissionId }) => {
       try {
         const account = accountCreationSelected('video') || canCheckAccountDefault('video');
+        const recovered = !account && canRecoverAccountVideo() ? await replayAccountVideo(submissionId) : undefined;
         if (
           accountCreationSelected('video') &&
           !envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID')?.trim()
         )
           throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
         if (
+          !recovered &&
           !account &&
           (envValue('OPENH3_CREATION_SOURCE', 'AIONUI_CREATION_SOURCE') !== 'cloud' ||
             envValue('OPENH3_CREATION_KIND', 'AIONUI_CREATION_KIND') !== 'video')
         )
           throw new Error('CLOUD_VIDEO_NOT_SELECTED');
-        const job = account
-          ? await accountVideo(input, submissionId)
-          : ((await call(
-              '/api/cloud-video/jobs',
-              jsonRequest({ requestId: creationRequestId(), submissionId, input })
-            )) as CloudVideoJob);
+        const job =
+          recovered ??
+          (account
+            ? await accountVideo(input, submissionId)
+            : ((await call(
+                '/api/cloud-video/jobs',
+                jsonRequest({ requestId: creationRequestId(), submissionId, input })
+              )) as CloudVideoJob));
         return toolResult({
           cloudVideoJobId: job.id,
           job,
@@ -431,6 +444,7 @@ function registerCloudVideoTools(server: McpServer) {
     }
   );
   return () => {
+    if (!accountInput) return;
     void accountMediaDescription('video')
       .then((description) =>
         generation.updateDescription(

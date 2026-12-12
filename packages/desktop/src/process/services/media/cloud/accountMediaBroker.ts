@@ -65,6 +65,19 @@ export const generationSchema = z
   })
   .strict();
 export type AccountGeneration = z.infer<typeof generationSchema>;
+
+/** Validate legacy inputs before reserving a durable submission identity. */
+export function validateLegacyAccountInput(input: AccountGeneration): void {
+  if (
+    input.references !== undefined ||
+    input.ratio !== undefined ||
+    input.options !== undefined ||
+    (input.size !== undefined &&
+      (!/^[1-9]\d{0,3}x[1-9]\d{0,3}$/.test(input.size) ||
+        input.size.split('x').some((dimension) => Number(dimension) > 4096)))
+  )
+    throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
+}
 const receipt = z.object({
   job_id: z.string().min(1),
   status: z.enum(['queued', 'in_progress', 'completed', 'failed']),
@@ -250,13 +263,7 @@ export class AccountMediaBroker {
     input: AccountGeneration
   ): Promise<AccountGeneration> {
     if (!input.mode) {
-      if (
-        input.references !== undefined ||
-        input.ratio !== undefined ||
-        input.options !== undefined ||
-        (input.size !== undefined && !/^[1-9]\d{0,3}x[1-9]\d{0,3}$/.test(input.size))
-      )
-        throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
+      validateLegacyAccountInput(input);
       return input;
     }
     if (input.reference !== undefined) throw new Error('CLOUD_MEDIA_INPUT_INVALID');
