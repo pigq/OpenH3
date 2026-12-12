@@ -110,6 +110,13 @@ afterEach(() => {
 });
 
 describe('generic ComfyUI MCP tools', () => {
+  it('states the checking deadline applies to account submissions only', () => {
+    for (const name of ['openh3_cloud_video_recover', 'openh3_cloud_video_generate']) {
+      const description = registered.get(name)!.description;
+      expect(description).toMatch(/account.*310 seconds/i);
+      expect(description).toMatch(/manual.*managed.*job ID/i);
+    }
+  });
   it('advertises only supported manual cloud connection input fields', async () => {
     vi.stubEnv('OPENH3_CREATION_SOURCE', 'cloud');
     vi.stubEnv('OPENH3_CREATION_KIND', 'video');

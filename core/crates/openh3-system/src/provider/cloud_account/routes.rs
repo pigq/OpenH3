@@ -1,6 +1,6 @@
 //! Strict local transport boundary. Never log rejected input or upstream bodies.
 #![allow(clippy::disallowed_types)]
-use super::{CloudAccountError, state::CloudAccountRouterState};
+use super::{CloudAccountError, VideoSubmissionError, state::CloudAccountRouterState};
 use axum::{
     Json, Router,
     body::to_bytes,
@@ -328,6 +328,22 @@ fn result<T: Serialize>(value: Result<T, CloudAccountError>) -> Response {
         }
     }
 }
+fn video_result(value: Result<CloudMediaJob, VideoSubmissionError>) -> Response {
+    match value {
+        Ok(job) => result(Ok(job)),
+        Err(VideoSubmissionError::Dispatched(error)) => result::<()>(Err(error)),
+        Err(VideoSubmissionError::Uncertain) => failure(StatusCode::BAD_GATEWAY, "CLOUD_VIDEO_SUBMISSION_UNCERTAIN"),
+        Err(VideoSubmissionError::NotSent(error)) => {
+            let mut response = result::<()>(Err(error));
+            response.headers_mut().insert(
+                "x-openh3-video-submission",
+                header::HeaderValue::from_static("not-sent"),
+            );
+            response
+        }
+    }
+}
+
 async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request) -> Response {
     let Some(user) = request.extensions().get::<CurrentUser>() else {
         return failure(StatusCode::UNAUTHORIZED, "LOCAL_AUTH_REQUIRED");
@@ -417,8 +433,8 @@ async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request
             Err(error) => result::<()>(Err(error)),
         },
         "cloud.media-video" => match decode(&body) {
-            Ok(CloudMediaVideoSubmission::V1(input)) => result(service.create_video(&owner, input).await),
-            Ok(CloudMediaVideoSubmission::V2(input)) => result(service.create_video_v2(&owner, input).await),
+            Ok(CloudMediaVideoSubmission::V1(input)) => video_result(service.create_video(&owner, input).await),
+            Ok(CloudMediaVideoSubmission::V2(input)) => video_result(service.create_video_v2(&owner, input).await),
             Err(error) => result::<()>(Err(error)),
         },
         "cloud.media-status" => call!(video_status),

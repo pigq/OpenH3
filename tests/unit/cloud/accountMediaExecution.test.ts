@@ -179,6 +179,8 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
   const csrf = 'f'.repeat(64);
   const receipt = { job_id: 'private-remote-receipt', status: 'queued' };
   const upstream: unknown[] = [];
+  let videoReply: (() => Response) | undefined;
+  let beforeDispatch = false;
   const success = (data: unknown) => Response.json({ success: true, data });
   const broker = new AccountMediaBroker(
     () => ({ port: 11, capability: 'media-only' }),
@@ -229,8 +231,8 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
         return new Response(firstFrame, { headers: { 'content-type': 'image/png' } });
       }
       if (route.endsWith('/video')) {
-        upstream.push(body);
-        return success(receipt);
+        if (!beforeDispatch) upstream.push(body);
+        return videoReply?.() ?? success(receipt);
       }
       expect(body.job_id).toBe(receipt.job_id);
       if (route.endsWith('/status')) {
@@ -330,6 +332,10 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
     relogin: () => {
       currentGrant = 'fresh-grant-for-same-subject';
     },
+    onVideo: (reply: () => Response, preDispatch = false) => {
+      videoReply = reply;
+      beforeDispatch = preDispatch;
+    },
     statusReads: () => statusReads,
     setCreation: (value: unknown) => {
       creation = value;
@@ -377,6 +383,190 @@ describe('account media selection, execution and artifact delivery', () => {
       expect(result.instruction).toMatch(/new user request/i);
       expect(reply.content[0].text).not.toMatch(/cloudVideoJobId|jobId|"job"|wait|pending/i);
     };
+
+    it.each([
+      [401, 'CLOUD_AUTH_REQUIRED'],
+      [409, 'CLOUD_CONFLICT'],
+      [502, 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN'],
+      [502, 'CLOUD_PROTOCOL'],
+      [422, 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'],
+    ] as const)('preserves the original identity on a post-dispatch %s %s', async (status, code) => {
+      const f = await setup();
+      f.onVideo(() => Response.json({ code }, { status }));
+      const first = await f.generate();
+      const original = JSON.parse(first.content[0].text).job;
+      expect(f.upstream).toEqual([expect.objectContaining({ model: f.vid.modelId })]);
+      const uncertain = status !== 422;
+      expect(original).toMatchObject({ status: 'failed', stage: 'failed', submissionUncertain: uncertain });
+      expect(JSON.parse(f.persisted()).jobs[0].job.submissionUncertain).toBe(uncertain);
+      f.reload();
+      const recovered = await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+      const replay = await f.generate(f.submissionId.toUpperCase());
+      const snapshot = await f.status(original.id);
+      for (const reply of [first, recovered, replay, snapshot]) {
+        const data = JSON.parse(reply.content[0].text);
+        expect(data).toMatchObject({
+          cloudVideoJobId: original.id,
+          job: { id: original.id, submissionUncertain: uncertain },
+          stopPolling: true,
+          automaticRetryAllowed: false,
+        });
+        if (uncertain) {
+          expect(data.instruction).toMatch(/may have (received|accepted)/i);
+          expect(data.instruction).toMatch(/do not resubmit/i);
+          expect(data.instruction).not.toMatch(/new (request|generation|submissionId)/i);
+        }
+      }
+      await f.service().poll();
+      expect(f.statusReads()).toBe(0);
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it.each([
+      [401, 'CLOUD_AUTH_REQUIRED'],
+      [409, 'CLOUD_CONFLICT'],
+      [503, 'CLOUD_TRANSPORT'],
+    ] as const)(
+      'honors verified Core pre-dispatch rejection %s without charging or reusing the identity',
+      async (status, reason) => {
+        const f = await setup();
+        f.onVideo(
+          () => Response.json({ code: reason }, { status, headers: { 'x-openh3-video-submission': 'not-sent' } }),
+          true
+        );
+        expectNotSent(await f.generate(), reason);
+        f.reload();
+        expectNotSent(await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId }), reason);
+        expectNotSent(await f.generate(), reason);
+        expect(f.upstream).toHaveLength(0);
+        expect(f.statusReads()).toBe(0);
+      }
+    );
+
+    it('keeps the paid outcome unknown when the original grant disappears during the POST', async () => {
+      const f = await setup();
+      f.onVideo(() => {
+        expect(f.upstream).toHaveLength(1);
+        f.relogin();
+        return Response.json({ code: 'CLOUD_CONFLICT' }, { status: 409 });
+      });
+      const first = JSON.parse((await f.generate()).content[0].text);
+      expect(first.job.submissionUncertain).toBe(true);
+      f.reload();
+      expect(JSON.parse(f.persisted()).jobs[0].job).toMatchObject({ id: first.job.id, submissionUncertain: true });
+      for (const reply of [
+        await f.generate(),
+        await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId }),
+      ]) {
+        expect(reply.content[0].text).toContain('CLOUD_MEDIA_ACCOUNT_CHANGED');
+        expect(reply.content[0].text).not.toContain(first.job.id);
+      }
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it('uses exact historical case and refuses an ambiguous submission after an upgrade', async () => {
+      const f = await setup();
+      const lower = 'adba6070-cfa6-4555-b20a-a90ccee935cb';
+      const upper = lower.toUpperCase();
+      const mixed = 'A' + lower.slice(1);
+      const first = JSON.parse((await f.generate(lower)).content[0].text).job;
+      const read = (submissionId: string) => invoke('openh3_cloud_video_recover', { submissionId });
+      expect(JSON.parse((await read(upper)).content[0].text).job.id).toBe(first.id);
+      f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+      const second = JSON.parse((await f.generate()).content[0].text).job;
+      const legacy = JSON.parse(f.persisted());
+      legacy.jobs[1].job.submissionId = upper;
+      legacy.jobs[1].job.remoteId = 'other-remote-receipt';
+      fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(legacy));
+      f.reload();
+      for (const [id, job] of [
+        [upper, second],
+        [lower, first],
+      ] as const) {
+        for (const reply of [await read(id), await f.generate(id), await f.status(job.id)]) {
+          expect(JSON.parse(reply.content[0].text).job).toMatchObject({
+            id: job.id,
+            model: job.model,
+            submissionId: id,
+          });
+        }
+      }
+      for (const reply of [await read(mixed), await f.generate(mixed)]) {
+        expect(reply.isError).toBe(true);
+        expect(reply.content[0].text).toContain('CLOUD_VIDEO_SUBMISSION_AMBIGUOUS');
+        expect(reply.content[0].text).toContain('openh3_cloud_video_status');
+        expect(reply.content[0].text).not.toContain(first.id);
+        expect(reply.content[0].text).not.toContain(second.id);
+      }
+      f.reload();
+      expect((await f.replay(upper))?.id).toBe(second.id);
+      expect(JSON.parse(f.persisted()).jobs).toHaveLength(2);
+      expect(f.upstream).toEqual([
+        expect.objectContaining({ model: f.vid.modelId }),
+        expect.objectContaining({ model: 'other-video' }),
+      ]);
+    });
+
+    it.each([
+      'CLOUD_MEDIA_DEFAULT_INVALID',
+      'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
+      'CLOUD_VIDEO_GENERATION_FAILED',
+      'CLOUD_CONFLICT',
+    ])('recovers only a known historical receipt write failure (%s)', async (error) => {
+      const f = await setup();
+      const original = JSON.parse((await f.generate()).content[0].text).job;
+      const legacy = JSON.parse(f.persisted());
+      const localFailure = ['CLOUD_MEDIA_DEFAULT_INVALID', 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN'].includes(error);
+      Object.assign(legacy.jobs[0].job, {
+        status: 'failed',
+        stage: 'failed',
+        submissionUncertain: localFailure,
+        error,
+      });
+      fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(legacy));
+      f.reload();
+      const status = vi.spyOn(f.service().accountBroker, 'status');
+      await f.service().poll();
+      f.reload();
+      await f.service().poll();
+      const recovered = JSON.parse(
+        (await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId })).content[0].text
+      );
+      expect(recovered.job).toMatchObject({ id: original.id, status: localFailure ? 'succeeded' : 'failed' });
+      expect(recovered.job.submissionUncertain).toBeFalsy();
+      expect(status).toHaveBeenCalledTimes(localFailure ? 1 : 0);
+      if (localFailure)
+        expect(status).toHaveBeenCalledWith(
+          expect.objectContaining({ modelId: f.vid.modelId }),
+          'private-remote-receipt'
+        );
+      expect(f.statusReads()).toBe(localFailure ? 1 : 0);
+      expect(JSON.parse((await f.generate()).content[0].text).job.id).toBe(original.id);
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it.each([
+      'CLOUD_CONFLICT',
+      'CLOUD_AUTH_REQUIRED',
+      'CLOUD_MEDIA_HTTP_401',
+      'CLOUD_MEDIA_HTTP_409',
+      'CLOUD_VIDEO_HTTP_401',
+      'CLOUD_VIDEO_HTTP_409',
+    ])('protects a historical interrupted POST with no receipt (%s)', async (error) => {
+      const f = await setup();
+      const original = JSON.parse((await f.generate()).content[0].text).job;
+      const legacy = JSON.parse(f.persisted());
+      Object.assign(legacy.jobs[0].job, { status: 'failed', stage: 'failed', submissionUncertain: false, error });
+      delete legacy.jobs[0].job.remoteId;
+      fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(legacy));
+      f.reload();
+      await f.service().poll();
+      f.reload();
+      expect(await f.replay()).toMatchObject({ id: original.id, submissionUncertain: true, status: 'failed' });
+      expect(JSON.parse((await f.generate()).content[0].text).job.id).toBe(original.id);
+      expect(f.statusReads()).toBe(0);
+      expect(f.upstream).toHaveLength(1);
+    });
 
     it.each(['delayed handshake', 'pending then replay', 'accepted', 'lost receipt'])(
       'keeps one identity across real MCP process replacement (%s)',
@@ -1974,6 +2164,11 @@ describe('account media selection, execution and artifact delivery', () => {
       const rejected = await f.rawApi('video', JSON.stringify(input));
       expect(rejected.status).toBe(400);
       expect(await rejected.json()).toMatchObject({ error: 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED' });
+      await import('@/process/resources/builtinMcp/videoMediaServer');
+      const invalid = await invoke('openh3_cloud_video_generate', { submissionId, input: input.input });
+      expect(invalid.content[0].text).toContain('CLOUD_MEDIA_SIZE_UNSUPPORTED');
+      expect(invalid.content[0].text).toContain('same submissionId');
+      expect(invalid.content[0].text).not.toMatch(/still attached|compatible model/i);
       expect(f.persisted()).not.toContain(submissionId);
       expect(f.upstream).toHaveLength(0);
       const corrected = await f.rawApi(
@@ -2457,6 +2652,25 @@ describe('account media selection, execution and artifact delivery', () => {
       const result = await recover();
       expect(JSON.parse(result.content[0].text).cloudVideoJobId).toBe(accepted.id);
       expect(result.content[0].text).not.toContain('private');
+      const file = path.join(
+        path.dirname(JSON.parse(process.env.OPENH3_DESKTOP_MEDIA_CONTEXT!).defaultsFile),
+        'cloud-video.json'
+      );
+      const legacy = JSON.parse(f.persisted());
+      const lower = 'adba6070-cfa6-4555-b20a-a90ccee935cb';
+      const duplicate = structuredClone(legacy.jobs[0]);
+      duplicate.job.id = randomUUID();
+      duplicate.job.submissionId = lower.toUpperCase();
+      legacy.jobs[0].job.submissionId = lower;
+      legacy.jobs.push(duplicate);
+      fs.writeFileSync(file, JSON.stringify(legacy));
+      f.reload();
+      const byCase = (id: string) => invoke('openh3_cloud_video_recover', { submissionId: id });
+      expect(JSON.parse((await byCase(lower.toUpperCase())).content[0].text).job.id).toBe(duplicate.job.id);
+      expect((await byCase('A' + lower.slice(1))).content[0].text).toContain('CLOUD_VIDEO_SUBMISSION_AMBIGUOUS');
+      legacy.jobs[0].job.submissionId = submissionId;
+      fs.writeFileSync(file, JSON.stringify(legacy));
+      f.reload();
       f.setCreation({ ...creation, requestId: randomUUID() });
       expect((await recover()).content[0].text).toContain('CLOUD_VIDEO_SCOPE_MISMATCH');
       f.setCreation({ ...creation, id: 'cloud-video:' + randomUUID() });

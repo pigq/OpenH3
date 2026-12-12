@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { validLegacyVideoSize, VideoSubmissionNotice, withdrawalReason } from './videoSubmission';
 import { verifiedLoopbackFetch } from './accountMediaChannel';
 import type { RemoteVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import {
@@ -72,9 +73,7 @@ export function validateLegacyAccountInput(input: AccountGeneration): void {
     input.references !== undefined ||
     input.ratio !== undefined ||
     input.options !== undefined ||
-    (input.size !== undefined &&
-      (!/^[1-9]\d{0,3}x[1-9]\d{0,3}$/.test(input.size) ||
-        input.size.split('x').some((dimension) => Number(dimension) > 4096)))
+    !validLegacyVideoSize(input.size)
   )
     throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
 }
@@ -187,6 +186,11 @@ export class AccountMediaBroker {
       const error: unknown = await response.json().catch((): null => null);
       const e = error as { code?: unknown; error?: { code?: unknown } } | null;
       const code = e?.code ?? e?.error?.code;
+      // Only the authenticated Core can attest that dispatch never started.
+      if (path === 'media/video' && response.headers.get('x-openh3-video-submission') === 'not-sent') {
+        const reason = withdrawalReason.safeParse(code).data ?? 'CLOUD_VIDEO_WITHDRAWN';
+        throw new VideoSubmissionNotice({ state: 'not_sent', reason });
+      }
       throw Object.assign(
         new Error(
           typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : `CLOUD_MEDIA_HTTP_${response.status}`

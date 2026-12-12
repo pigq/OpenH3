@@ -153,6 +153,25 @@ describe('persistent cloud video jobs', () => {
     await resumed.poll();
     expect(factory).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'http://server/v1', apiKey: 'secret' }));
   });
+  it('preserves distinct historical manual jobs and never resolves ambiguous case by insertion order', async () => {
+    const { root, service, options, adapter } = fixture();
+    const lower = 'adba6070-cfa6-4555-b20a-a90ccee935cb',
+      upper = lower.toUpperCase();
+    const first = await service.submit('request', { prompt: 'a' }, lower);
+    const second = await service.submit('request', { prompt: 'b' }, 'another');
+    service.close();
+    const file = path.join(root, 'cloud-video.json');
+    const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+    legacy.jobs[1].job.submissionId = upper;
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    const restored = new CloudVideoService(options);
+    expect((await restored.submit('request', { prompt: 'b' }, upper)).id).toBe(second.id);
+    expect((await restored.submit('request', { prompt: 'a' }, lower)).id).toBe(first.id);
+    await expect(restored.submit('request', { prompt: 'ambiguous' }, 'A' + lower.slice(1))).rejects.toThrow(
+      'CLOUD_VIDEO_SUBMISSION_AMBIGUOUS'
+    );
+    expect(adapter.submit).toHaveBeenCalledTimes(2);
+  });
   it('supports a later generation in the same conversation with a distinct submission identity', async () => {
     const { service, adapter } = fixture();
     const first = await service.submit('request', { prompt: 'fox' }, 'first');

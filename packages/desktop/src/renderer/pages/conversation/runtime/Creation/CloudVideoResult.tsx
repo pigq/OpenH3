@@ -39,8 +39,9 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
     }
   );
   const active = job && ['queued', 'running'].includes(job.status);
-  const failureLabel =
-    job?.error === 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'
+  const failureLabel = error
+    ? 'conversation.h3Activity.disconnected'
+    : job?.error === 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'
       ? 'guid.creation.accountInputUnsupported'
       : job?.error === 'CLOUD_MEDIA_MODEL_UNAVAILABLE'
         ? 'guid.creation.accountModelUnavailable'
@@ -80,7 +81,11 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
     >
       <div role='status'>
         {t('guid.creation.cloudVideo')} · {job?.model} ·{' '}
-        {stage ? t(`guid.creation.cloudVideoSetup.stages.${stage}`) : t('conversation.h3Activity.loading')}
+        {job?.submissionUncertain || error
+          ? t('acp.status.unknown')
+          : stage
+            ? t(`guid.creation.cloudVideoSetup.stages.${stage}`)
+            : t('conversation.h3Activity.loading')}
       </div>
       {active && (
         <>
@@ -108,7 +113,7 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
       )}
       {job?.submissionUncertain && <Alert type='warning' content={t('guid.creation.cloudVideoSetup.uncertain')} />}
       {(job?.error || error) && !job?.submissionUncertain && (
-        <Alert type={active ? 'warning' : 'error'} content={t(failureLabel)} />
+        <Alert type={active || error ? 'warning' : 'error'} content={t(failureLabel)} />
       )}
       {job?.status === 'succeeded' && (
         <video

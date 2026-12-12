@@ -1,4 +1,5 @@
 //! Grant-bound media catalog, inference, and resumable video job handles.
+use super::super::VideoSubmissionError;
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -284,20 +285,24 @@ impl CloudAccountService {
             .into()
     }
 
-    pub async fn create_video(&self, owner: &str, input: CloudMediaVideoRequest) -> Result<CloudMediaJob> {
+    pub async fn create_video(
+        &self,
+        owner: &str,
+        input: CloudMediaVideoRequest,
+    ) -> std::result::Result<CloudMediaJob, VideoSubmissionError> {
         let _slot = self.transfer_slot()?;
         let model = input.model;
         let mut body = media_body(model.clone(), input.prompt, input.size, false)?;
         if let Some(seconds) = input.seconds {
             if !(1..=3600).contains(&seconds) {
-                return Err(Error::Input);
+                return Err(Error::Input.into());
             }
             body["seconds"] = seconds.to_string().into();
         }
         let cap = if let Some(reference) = input.reference {
             let (mime, bytes) = decode_image(&reference.data, REFERENCE_LIMIT).ok_or(Error::Input)?;
             if mime != reference.mime_type {
-                return Err(Error::Input);
+                return Err(Error::Input.into());
             }
             drop(bytes);
             body["input_reference"] = format!("data:{mime};base64,{}", reference.data).into();
@@ -306,13 +311,38 @@ impl CloudAccountService {
             CloudMediaCapability::TextToVideo
         };
         let s = self.admitted(owner, &input.binding, &model, cap).await?;
-        let bytes = self.infer(&s, "v1/videos", Some(&body), 65536).await?;
-        let remote: RemoteJob = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
+        self.submit_video(&s, &body, input.binding).await
+    }
+
+    /// Both catalog versions cross the same dispatch boundary. A local account
+    /// interruption cannot attest to rejection once the POST has been polled.
+    async fn submit_video(
+        &self,
+        grant: &Stored,
+        body: &serde_json::Value,
+        binding: String,
+    ) -> std::result::Result<CloudMediaJob, VideoSubmissionError> {
+        use VideoSubmissionError::{Dispatched, NotSent, Uncertain};
+        let key = grant.inference_key.as_deref().ok_or(Error::Authentication)?;
+        let gateway = self.gateway()?;
+        let mut dispatched = false;
+        let result = self
+            .while_connected(grant, async {
+                dispatched = true;
+                gateway.media_call("v1/videos", key, Some(body), 65536).await
+            })
+            .await;
+        let bytes = result.map_err(|error| match error {
+            _ if !dispatched => NotSent(error),
+            Error::Authentication | Error::Conflict | Error::Transport | Error::Protocol | Error::Storage => Uncertain,
+            other => Dispatched(other),
+        })?;
+        let remote: RemoteJob = serde_json::from_slice(&bytes).map_err(|_| Uncertain)?;
         if !task_id(&remote.id) {
-            return Err(Error::Protocol);
+            return Err(Uncertain);
         }
-        let payload = serde_json::to_string(&(input.binding, remote.id)).map_err(|_| Error::Storage)?;
-        let job_id = encrypt_string(&payload, &self.media_job_key()).map_err(|_| Error::Storage)?;
+        let payload = serde_json::to_string(&(binding, remote.id)).map_err(|_| Uncertain)?;
+        let job_id = encrypt_string(&payload, &self.media_job_key()).map_err(|_| Uncertain)?;
         Ok(CloudMediaJob {
             job_id,
             status: remote.status,

@@ -341,16 +341,25 @@ function videoJobResult(job: CloudVideoJob) {
   return toolResult({
     cloudVideoJobId: job.id,
     job,
-    stopPolling: job.status !== 'queued' && job.status !== 'running',
+    stopPolling: !!job.submissionUncertain || (job.status !== 'queued' && job.status !== 'running'),
     automaticRetryAllowed: false,
-    ...(job.mediaAdjustments?.length
+    ...(job.submissionUncertain
       ? {
-          adjustments: job.mediaAdjustments,
-          instruction: 'Tell the user which requested values were adjusted and their actual values, in their language.',
+          instruction:
+            'The provider may have received this request. Tell the user the outcome is unknown and a repeat could incur another charge. Do not resubmit or recommend repeating it. Keep the original ID for read-only recovery.',
         }
-      : {}),
+      : job.mediaAdjustments?.length
+        ? {
+            adjustments: job.mediaAdjustments,
+            instruction:
+              'Tell the user which requested values were adjusted and their actual values, in their language.',
+          }
+        : {}),
   });
 }
+
+const submissionScope =
+  'Account videos use checking (up to 310 seconds from reservation), not sent, or submitted with a job ID and possibly an unknown outcome. Manual and managed connections use their existing local job ID even while submitting. It does not confirm provider acceptance, and the account deadline does not apply.';
 
 const recoveryGuide =
   'For a lost response, reconnect or process restart, call only openh3_cloud_video_recover with the original submissionId. Never call generate again for recovery, even if no record is found. Create a new submissionId only for a new user request.';
@@ -384,7 +393,8 @@ function registerCloudVideoTools(server: McpServer) {
   registerProductTool(
     server,
     'openh3_cloud_video_recover',
-    'Read the original video submission by submissionId after a lost response, reconnect or restart. This read-only lookup never generates a video or uploads files. Follow the bounded checking instructions. If no record is found or the video was not sent, stop. Monitor a returned active job with openh3_cloud_video_status.',
+    'Read the original video submission by submissionId after a lost response, reconnect or restart. This read-only lookup never generates a video or uploads files. Follow the bounded checking instructions. If no record is found or the video was not sent, stop. Monitor a returned active job with openh3_cloud_video_status. ' +
+      submissionScope,
     { submissionId: z.string().uuid() },
     async ({ submissionId }) => {
       try {
@@ -429,7 +439,9 @@ function registerCloudVideoTools(server: McpServer) {
         inputGuide +
         ' ' +
         recoveryGuide +
-        ' Never install or start local ComfyUI for a cloud selection. When a job is returned, retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
+        ' ' +
+        submissionScope +
+        ' Never install or start local ComfyUI for a cloud selection. When a job is returned, retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; if the outcome is uncertain, stop and explain the duplicate charge risk. Never suggest repeating that request. Never resubmit to monitor progress or automatically retry unchanged failures.',
       {
         input: inputSchema,
         submissionId: z
@@ -487,7 +499,7 @@ function registerCloudVideoTools(server: McpServer) {
   registerProductTool(
     server,
     'openh3_cloud_video_status',
-    'Read an existing cloud video job using its saved jobId. Set waitMs=30000 to wait up to 30 seconds with spaced read-only checks, returning early for a terminal result or uncertain submission; waitMs=0 returns one snapshot. Keep monitoring the same job while queued/running, even for a single output. A wait timeout is not completion: call status again, inspect outputs at the terminal result, and continue authorized work before the final answer. Cancelling this status wait stops observation only. stopPolling ends repeated status checks for a terminal job, not the original goal: diagnose failed jobs and continue permitted repair. Recover uncertain submissions using their original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
+    'Read an existing cloud video job using its saved jobId. Set waitMs=30000 to wait up to 30 seconds with spaced read-only checks, returning early for a terminal result or uncertain submission; waitMs=0 returns one snapshot. Keep monitoring the same job while queued/running, even for a single output. A wait timeout is not completion: call status again, inspect outputs at the terminal result, and continue authorized work before the final answer. Cancelling this status wait stops observation only. stopPolling ends repeated status checks for a terminal job, not the original goal: diagnose failed jobs and continue permitted repair. For an uncertain outcome, stop polling, keep the original ID and explain the duplicate charge risk. Do not recommend repeating it. Never resubmit to monitor progress or automatically retry unchanged failures.',
     { jobId: z.string().uuid(), waitMs: statusWaitSchema },
     async ({ jobId, waitMs }, { signal }) => {
       try {
@@ -496,12 +508,7 @@ function registerCloudVideoTools(server: McpServer) {
           waitMs,
           signal
         )) as CloudVideoJob;
-        return toolResult({
-          cloudVideoJobId: jobId,
-          job,
-          stopPolling: job.status !== 'queued' && job.status !== 'running',
-          automaticRetryAllowed: false,
-        });
+        return videoJobResult(job);
       } catch (error) {
         return toolError('Cloud video query failed', error);
       }

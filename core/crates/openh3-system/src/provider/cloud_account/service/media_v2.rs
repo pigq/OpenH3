@@ -320,7 +320,11 @@ impl CloudAccountService {
         Ok(image)
     }
 
-    pub async fn create_video_v2(&self, owner: &str, input: CloudMediaVideoRequestV2) -> Result<CloudMediaJob> {
+    pub async fn create_video_v2(
+        &self,
+        owner: &str,
+        input: CloudMediaVideoRequestV2,
+    ) -> std::result::Result<CloudMediaJob, VideoSubmissionError> {
         let _slot = self.transfer_slot()?;
         let mut body = media_body(input.model.clone(), input.prompt, None, false)?;
         let (grant, model) = self
@@ -337,17 +341,7 @@ impl CloudAccountService {
             input.options,
         )?;
         body_budget(&body, 32 * MIB)?;
-        let bytes = self.infer(&grant, "v1/videos", Some(&body), 65536).await?;
-        let remote: RemoteJob = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
-        if !task_id(&remote.id) {
-            return Err(Error::Protocol);
-        }
-        let payload = serde_json::to_string(&(input.binding, remote.id)).map_err(|_| Error::Storage)?;
-        let job_id = encrypt_string(&payload, &self.media_job_key()).map_err(|_| Error::Storage)?;
-        Ok(CloudMediaJob {
-            job_id,
-            status: remote.status,
-        })
+        self.submit_video(&grant, &body, input.binding).await
     }
 }
 

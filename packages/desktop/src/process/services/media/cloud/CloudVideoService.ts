@@ -55,6 +55,18 @@ function persistJson(filename: string, value: unknown) {
     throw error;
   }
 }
+/** Older stores may contain different jobs with UUIDs differing only by case. */
+function findSubmission(jobs: RecordJob[], submissionId: string, inScope: (record: RecordJob) => boolean) {
+  const key = submissionId.toLowerCase();
+  const identity = (record: RecordJob) =>
+    record.job.submissionId ?? ('connection' in record ? record.job.requestId : undefined);
+  const candidates = jobs.filter((record) => inScope(record) && identity(record)?.toLowerCase() === key);
+  if (candidates.length <= 1) return candidates[0];
+  const exact = candidates.filter((record) => identity(record) === submissionId);
+  if (exact.length === 1) return exact[0];
+  throw new Error('CLOUD_VIDEO_SUBMISSION_AMBIGUOUS');
+}
+
 function withdraw(record: RecordJob, reason: string) {
   // Keep the identity and original grant. Readers already awaiting authorization
   // hold this very record and must observe its final decision too.
@@ -105,7 +117,28 @@ export class CloudVideoService {
       ? (JSON.parse(fs.readFileSync(this.filename, 'utf8')) as State)
       : { connections: [], bindings: {}, jobs: [] };
     this.restoreWithdrawals();
-    for (const { job } of this.state.jobs) {
+    for (const record of this.state.jobs) {
+      const { job } = record;
+      if ('account' in record && !record.withdrawalReason && job.status === 'failed') {
+        // Older builds could overwrite a receipt with a local index/write error.
+        // Resume only the authenticated status read using the existing receipt.
+        if (
+          job.remoteId &&
+          job.submissionUncertain &&
+          (job.error === 'CLOUD_MEDIA_DEFAULT_INVALID' || job.error === 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN')
+        ) {
+          job.status = 'queued';
+          job.stage = 'queued';
+          delete job.error;
+          delete job.submissionUncertain;
+        } else if (
+          !job.remoteId &&
+          /^(?:CLOUD_CONFLICT|CLOUD_AUTH_REQUIRED|CLOUD_(?:MEDIA|VIDEO)_HTTP_(?:401|409))$/.test(job.error ?? '')
+        ) {
+          // Older Core versions used these same codes on both sides of dispatch.
+          job.submissionUncertain = true;
+        }
+      }
       if (job.status === 'failed' && job.submissionUncertain && job.stage === 'submitting') job.stage = 'failed';
       if (!job.remoteId && ['queued', 'running'].includes(job.status)) {
         Object.assign(job, {
@@ -375,13 +408,14 @@ export class CloudVideoService {
     if (runtime.conversationId !== scope.conversationId || binding.conversationId !== scope.conversationId)
       throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
     await this.accountBroker.verify(runtime);
-    const prior = this.state.jobs.find(
+    const prior = findSubmission(
+      this.state.jobs,
+      submissionId,
       (record) =>
         'connection' in record &&
         record.job.conversationId === scope.conversationId &&
         record.job.requestId === scope.requestId &&
-        record.job.connectionId === binding.connectionId &&
-        (record.job.submissionId ?? record.job.requestId).toLowerCase() === submissionId.toLowerCase()
+        record.job.connectionId === binding.connectionId
     );
     if (!prior) return;
     await this.accountBroker.assertCreation(
@@ -419,12 +453,10 @@ export class CloudVideoService {
   private accountJob(scope: AccountScope, submissionId: string): RecordJob | undefined {
     const requestId = scope.requestId ?? scope.conversationId;
     if (scope.requestId && this.state.accountBindings?.[requestId]?.conversationId !== scope.conversationId) return;
-    return this.state.jobs.find(
-      (r) =>
-        'account' in r &&
-        r.job.conversationId === scope.conversationId &&
-        r.job.requestId === requestId &&
-        r.job.submissionId?.toLowerCase() === submissionId.toLowerCase()
+    return findSubmission(
+      this.state.jobs,
+      submissionId,
+      (r) => 'account' in r && r.job.conversationId === scope.conversationId && r.job.requestId === requestId
     );
   }
   saveConnection(raw: CloudVideoConnectionInput): PublicVideoConnection {
@@ -467,11 +499,13 @@ export class CloudVideoService {
     submissionId = requestId,
     expected?: Pick<CloudVideoConnection, 'protocol' | 'baseUrl'>
   ): Promise<CloudVideoJob> {
-    const matches = (record: RecordJob): boolean =>
-      'connection' in record &&
-      record.job.requestId === requestId &&
-      (record.job.submissionId ?? record.job.requestId).toLowerCase() === submissionId.toLowerCase();
-    const prior = this.state.jobs.find(matches);
+    const existing = () =>
+      findSubmission(
+        this.state.jobs,
+        submissionId,
+        (record) => 'connection' in record && record.job.requestId === requestId
+      );
+    const prior = existing();
     if (prior) return { ...prior.job };
     const binding = this.state.bindings[requestId];
     if (!binding) throw new Error('CLOUD_VIDEO_BINDING_REQUIRED');
@@ -484,7 +518,7 @@ export class CloudVideoService {
     validateVideoInput(connection, input);
     // Validate every local upload before reserving the submission identity.
     if (!this.options.adapter) await buildVideoForm(connection, input);
-    const duplicate = this.state.jobs.find(matches);
+    const duplicate = existing();
     if (duplicate) return { ...duplicate.job };
     const snapshot = { ...connection };
     return this.startJob(
@@ -628,12 +662,13 @@ export class CloudVideoService {
           }
           throw error;
         }
-        // An HTTP rejection proves no accepted job; a lost response does not.
+        // Older Core builds used 401 and 409 even after the supplier received
+        // the POST. A verified pre-dispatch refusal is handled above.
         const status = (error as { status?: number } | undefined)?.status;
         Object.assign(job, {
           status: 'failed',
           stage: 'failed',
-          submissionUncertain: !status || status >= 500,
+          submissionUncertain: !status || status >= 500 || ('account' in record && (status === 401 || status === 409)),
           error:
             'account' in record && error instanceof Error && /^CLOUD_[A-Z0-9_]+$/.test(error.message)
               ? error.message

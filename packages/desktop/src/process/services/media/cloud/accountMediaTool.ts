@@ -16,7 +16,7 @@ import {
   type AccountMediaModelV2,
   type AccountMediaRole,
 } from '@/common/chat/document/creation/accountMedia';
-import { VideoSubmissionNotice } from './videoSubmission';
+import { validLegacyVideoSize, VideoSubmissionNotice } from './videoSubmission';
 import { prepareAccountReferences } from './referenceImages';
 
 const env = (name: string) => process.env['OPENH3_' + name] ?? process.env['AIONUI_' + name];
@@ -142,6 +142,21 @@ export async function accountMediaDescription(kind: 'image' | 'video'): Promise<
 
 export function accountMediaFailure(error: unknown): string {
   const code = error instanceof Error ? error.message : 'CLOUD_MEDIA_INPUT_INVALID';
+  if (code === 'CLOUD_MEDIA_SIZE_UNSUPPORTED' && error instanceof Error && 'beforeReservation' in error)
+    return JSON.stringify({
+      code,
+      automaticRetryAllowed: false,
+      instruction:
+        'No video was submitted. Correct the width and height using positive whole numbers up to 4096 each. Use the same submissionId for the corrected parameters.',
+    });
+  if (code === 'CLOUD_VIDEO_SUBMISSION_AMBIGUOUS')
+    return JSON.stringify({
+      code,
+      automaticRetryAllowed: false,
+      stopPolling: true,
+      instruction:
+        'Multiple historical videos match this submissionId. Do not choose one or submit again. Use the exact original spelling or look up the saved job ID with openh3_cloud_video_status.',
+    });
   const actualMediaProblem = [
     'CLOUD_MEDIA_REFERENCE_TOO_LARGE',
     'CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED',
@@ -463,6 +478,9 @@ async function submitAccountVideo(
     throw new Error(
       'CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED: omit seed and supply width and height together for a requested size.'
     );
+  const legacySize = input.size ?? size(input.width, input.height);
+  if (!validLegacyVideoSize(legacySize))
+    throw Object.assign(new Error('CLOUD_MEDIA_SIZE_UNSUPPORTED'), { beforeReservation: true });
   const reference = input.imagePaths?.[0] ? await firstFrame(input.imagePaths[0]) : undefined;
   assertSelectionUnchanged('video', selection);
   const response = await request('video', {
@@ -470,7 +488,7 @@ async function submitAccountVideo(
     expectedDefaultMarker: selection.defaultMarker,
     input: {
       prompt: input.prompt,
-      size: input.size ?? size(input.width, input.height),
+      size: legacySize,
       seconds: input.duration,
       reference,
     },

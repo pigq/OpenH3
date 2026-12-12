@@ -21,6 +21,29 @@ beforeEach(() => {
   );
 });
 describe('cloud video client', () => {
+  it('does not recommend another paid request for a missing receipt', async () => {
+    vi.mocked(cloudVideoApi.job).mockResolvedValue({
+      id: 'uncertain-post',
+      status: 'failed',
+      stage: 'failed',
+      error: 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
+      submissionUncertain: true,
+    } as Awaited<ReturnType<typeof cloudVideoApi.job>>);
+    render(<CloudVideoResult id='uncertain-post' conversationId='uncertain-post' />);
+    expect(await screen.findByText('guid.creation.cloudVideoSetup.uncertain')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('acp.status.unknown');
+    expect(screen.queryByText('guid.creation.cloudVideoSetup.failed')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cloud-video-result')).toHaveAttribute('aria-busy', 'false');
+  });
+  it.each(['CLOUD_AUTH_REQUIRED', 'CLOUD_MEDIA_ACCOUNT_CHANGED', 'CLOUD_CONFLICT'])(
+    'does not describe a status read failure as a rejected generation (%s)',
+    async (code) => {
+      vi.mocked(cloudVideoApi.job).mockRejectedValue(new Error(code));
+      render(<CloudVideoResult id={code} conversationId={code} />);
+      expect(await screen.findByText('conversation.h3Activity.disconnected')).toBeInTheDocument();
+      expect(screen.queryByText('guid.creation.cloudVideoSetup.failed')).not.toBeInTheDocument();
+    }
+  );
   it('does not display completion while an upstream job is still running', async () => {
     vi.mocked(cloudVideoApi.job).mockResolvedValue({
       id: 'pending-full',
