@@ -451,6 +451,7 @@ impl ConversationTurnOrchestrator {
             aggregate_summary.merge(&outcome.attempt);
             if matches!(outcome.terminal, crate::stream_relay::RelayTerminal::Finish)
                 && !outcome.attempt.needs_auth
+                && !outcome.attempt.local_completion
                 && let Some(user_message_id) = input.recovery_user_message_id.as_deref()
             {
                 self.service

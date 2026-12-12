@@ -175,6 +175,9 @@ pub enum TipType {
 pub struct FinishEventData {
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Internal completion provenance: the model never received this input.
+    #[serde(skip)]
+    pub local_completion: bool,
 }
 
 /// Kind of CodeBuddy ACP dialect signal absorbed by the tolerant transport
@@ -368,10 +371,20 @@ mod tests {
     fn finish_event_roundtrip() {
         let event = AgentStreamEvent::Finish(FinishEventData {
             session_id: Some("sess-abc".into()),
+            local_completion: true,
         });
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "finish");
         assert_eq!(json["data"]["session_id"], "sess-abc");
+        assert!(json["data"].get("local_completion").is_none());
+        let decoded: FinishEventData = serde_json::from_value(serde_json::json!({
+            "session_id": "sess-abc", "local_completion": true
+        }))
+        .unwrap();
+        assert!(
+            !decoded.local_completion,
+            "internal provenance cannot be supplied by a transport"
+        );
     }
 
     #[test]

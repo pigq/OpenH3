@@ -632,13 +632,15 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.bump_activity();
 
         let send_result = match result {
-            Some(Ok(_)) => {
+            Some(Ok(result)) => {
+                let local_completion = result.turns == 0;
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
                     elapsed_ms,
+                    local_completion,
                     "Aionrs engine.run() completed, emitting Finish"
                 );
-                self.runtime.emit_finish(None);
+                self.runtime.emit_finish_with_provenance(None, local_completion);
                 Ok(())
             }
             Some(Err(e)) => {

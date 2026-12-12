@@ -141,6 +141,11 @@ impl AgentRuntime {
     /// Atomic: set status ← Finished AND broadcast `Finish(session_id)`.
     /// Idempotent in the Finished absorbing state (no-op).
     pub fn emit_finish(&self, session_id: Option<String>) {
+        self.emit_finish_with_provenance(session_id, false);
+    }
+
+    /// Complete a local operation without claiming that its model input was consumed.
+    pub fn emit_finish_with_provenance(&self, session_id: Option<String>, local_completion: bool) {
         let already_finished = {
             let mut guard = self.status.write().unwrap_or_else(|e| e.into_inner());
             let was_finished = matches!(*guard, Some(ConversationStatus::Finished));
@@ -152,9 +157,10 @@ impl AgentRuntime {
         if already_finished {
             return;
         }
-        let _ = self
-            .event_tx
-            .send(AgentStreamEvent::Finish(FinishEventData { session_id }));
+        let _ = self.event_tx.send(AgentStreamEvent::Finish(FinishEventData {
+            session_id,
+            local_completion,
+        }));
     }
 
     /// Atomic: set status ← Finished AND broadcast `Error { message }`.
