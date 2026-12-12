@@ -1774,6 +1774,11 @@
       "mcpTool": "MCP 도구: {{serverName}} / {{toolName}}",
       "mcpServer": "MCP 서버: {{serverName}}의 모든 도구",
       "tool": "도구: {{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "저장 시간: {{time}}",
+    "configuration": "구성 {{id}}",
+    "currentConfiguration": "현재 구성과 일치",
+    "previousConfiguration": "구성이 변경되었거나 삭제됨",
+    "unknownConfiguration": "구성 상태를 확인할 수 없음"
   }
 }

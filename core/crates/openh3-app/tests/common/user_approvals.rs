@@ -10,6 +10,110 @@ use openh3_common::approval::{ApprovalCategory, ApprovalScope};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn same_name_mcp_approvals_report_only_the_owners_current_configuration_match() {
+    use openh3_db::{CreateMcpServerParams, IMcpServerRepository, SqliteMcpServerRepository, UpdateMcpServerParams};
+    let (mut app, services) = build_app().await;
+    let (owner, csrf) = setup_and_login(&mut app, &services, "admin", "StrongP@ss1").await;
+    let _ = setup_and_login(&mut app, &services, "another", "StrongP@ss2").await;
+    let other = services.user_repo.find_by_username("another").await.unwrap().unwrap();
+    let user = "system_default_user";
+    let repo = SqliteMcpServerRepository::new(services.database.pool().clone());
+    fn params(user_id: &str) -> CreateMcpServerParams<'_> {
+        CreateMcpServerParams {
+            user_id,
+            name: "docs",
+            description: None,
+            enabled: true,
+            transport_type: "http",
+            transport_config: r#"{"url":"https://example.test","headers":{"Auth":"fixture-private-token"}}"#,
+            tools: None,
+            original_json: None,
+            builtin: false,
+        }
+    }
+    let row = repo.create(params(user)).await.unwrap();
+    let old_identity = openh3_ai_agent::approval::mcp_server_identity(&row).unwrap();
+    let scope = |identity: &str| ApprovalScope::McpTool {
+        server_id: identity.into(),
+        server_name: "docs".into(),
+        tool_name: "list".into(),
+    };
+    let live = services.approvals.for_user(user, "conv", "native").await.unwrap();
+    live.remember(&scope(&old_identity)).await.unwrap();
+    let row = repo
+        .update(
+            user,
+            &row.id,
+            UpdateMcpServerParams {
+                transport_config: Some(r#"{"url":"https://changed.test","headers":{"Auth":"new-private-token"}}"#),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let current_identity = openh3_ai_agent::approval::mcp_server_identity(&row).unwrap();
+    live.remember(&scope(&current_identity)).await.unwrap();
+    // A hash present only in another user's configuration must never match.
+    let foreign = repo.create(params(&other.id)).await.unwrap();
+    let foreign_identity = openh3_ai_agent::approval::mcp_server_identity(&foreign).unwrap();
+    live.remember(&scope(&foreign_identity)).await.unwrap();
+    let response = body_json(
+        app.clone()
+            .oneshot(get_with_token("/api/approvals", &owner))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let rows = response["data"]["items"].as_array().unwrap();
+    let old = rows
+        .iter()
+        .find(|item| item["scope"]["server_id"] == old_identity)
+        .unwrap();
+    let current = rows
+        .iter()
+        .find(|item| item["scope"]["server_id"] == current_identity)
+        .unwrap();
+    assert_eq!(old["current_config_matches"], false);
+    assert_eq!(current["current_config_matches"], true);
+    assert_eq!(
+        rows.iter()
+            .find(|item| item["scope"]["server_id"] == foreign_identity)
+            .unwrap()["current_config_matches"],
+        false
+    );
+    let encoded = response.to_string();
+    for private in [
+        "fixture-private-token",
+        "new-private-token",
+        "https://example.test",
+        "https://changed.test",
+        "transport_config",
+    ] {
+        assert!(!encoded.contains(private), "private connection data leaked: {private}");
+    }
+    let old_path = format!("/api/approvals/{}", old["id"].as_str().unwrap());
+    assert_eq!(
+        app.clone()
+            .oneshot(delete_with_token(&old_path, &owner, &csrf))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert!(!live.is_approved(&scope(&old_identity)));
+    assert!(live.is_approved(&scope(&current_identity)));
+    repo.delete(user, &row.id).await.unwrap();
+    let response = body_json(app.oneshot(get_with_token("/api/approvals", &owner)).await.unwrap()).await;
+    assert!(
+        response["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["current_config_matches"] == false)
+    );
+}
+
+#[tokio::test]
 async fn local_helper_channel_cannot_confirm_or_manage_grants() {
     let config = openh3_app::AppConfig {
         identity_mode: openh3_app::IdentityMode::Local,

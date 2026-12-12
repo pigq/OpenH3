@@ -1,6 +1,48 @@
 use super::*;
 use openh3_common::approval::{ApprovalCategory, ApprovalScope};
 
+#[tokio::test]
+async fn unavailable_mcp_metadata_does_not_hide_or_block_removal_of_saved_grants() {
+    use openh3_db::{SqliteMcpServerRepository, SqliteUserApprovalRepository};
+    let db = openh3_db::init_database_memory().await.unwrap();
+    let service = Arc::new(
+        UserApprovalService::new(Arc::new(SqliteUserApprovalRepository::new(db.pool().clone())))
+            .with_mcp_server_repo(Arc::new(SqliteMcpServerRepository::new(db.pool().clone()))),
+    );
+    let user = "system_default_user";
+    let scope = ApprovalScope::McpServer {
+        server_id: "a".repeat(64),
+        server_name: "docs".into(),
+    };
+    let context = service.for_user(user, "c", "native").await.unwrap();
+    context.remember(&scope).await.unwrap();
+    // Keep durable grants usable when only the optional configuration query fails.
+    sqlx::query("ALTER TABLE mcp_servers RENAME TO unavailable_mcp_servers")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let rows = service
+        .list_for_settings(user)
+        .await
+        .expect("metadata failure must not hide saved grants");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].current_config_matches, None);
+    assert_eq!(rows[0].scope, scope);
+    let restarted = Arc::new(
+        UserApprovalService::new(Arc::new(SqliteUserApprovalRepository::new(db.pool().clone())))
+            .with_mcp_server_repo(Arc::new(SqliteMcpServerRepository::new(db.pool().clone()))),
+    );
+    assert!(
+        restarted
+            .for_user(user, "another", "native")
+            .await
+            .unwrap()
+            .is_approved(&scope)
+    );
+    assert!(service.revoke(user, &rows[0].id).await.unwrap());
+    assert!(!context.is_approved(&scope));
+}
+
 #[test]
 fn mcp_identity_is_stable_across_serialization_but_bound_to_launch_configuration() {
     let mut row: McpServerRow = serde_json::from_value(serde_json::json!({

@@ -1774,6 +1774,11 @@
       "mcpTool": "MCP 工具：{{serverName}} / {{toolName}}",
       "mcpServer": "MCP 伺服器：{{serverName}} 的所有工具",
       "tool": "工具：{{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "授權時間：{{time}}",
+    "configuration": "設定 {{id}}",
+    "currentConfiguration": "與目前設定相符",
+    "previousConfiguration": "設定已變更或移除",
+    "unknownConfiguration": "無法確認設定狀態"
   }
 }

@@ -1772,6 +1772,11 @@
       "mcpTool": "MCP tool: {{serverName}} / {{toolName}}",
       "mcpServer": "MCP server: all tools on {{serverName}}",
       "tool": "Tool: {{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "Saved {{time}}",
+    "configuration": "Configuration {{id}}",
+    "currentConfiguration": "Matches current configuration",
+    "previousConfiguration": "Different or removed configuration",
+    "unknownConfiguration": "Configuration status unavailable"
   }
 }

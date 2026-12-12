@@ -3,7 +3,7 @@ use dashmap::DashMap;
 use openh3_api_types::SavedApproval;
 use openh3_common::approval::ApprovalScope;
 use openh3_db::models::{ApprovalRow, McpServerRow};
-use openh3_db::{ApprovalDecisionKey, DbError, IUserApprovalRepository};
+use openh3_db::{ApprovalDecisionKey, DbError, IMcpServerRepository, IUserApprovalRepository};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -80,6 +80,7 @@ pub struct UserApprovalService {
     repo: Arc<dyn IUserApprovalRepository>,
     policies: DashMap<String, Arc<UserPolicy>>,
     events: Option<Arc<dyn openh3_realtime::EventBroadcaster>>,
+    mcp_servers: Option<Arc<dyn IMcpServerRepository>>,
 }
 
 impl UserApprovalService {
@@ -88,7 +89,13 @@ impl UserApprovalService {
             repo,
             policies: DashMap::new(),
             events: None,
+            mcp_servers: None,
         }
+    }
+
+    pub fn with_mcp_server_repo(mut self, repo: Arc<dyn IMcpServerRepository>) -> Self {
+        self.mcp_servers = Some(repo);
+        self
     }
 
     pub fn with_events(mut self, events: Arc<dyn openh3_realtime::EventBroadcaster>) -> Self {
@@ -138,6 +145,29 @@ impl UserApprovalService {
 
     pub async fn list(&self, user: &str) -> Result<Vec<SavedApproval>, ApprovalError> {
         self.repo.list(user).await?.into_iter().map(saved_approval).collect()
+    }
+
+    /// Enrich management rows without coupling policy hydration to MCP availability.
+    pub async fn list_for_settings(&self, user: &str) -> Result<Vec<SavedApproval>, ApprovalError> {
+        let mut approvals = self.list(user).await?;
+        if let Some(repo) = &self.mcp_servers {
+            let Ok(servers) = repo.list(user).await else {
+                tracing::warn!(user_id = %user, "could not load MCP configuration status for saved approvals");
+                return Ok(approvals);
+            };
+            let identities = servers
+                .iter()
+                .filter_map(mcp_server_identity)
+                .collect::<std::collections::HashSet<_>>();
+            for approval in &mut approvals {
+                if let ApprovalScope::McpTool { server_id, .. } | ApprovalScope::McpServer { server_id, .. } =
+                    &approval.scope
+                {
+                    approval.current_config_matches = Some(identities.contains(server_id));
+                }
+            }
+        }
+        Ok(approvals)
     }
 
     pub async fn revoke(self: &Arc<Self>, user: &str, id: &str) -> Result<bool, ApprovalError> {
@@ -299,6 +329,7 @@ fn saved_approval(row: ApprovalRow) -> Result<SavedApproval, ApprovalError> {
         params: scope.params(),
         scope,
         created_at: row.created_at,
+        current_config_matches: None,
     })
 }
 

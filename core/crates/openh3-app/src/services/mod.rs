@@ -409,7 +409,8 @@ impl AppServices {
             openh3_ai_agent::approval::UserApprovalService::new(Arc::new(
                 openh3_db::SqliteUserApprovalRepository::new(database.pool().clone()),
             ))
-            .with_events(event_bus.clone()),
+            .with_events(event_bus.clone())
+            .with_mcp_server_repo(mcp_server_repo.clone()),
         );
         let factory = build_agent_factory(AgentFactoryDeps {
             approvals: Some(approvals.clone()),

@@ -1773,6 +1773,11 @@
       "mcpTool": "MCP 工具：{{serverName}} / {{toolName}}",
       "mcpServer": "MCP 服务器：{{serverName}} 的所有工具",
       "tool": "工具：{{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "授权时间：{{time}}",
+    "configuration": "配置 {{id}}",
+    "currentConfiguration": "与当前配置匹配",
+    "previousConfiguration": "配置已更改或移除",
+    "unknownConfiguration": "无法确认配置状态"
   }
 }

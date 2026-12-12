@@ -11,6 +11,10 @@ pub struct SavedApproval {
     pub label: String,
     pub params: std::collections::HashMap<String, String>,
     pub created_at: i64,
+    /// Whether the approval's MCP configuration identity is currently installed.
+    /// Omitted for non-MCP grants or when configuration lookup is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_config_matches: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
