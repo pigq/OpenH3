@@ -816,6 +816,7 @@
     "cancelled": "Cancelled",
     "loading": "Loading task status",
     "disconnected": "Task status unavailable; reconnecting",
+    "disconnected_paused": "État de la tâche indisponible.",
     "cancel": "Cancel generation",
     "cancelling": "Cancelling",
     "cancelFailed": "Cancellation failed. Try again.",

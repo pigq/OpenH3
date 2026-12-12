@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import useSWR from 'swr';
 import { Alert, Progress, Spin } from '@arco-design/web-react';
 import { useTranslation } from 'react-i18next';
+import { cloudVideoAccessLost } from '@/common/chat/document/creation/cloudVideo';
 import { cloudVideoApi } from '@/common/chat/document/creation/cloudVideoApi';
 import { toolResultRecords } from '@/common/chat/document/creation/toolResults';
 import GenerationCanvas from '@/renderer/pages/conversation/runtime/GenerationCard/GenerationCanvas';
@@ -34,19 +35,30 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
     () => cloudVideoApi.job(id, conversationId),
     {
       refreshInterval: (data) => (data && ['succeeded', 'failed'].includes(data.status) ? 0 : 2500),
+      shouldRetryOnError: (cause) => !cloudVideoAccessLost(cause),
       errorRetryInterval: 2500,
       revalidateOnFocus: false,
     }
   );
-  const active = job && ['queued', 'running'].includes(job.status);
-  const failureLabel =
-    job?.error === 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'
-      ? 'guid.creation.accountInputUnsupported'
-      : job?.error === 'CLOUD_MEDIA_MODEL_UNAVAILABLE'
-        ? 'guid.creation.accountModelUnavailable'
-        : active
-          ? 'guid.creation.cloudVideoSetup.retrying'
-          : 'guid.creation.cloudVideoSetup.failed';
+  const issue = job?.readIssue;
+  const accessLost = cloudVideoAccessLost(error);
+  const active = !accessLost && job && ['queued', 'running'].includes(job.status);
+  const stopped = issue && issue.reason !== 'retrying';
+  const failureLabel = (() => {
+    if (error) return 'conversation.h3Activity.disconnected';
+    if (issue?.reason === 'authorization') return 'guid.creation.cloudVideoSetup.accessPaused';
+    if (stopped)
+      return issue.operation === 'download'
+        ? 'guid.creation.cloudVideoSetup.downloadPaused'
+        : 'guid.creation.cloudVideoSetup.statusPaused';
+    if (issue?.operation === 'download') return 'guid.creation.cloudVideoSetup.downloadRetrying';
+    if (active) return 'guid.creation.cloudVideoSetup.retrying';
+    if (job?.error === 'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED') return 'guid.creation.accountInputUnsupported';
+    if (job?.error === 'CLOUD_MEDIA_MODEL_UNAVAILABLE') return 'guid.creation.accountModelUnavailable';
+    return job?.error === 'CLOUD_VIDEO_GENERATION_FAILED'
+      ? 'guid.creation.cloudVideoSetup.failed'
+      : 'guid.creation.cloudVideoSetup.requestRejected';
+  })();
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -80,22 +92,37 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
     >
       <div role='status'>
         {t('guid.creation.cloudVideo')} · {job?.model} ·{' '}
-        {stage ? t(`guid.creation.cloudVideoSetup.stages.${stage}`) : t('conversation.h3Activity.loading')}
+        {job?.submissionUncertain || error || issue?.operation === 'status' || stopped
+          ? t('acp.status.unknown')
+          : stage
+            ? t(`guid.creation.cloudVideoSetup.stages.${stage}`)
+            : t('conversation.h3Activity.loading')}
       </div>
       {active && (
         <>
           <GenerationCanvas ratio={ratioFromSize(width, height)} percent={known ? percent : undefined} />
-          <div className='flex items-center gap-8px'>
-            <Spin size={16} />
-            <span>{t('guid.creation.cloudVideoSetup.background')}</span>
-          </div>
+          {!issue && (
+            <div className='flex items-center gap-8px'>
+              <Spin size={16} />
+              <span>
+                {t(
+                  download
+                    ? 'guid.creation.cloudVideoSetup.stages.downloading'
+                    : 'guid.creation.cloudVideoSetup.background'
+                )}
+              </span>
+            </div>
+          )}
           <div className='text-12px text-t-secondary'>
             {t('guid.creation.cloudVideoSetup.elapsed', { seconds: elapsed })}
           </div>
           {known ? (
             <Progress percent={Math.round(percent)} />
           ) : (
-            <div className='text-12px text-t-secondary'>{t('guid.creation.cloudVideoSetup.progressUnknown')}</div>
+            !download &&
+            !issue && (
+              <div className='text-12px text-t-secondary'>{t('guid.creation.cloudVideoSetup.progressUnknown')}</div>
+            )
           )}
           {job?.lastCheckedAt && (
             <div className='text-12px text-t-secondary'>
@@ -107,10 +134,26 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
         </>
       )}
       {job?.submissionUncertain && <Alert type='warning' content={t('guid.creation.cloudVideoSetup.uncertain')} />}
-      {(job?.error || error) && !job?.submissionUncertain && (
-        <Alert type={active ? 'warning' : 'error'} content={t(failureLabel)} />
+      {issue?.reason === 'limit' && !error && (
+        <div className='text-12px text-t-secondary'>{t('guid.creation.cloudVideoSetup.readLimit')}</div>
       )}
-      {job?.status === 'succeeded' && (
+      {accessLost ? (
+        <Alert
+          type='warning'
+          content={
+            <>
+              <span>{t('conversation.h3Activity.disconnected', { context: 'paused' })}</span>{' '}
+              <span>{t('guid.creation.cloudVideoSetup.accessPaused')}</span>
+            </>
+          }
+        />
+      ) : (
+        (job?.error || issue || error) &&
+        !job?.submissionUncertain && (
+          <Alert type={active || issue || error ? 'warning' : 'error'} content={t(failureLabel)} />
+        )
+      )}
+      {!accessLost && job?.status === 'succeeded' && (
         <video
           controls
           preload='metadata'
@@ -130,7 +173,7 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
           aria-label={t('guid.creation.cloudVideo')}
         />
       )}
-      {job?.status === 'succeeded' && (
+      {!accessLost && job?.status === 'succeeded' && (
         <GenerationActions
           conversationId={conversationId}
           src={cloudVideoApi.artifactUrl(id, conversationId, job.playbackToken)}

@@ -4,13 +4,13 @@ import { createPublicKey, randomBytes, verify } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import { z } from 'zod';
+import { accountMediaDefaultMarkers } from '@/common/chat/document/creation/accountMedia';
 
 const descriptor = z.object({
   port: z.number().int().min(1).max(65535),
   publicKey: z.string().min(1),
   defaultsFile: z.string().min(1),
 });
-const markers = z.object({ image: z.string().uuid().optional(), video: z.string().uuid().optional() }).strict();
 export function desktopMediaContext() {
   const value = process.env.OPENH3_DESKTOP_MEDIA_CONTEXT;
   if (!value) return undefined;
@@ -18,12 +18,16 @@ export function desktopMediaContext() {
   return { port, publicKey, defaultsFile };
 }
 export function hasAccountDefault(kind: 'image' | 'video') {
+  return !!accountDefaultMarker(kind);
+}
+/** Read only this selection's opaque commit marker before asynchronous tool work. */
+export function accountDefaultMarker(kind: 'image' | 'video') {
   const context = desktopMediaContext();
-  if (!context) return false;
+  if (!context) return undefined;
   try {
-    return !!markers.parse(JSON.parse(readFileSync(context.defaultsFile, 'utf8')))[kind];
+    return accountMediaDefaultMarkers.parse(JSON.parse(readFileSync(context.defaultsFile, 'utf8')))[kind];
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new Error('CLOUD_MEDIA_DEFAULT_INVALID');
   }
 }
@@ -65,7 +69,8 @@ export async function verifiedLoopbackFetch(
   route: string,
   headers: Record<string, string>,
   body?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeWrite?: () => void
 ) {
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
   const options = { agent, host: '127.0.0.1', port };
@@ -123,8 +128,13 @@ export async function verifiedLoopbackFetch(
           req.destroy(new Error('CLOUD_MEDIA_ENDPOINT_UNVERIFIED'));
           return;
         }
-        for (const [name, value] of Object.entries(headers)) req.setHeader(name, value);
-        req.end(body);
+        try {
+          beforeWrite?.();
+          for (const [name, value] of Object.entries(headers)) req.setHeader(name, value);
+          req.end(body);
+        } catch (error) {
+          req.destroy(error instanceof Error ? error : new Error('CLOUD_MEDIA_INPUT_INVALID'));
+        }
       });
     });
   } catch (error) {

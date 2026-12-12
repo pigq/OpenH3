@@ -284,6 +284,170 @@ async fn live_account_defaults_register_only_their_media_tools_for_an_existing_c
 }
 
 const BROWSER_MCP_NAME: &str = "openh3-browser";
+
+#[tokio::test]
+async fn cleared_account_video_default_rebuilds_a_scoped_read_only_recovery_server() {
+    let (mut service, _, _, _) = make_service();
+    let repo = make_repo().await;
+    let video = create_image_server(repo.as_ref(), "openh3-video-media", true, "node").await;
+    let script = CURRENT_SCRIPT.replace("image-gen", "video-media");
+    repo.update(
+        USER,
+        &video,
+        UpdateMcpServerParams {
+            transport_config: Some(&json!({"command":"node","args":[script]}).to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    service.with_mcp_server_repo(repo);
+    let dir = tempfile::tempdir().unwrap();
+    let row = frozen_conversation(USER, dir.path(), &[]);
+    let marker = dir.path().join("account-defaults.json");
+    let descriptor = json!({"port":4321,"publicKey":"public-only","defaultsFile":marker}).to_string();
+    service.desktop_media = Some(descriptor.clone());
+    std::fs::write(
+        &marker,
+        json!({
+            "video":"991d9fa1-17dc-449d-9830-8630c1b81483",
+            "recoverableVideoConversations":[row.id]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut full = service.build_task_options(&row).await.unwrap();
+    full.apply_conversation_runtime_context(USER, &row.id, None, None, Some("fresh-token"));
+    let builds = Arc::new(Mutex::new(Vec::<BuildTaskOptions>::new()));
+    let factory: openh3_ai_agent::task_manager::AgentFactory = Arc::new({
+        let builds = builds.clone();
+        move |options: BuildTaskOptions| {
+            let builds = builds.clone();
+            Box::pin(async move {
+                let agent = AgentInstance::Mock(Arc::new(MockAgent::new(options.conversation_id())));
+                builds.lock().unwrap().push(options);
+                Ok(agent)
+            })
+        }
+    });
+    let manager = openh3_ai_agent::WorkerTaskManagerImpl::new(factory);
+    manager.get_or_build_task(&row.id, full.clone()).await.unwrap();
+    std::fs::write(&marker, json!({"recoverableVideoConversations":[row.id]}).to_string()).unwrap();
+    for mut recovered in [
+        service.build_task_options(&row).await.unwrap(),
+        service.build_task_options_for_runtime(&row, None).await.unwrap(),
+    ] {
+        recovered.apply_conversation_runtime_context(USER, &row.id, None, None, Some("fresh-token"));
+        assert!(!full.runtime_capabilities.satisfies(&recovered.runtime_capabilities));
+        let tools = recovered.session_mcp_servers_mut();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].id, video);
+        assert_eq!(tools[0].name, "openh3-video-media");
+        let SessionMcpTransport::Stdio { args, env, .. } = &tools[0].transport else {
+            panic!()
+        };
+        assert_eq!(args, std::slice::from_ref(&script));
+        assert_eq!(env["OPENH3_MEDIA_ACCOUNT_ONLY"], "1");
+        assert_eq!(env["OPENH3_MEDIA_RECOVERY_ONLY"], "1");
+        assert_eq!(env["OPENH3_RUNTIME_TOKEN"], "fresh-token");
+        assert_eq!(env["OPENH3_CONVERSATION_ID"], row.id);
+        assert_eq!(env["OPENH3_USER_ID"], USER);
+        assert_eq!(env["OPENH3_DESKTOP_MEDIA_CONTEXT"], descriptor);
+        manager.get_or_build_task(&row.id, recovered).await.unwrap();
+    }
+    let mut actual_builds = builds.lock().unwrap();
+    assert_eq!(
+        actual_builds.len(),
+        2,
+        "clearing the default must rebuild once, then reuse recovery tools"
+    );
+    let SessionMcpTransport::Stdio { env, .. } = &actual_builds[1].session_mcp_servers_mut()[0].transport else {
+        panic!()
+    };
+    assert_eq!(env["OPENH3_MEDIA_RECOVERY_ONLY"], "1");
+    assert_eq!(env["OPENH3_RUNTIME_TOKEN"], "fresh-token");
+    drop(actual_builds);
+    for extra in [
+        json!({"workspace":dir.path(),"account_media_excluded_kinds":["video"]}),
+        json!({"workspace":dir.path(),"creation_request":{"kind":"video","source":"local"}}),
+    ] {
+        let mut excluded = row.clone();
+        excluded.extra = extra.to_string();
+        assert!(
+            service
+                .build_task_options(&excluded)
+                .await
+                .unwrap()
+                .session_mcp_servers_mut()
+                .is_empty()
+        );
+    }
+    let mut other = row.clone();
+    other.id = "unrelated-conversation".into();
+    assert!(
+        service
+            .build_task_options(&other)
+            .await
+            .unwrap()
+            .session_mcp_servers_mut()
+            .is_empty()
+    );
+    std::fs::write(
+        &marker,
+        json!({
+            "video":"991d9fa1-17dc-449d-9830-8630c1b81483",
+            "recoverableVideoConversations":[row.id]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    manager.get_or_build_task(&row.id, full).await.unwrap();
+    let mut actual_builds = builds.lock().unwrap();
+    assert_eq!(
+        actual_builds.len(),
+        3,
+        "selecting a default must restore full tools in a fresh runtime"
+    );
+    let SessionMcpTransport::Stdio { env, .. } = &actual_builds[2].session_mcp_servers_mut()[0].transport else {
+        panic!()
+    };
+    assert!(!env.contains_key("OPENH3_MEDIA_RECOVERY_ONLY"));
+    drop(actual_builds);
+    let frozen = frozen_conversation(
+        USER,
+        dir.path(),
+        &[frozen_stdio(
+            &video,
+            "openh3-video-media",
+            &script,
+            json!({"openh3_media_recovery_only":"1"}),
+        )],
+    );
+    let mut options = service.build_task_options(&frozen).await.unwrap();
+    let SessionMcpTransport::Stdio { env, .. } = &options.session_mcp_servers_mut()[0].transport else {
+        panic!()
+    };
+    assert!(
+        !env.keys()
+            .any(|key| key.eq_ignore_ascii_case("OPENH3_MEDIA_RECOVERY_ONLY"))
+    );
+    for invalid in [
+        json!({"recoverableVideoConversations":[row.id, 17]}),
+        json!({"recoverableVideoConversations":[row.id],"unknown":true}),
+        json!({"recoverableVideoConversations":row.id}),
+    ] {
+        std::fs::write(&marker, invalid.to_string()).unwrap();
+        assert!(
+            service
+                .build_task_options(&row)
+                .await
+                .unwrap()
+                .session_mcp_servers_mut()
+                .is_empty()
+        );
+    }
+}
+
 const LEGACY_BROWSER_NAME: &str = "aionui-browser";
 
 fn browser_script(script: &str) -> String {

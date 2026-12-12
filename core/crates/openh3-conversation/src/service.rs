@@ -5027,7 +5027,21 @@ impl ConversationService {
         let blocked = extra.get("account_media_excluded_kinds").and_then(|v| v.as_array());
         let defaults: serde_json::Value = match desktop.as_ref() {
             Some((_, ctx)) if ordinary => match tokio::fs::read(&ctx.defaults_file).await {
-                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .filter(|value| {
+                        value.as_object().is_some_and(|fields| {
+                            fields.iter().all(|(key, value)| match key.as_str() {
+                                "image" | "video" => value.as_str().is_some_and(|marker| !marker.is_empty()),
+                                "recoverableVideoConversations" => value.as_array().is_some_and(|ids| {
+                                    ids.iter()
+                                        .all(|id| id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 256))
+                                }),
+                                _ => false,
+                            })
+                        })
+                    })
+                    .unwrap_or_default(),
                 Err(_) => serde_json::Value::Null,
             },
             _ => serde_json::Value::Null,
@@ -5038,8 +5052,13 @@ impl ConversationService {
             let allows_default =
                 ordinary && !blocked.is_some_and(|kinds| kinds.iter().any(|v| v.as_str() == Some(kind)));
             let selected_default = allows_default && defaults[kind].as_str().is_some_and(|v| !v.is_empty());
+            let recoverable = allows_default
+                && kind == "video"
+                && defaults["recoverableVideoConversations"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(&row.id)));
             let servers = options.session_mcp_servers_mut();
-            if !selected_default && !servers.iter().any(|server| matches_name(&server.name)) {
+            if !selected_default && !recoverable && !servers.iter().any(|server| matches_name(&server.name)) {
                 continue;
             }
             let row_mcp = match repo.find_by_name(&row.user_id, canonical).await {
@@ -5059,7 +5078,8 @@ impl ConversationService {
                 continue;
             }
             // A frozen user server with a colliding name keeps its existing identity.
-            let added = selected_default && !servers.iter().any(|server| matches_name(&server.name));
+            let added = (selected_default || recoverable) && !servers.iter().any(|server| matches_name(&server.name));
+            let recovery_only = added && !selected_default;
             if added {
                 servers.push(SessionMcpServer {
                     id: row_mcp.id.clone(),
@@ -5100,6 +5120,7 @@ impl ConversationService {
                         "OPENH3_DESKTOP_MEDIA_CONTEXT",
                         "OPENH3_MEDIA_WORKSPACE",
                         "OPENH3_MEDIA_ACCOUNT_ONLY",
+                        "OPENH3_MEDIA_RECOVERY_ONLY",
                         "OPENH3_MEDIA_DEFAULTS_DISABLED",
                         "OPENH3_RUNTIME_TOKEN",
                         "AIONUI_RUNTIME_TOKEN",
@@ -5121,13 +5142,20 @@ impl ConversationService {
                     }
                     if added {
                         env.insert("OPENH3_MEDIA_ACCOUNT_ONLY".into(), "1".into());
+                        if recovery_only {
+                            env.insert("OPENH3_MEDIA_RECOVERY_ONLY".into(), "1".into());
+                        }
                     }
                     trusted.push(index);
                 }
             }
             options.desktop_media_servers.extend(trusted);
             if added {
-                options.runtime_capabilities.account_media_tools.push(canonical.into());
+                options.runtime_capabilities.account_media_tools.push(if recovery_only {
+                    format!("{canonical}:recovery")
+                } else {
+                    canonical.into()
+                });
             }
         }
     }

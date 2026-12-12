@@ -822,6 +822,7 @@
     "cancelled": "Cancelled",
     "loading": "Loading task status",
     "disconnected": "Task status unavailable; reconnecting",
+    "disconnected_paused": "O estado da tarefa está indisponível.",
     "cancel": "Cancel generation",
     "cancelling": "Cancelling",
     "cancelFailed": "Cancellation failed. Try again.",

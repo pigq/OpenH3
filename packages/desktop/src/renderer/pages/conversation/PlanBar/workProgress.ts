@@ -530,7 +530,10 @@ export function projectWorkProgress(
         job?.createdAt,
         Boolean(job && (['queued', 'running'].includes(job.status) || job.submissionUncertain))
       ),
-      status: unavailable || job?.submissionUncertain ? 'interrupted' : status(job?.status),
+      status:
+        unavailable || job?.submissionUncertain || (job?.readIssue && job.readIssue.reason !== 'retrying')
+          ? 'interrupted'
+          : status(job?.status),
       ...withValue(
         'progress',
         job && ['queued', 'running'].includes(job.status) && job.progressKnown === true && job.progress > 0
@@ -540,10 +543,10 @@ export function projectWorkProgress(
       ...withValue('ratio', ratioFromSize(job?.width, job?.height) ?? ratioFromAspect(job?.aspectRatio)),
       generationWarning: job?.submissionUncertain
         ? 'remoteUncertain'
-        : unavailable || job?.error === 'CLOUD_VIDEO_CONNECTION_RETRYING'
+        : unavailable || job?.readIssue?.reason === 'retrying' || job?.error === 'CLOUD_VIDEO_CONNECTION_RETRYING'
           ? 'disconnected'
           : undefined,
-      detail: job?.status === 'failed' ? job.error : undefined,
+      detail: job?.status === 'failed' && !job.readIssue ? job.error : undefined,
     });
   }
   return {

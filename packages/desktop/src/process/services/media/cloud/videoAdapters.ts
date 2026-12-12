@@ -119,7 +119,8 @@ export async function buildVideoForm(
 
 export class VideoHttpError extends Error {
   constructor(readonly status: number) {
-    super(status === 404 ? 'CLOUD_VIDEO_REMOTE_LOST' : `CLOUD_VIDEO_HTTP_${status}`);
+    // A single HTTP 404 is not proof that an accepted task is gone.
+    super(`CLOUD_VIDEO_HTTP_${status}`);
   }
 }
 

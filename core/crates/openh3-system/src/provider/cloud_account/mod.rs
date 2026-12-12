@@ -93,6 +93,17 @@ impl From<openh3_db::DbError> for CloudAccountError {
 }
 type Result<T> = std::result::Result<T, CloudAccountError>;
 
+/// Preserve dispatch evidence separately from the underlying error code.
+#[derive(Debug, thiserror::Error)]
+pub enum VideoSubmissionError {
+    #[error("Video request was not sent: {0}")]
+    NotSent(#[from] CloudAccountError),
+    #[error("Video request was dispatched: {0}")]
+    Dispatched(CloudAccountError),
+    #[error("Video submission could not be confirmed")]
+    Uncertain,
+}
+
 fn nonce() -> Result<String> {
     use base64::Engine;
     let mut bytes = [0; 32];

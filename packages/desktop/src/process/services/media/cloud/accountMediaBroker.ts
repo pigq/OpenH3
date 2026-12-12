@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { validLegacyVideoSize, VideoSubmissionNotice, withdrawalReason } from './videoSubmission';
 import { verifiedLoopbackFetch } from './accountMediaChannel';
 import type { RemoteVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import {
@@ -65,6 +66,17 @@ export const generationSchema = z
   })
   .strict();
 export type AccountGeneration = z.infer<typeof generationSchema>;
+
+/** Validate legacy inputs before reserving a durable submission identity. */
+export function validateLegacyAccountInput(input: AccountGeneration): void {
+  if (
+    input.references !== undefined ||
+    input.ratio !== undefined ||
+    input.options !== undefined ||
+    !validLegacyVideoSize(input.size)
+  )
+    throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
+}
 const receipt = z.object({
   job_id: z.string().min(1),
   status: z.enum(['queued', 'in_progress', 'completed', 'failed']),
@@ -89,8 +101,16 @@ export class AccountMediaBroker {
     return ctx;
   }
 
-  private fetchCore(ctx: MediaCore, route: string, headers: Headers, signal: AbortSignal, body?: string) {
-    if (this.fetcher)
+  private fetchCore(
+    ctx: MediaCore,
+    route: string,
+    headers: Headers,
+    signal: AbortSignal,
+    body?: string,
+    beforeWrite?: () => void
+  ) {
+    if (this.fetcher) {
+      beforeWrite?.();
       return this.fetcher(`http://127.0.0.1:${ctx.port}${route}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers,
@@ -98,6 +118,7 @@ export class AccountMediaBroker {
         signal,
         redirect: 'error',
       });
+    }
     return verifiedLoopbackFetch(
       ctx.port,
       '/api/cloud-account/media/challenge?nonce=',
@@ -112,7 +133,8 @@ export class AccountMediaBroker {
       route,
       Object.fromEntries(headers),
       body,
-      signal
+      signal,
+      beforeWrite
     );
   }
 
@@ -133,7 +155,7 @@ export class AccountMediaBroker {
     if (response.status !== 204) throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
   }
 
-  private async call(path: string, body?: object): Promise<Response> {
+  private async call(path: string, body?: object, beforeSend?: () => void): Promise<Response> {
     const ctx = this.config();
     const headers = new Headers({ 'x-openh3-cloud-capability': ctx.capability });
     if (body) {
@@ -153,7 +175,8 @@ export class AccountMediaBroker {
       '/api/cloud-account/' + path,
       headers,
       AbortSignal.timeout(300000),
-      body ? JSON.stringify(body) : undefined
+      body ? JSON.stringify(body) : undefined,
+      beforeSend
     );
     if (!response.ok) {
       if (path === 'media-models-v2' && [404, 405].includes(response.status)) {
@@ -163,6 +186,11 @@ export class AccountMediaBroker {
       const error: unknown = await response.json().catch((): null => null);
       const e = error as { code?: unknown; error?: { code?: unknown } } | null;
       const code = e?.code ?? e?.error?.code;
+      // Only the authenticated Core can attest that dispatch never started.
+      if (path === 'media/video' && response.headers.get('x-openh3-video-submission') === 'not-sent') {
+        const reason = withdrawalReason.safeParse(code).data ?? 'CLOUD_VIDEO_WITHDRAWN';
+        throw new VideoSubmissionNotice({ state: 'not_sent', reason });
+      }
       throw Object.assign(
         new Error(
           typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : `CLOUD_MEDIA_HTTP_${response.status}`
@@ -179,6 +207,26 @@ export class AccountMediaBroker {
     conversationId: string,
     requestId?: string
   ): Promise<BoundMediaTarget> {
+    await this.assertCreation(
+      conversationId,
+      requestId,
+      kind,
+      'cloud',
+      accountMediaId(target.accountId, target.modelId)
+    );
+    const current = await this.session();
+    if (current.account_key !== target.accountId) throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
+    // Core admits the exact model, modality and references against the live catalog at submission.
+    return { ...target, binding: current.binding };
+  }
+  /** Verify the live creation request without resolving a new model or account. */
+  async assertCreation(
+    conversationId: string,
+    requestId: string | undefined,
+    kind: MediaKind,
+    source: 'cloud' | 'local',
+    modelId: string
+  ): Promise<void> {
     const conversation = await this.fetchCore(
       this.config(),
       '/api/conversations/' + encodeURIComponent(conversationId),
@@ -209,16 +257,12 @@ export class AccountMediaBroker {
       (requestId
         ? !creation ||
           creation.requestId !== requestId ||
-          creation.source !== 'cloud' ||
+          creation.source !== source ||
           creation.kind !== kind ||
-          creation.id !== accountMediaId(target.accountId, target.modelId)
+          creation.id !== modelId
         : Boolean(creation))
     )
       throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
-    const current = await this.session();
-    if (current.account_key !== target.accountId) throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
-    // Core admits the exact model, modality and references against the live catalog at submission.
-    return { ...target, binding: current.binding };
   }
   private async session() {
     return z
@@ -250,13 +294,7 @@ export class AccountMediaBroker {
     input: AccountGeneration
   ): Promise<AccountGeneration> {
     if (!input.mode) {
-      if (
-        input.references !== undefined ||
-        input.ratio !== undefined ||
-        input.options !== undefined ||
-        (input.size !== undefined && !/^[1-9]\d{0,3}x[1-9]\d{0,3}$/.test(input.size))
-      )
-        throw new Error('CLOUD_MEDIA_CAPABILITY_UNSUPPORTED');
+      validateLegacyAccountInput(input);
       return input;
     }
     if (input.reference !== undefined) throw new Error('CLOUD_MEDIA_INPUT_INVALID');
@@ -281,11 +319,11 @@ export class AccountMediaBroker {
     return normalized;
   }
 
-  async image(target: BoundMediaTarget, input: AccountGeneration) {
+  async image(target: BoundMediaTarget, input: AccountGeneration, beforeSend?: () => void) {
     const validated = await this.validated(target, 'image', input);
-    return this.call('media/image', { ...validated, binding: target.binding, model: target.modelId });
+    return this.call('media/image', { ...validated, binding: target.binding, model: target.modelId }, beforeSend);
   }
-  async video(target: BoundMediaTarget, input: AccountGeneration): Promise<RemoteVideoJob> {
+  async video(target: BoundMediaTarget, input: AccountGeneration, beforeSend?: () => void): Promise<RemoteVideoJob> {
     const validated = await this.validated(target, 'video', input).catch((error: unknown) => {
       throw Object.assign(
         new Error(
@@ -297,7 +335,9 @@ export class AccountMediaBroker {
       );
     });
     const job = receipt.parse(
-      await result(await this.call('media/video', { ...validated, binding: target.binding, model: target.modelId }))
+      await result(
+        await this.call('media/video', { ...validated, binding: target.binding, model: target.modelId }, beforeSend)
+      )
     );
     return { id: job.job_id, status: job.status };
   }

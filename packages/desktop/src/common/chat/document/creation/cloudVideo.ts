@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { H3GenerationSpec } from '../h3Job';
+import type { AccountMediaAdjustment } from './accountMedia';
 
 export const H3_CLOUD_BASE_URL = 'http://10.1.1.32:8091/v1';
 export const H3_CLOUD_LORA_PATH =
@@ -51,6 +52,13 @@ export function firstClipCloudInput(spec: H3GenerationSpec): CloudVideoInput | u
     return undefined;
   return { prompt: spec.prompt, duration: spec.durationSeconds, seed: spec.seed };
 }
+/** Losing access to the original grant stops reads without implying remote failure. */
+export function cloudVideoAccessLost(error: unknown) {
+  return (
+    error instanceof Error &&
+    ['CLOUD_AUTH_REQUIRED', 'CLOUD_CONFLICT', 'CLOUD_MEDIA_ACCOUNT_CHANGED'].includes(error.message)
+  );
+}
 export type CloudVideoJob = {
   /** Transient access to this finished account artifact, returned to the desktop UI only. */
   playbackToken?: string;
@@ -74,7 +82,22 @@ export type CloudVideoJob = {
   height?: number;
   remoteId?: string;
   submissionUncertain?: boolean;
+  /** The provider accepted the job. A read error cannot establish generation failure. */
+  readIssue?: {
+    operation: 'status' | 'download';
+    reason: 'retrying' | 'authorization' | 'limit' | 'unavailable';
+  };
   error?: string;
+  /** Adjustments belonging to the accepted task; omitted by historical records. */
+  mediaAdjustments?: AccountMediaAdjustment[];
+  /** Public values accepted for an account job, retained for submission recovery. */
+  mediaParameters?: {
+    size?: string;
+    seconds?: number;
+    mode?: string;
+    ratio?: string;
+    options?: { seed?: number; audio?: boolean };
+  };
   createdAt: string;
 };
 export type RemoteVideoJob = {

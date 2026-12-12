@@ -14,6 +14,10 @@ import {
   type VideoAdapter,
 } from '@/common/chat/document/creation/cloudVideo';
 import { buildVideoForm, createVideoAdapter, validateVideoInput } from './videoAdapters';
+import { validateLegacyAccountInput } from './accountMediaBroker';
+import { VIDEO_SUBMISSION_LIMIT_MS, VideoSubmissionNotice, withdrawalReason } from './videoSubmission';
+import { MANAGED_H3_MODEL_ID } from '@/common/chat/document/creation/creation';
+import { accountMediaId, accountMediaDefaultMarkers } from '@/common/chat/document/creation/accountMedia';
 import type {
   AccountMediaBroker,
   AccountGeneration,
@@ -24,7 +28,13 @@ import type {
 } from './accountMediaBroker';
 
 type JobConnection = { account: BoundMediaTarget } | { connection: CloudVideoConnection };
-type RecordJob = { job: CloudVideoJob } & JobConnection;
+type ReadOperation = NonNullable<CloudVideoJob['readIssue']>['operation'];
+const READ_OUTAGE_LIMIT_MS = 24 * 60 * 60 * 1000;
+type RecordJob = {
+  job: CloudVideoJob;
+  withdrawalReason?: string;
+  readRetry?: { since: number; attempts: number; nextAt?: number };
+} & JobConnection;
 type AccountScope = { conversationId: string; requestId?: string };
 function persistJson(filename: string, value: unknown) {
   const temporary = filename + '.' + randomUUID() + '.tmp';
@@ -51,8 +61,32 @@ function persistJson(filename: string, value: unknown) {
     throw error;
   }
 }
+/** Older stores may contain different jobs with UUIDs differing only by case. */
+function findSubmission(jobs: RecordJob[], submissionId: string, inScope: (record: RecordJob) => boolean) {
+  const key = submissionId.toLowerCase();
+  const identity = (record: RecordJob) =>
+    record.job.submissionId ?? ('connection' in record ? record.job.requestId : undefined);
+  const candidates = jobs.filter((record) => inScope(record) && identity(record)?.toLowerCase() === key);
+  if (candidates.length <= 1) return candidates[0];
+  const exact = candidates.filter((record) => identity(record) === submissionId);
+  if (exact.length === 1) return exact[0];
+  throw new Error('CLOUD_VIDEO_SUBMISSION_AMBIGUOUS');
+}
+
+function withdraw(record: RecordJob, reason: string) {
+  // Keep the identity and original grant. Readers already awaiting authorization
+  // hold this very record and must observe its final decision too.
+  record.withdrawalReason = reason;
+  Object.assign(record.job, { status: 'failed', stage: 'failed', error: reason, submissionUncertain: false });
+}
 function publicJob(record: RecordJob): CloudVideoJob {
   if ('connection' in record) return { ...record.job };
+  if (record.withdrawalReason) throw new VideoSubmissionNotice({ state: 'not_sent', reason: record.withdrawalReason });
+  if (record.job.status === 'queued' && record.job.stage === 'submitting')
+    throw new VideoSubmissionNotice({
+      state: 'checking',
+      deadline: Date.parse(record.job.createdAt) + VIDEO_SUBMISSION_LIMIT_MS,
+    });
   const { remoteId: _handle, ...job } = record.job;
   return job;
 }
@@ -79,21 +113,166 @@ export class CloudVideoService {
   private readonly playbackKey = randomBytes(32);
   private polling = false;
   private closed = false;
+  private recoveryIndexError?: string;
+  private readonly pendingWithdrawals = new Map<string, string>();
+  private withdrawalBackupDirty = false;
   constructor(private readonly options: Options) {
     fs.mkdirSync(options.root, { recursive: true });
     this.filename = path.join(options.root, 'cloud-video.json');
     this.state = fs.existsSync(this.filename)
       ? (JSON.parse(fs.readFileSync(this.filename, 'utf8')) as State)
       : { connections: [], bindings: {}, jobs: [] };
-    for (const { job } of this.state.jobs) {
+    this.restoreWithdrawals();
+    for (const record of this.state.jobs) {
+      const { job } = record;
+      if ('account' in record && !record.withdrawalReason && job.status === 'failed') {
+        // Recover receipts that earlier versions stopped after a single read
+        // failure. Never reopen a provider failure, a revoked grant or a timed-out read.
+        if (
+          job.remoteId &&
+          !job.readIssue &&
+          ['CLOUD_VIDEO_HTTP_400', 'CLOUD_VIDEO_HTTP_403', 'CLOUD_VIDEO_HTTP_422', 'CLOUD_VIDEO_REMOTE_LOST'].includes(
+            job.error ?? ''
+          )
+        ) {
+          const completed = job.downloadBytes !== undefined;
+          job.status = completed ? 'running' : 'queued';
+          job.stage = completed ? 'downloading' : 'queued';
+          delete job.error;
+        }
+        // Older builds could overwrite a receipt with a local index/write error.
+        // Resume only the authenticated status read using the existing receipt.
+        if (
+          job.remoteId &&
+          job.submissionUncertain &&
+          (job.error === 'CLOUD_MEDIA_DEFAULT_INVALID' || job.error === 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN')
+        ) {
+          job.status = 'queued';
+          job.stage = 'queued';
+          delete job.error;
+          delete job.submissionUncertain;
+        } else if (
+          !job.remoteId &&
+          /^(?:CLOUD_CONFLICT|CLOUD_AUTH_REQUIRED|CLOUD_(?:MEDIA|VIDEO)_HTTP_(?:401|409))$/.test(job.error ?? '')
+        ) {
+          // Older Core versions used these same codes on both sides of dispatch.
+          job.submissionUncertain = true;
+        }
+      }
+      if (
+        job.remoteId &&
+        job.status === 'failed' &&
+        !job.readIssue &&
+        !job.submissionUncertain &&
+        job.error !== 'CLOUD_VIDEO_GENERATION_FAILED'
+      ) {
+        const authorization = [
+          'CLOUD_CONFLICT',
+          'CLOUD_AUTH_REQUIRED',
+          'CLOUD_MEDIA_ACCOUNT_CHANGED',
+          'CLOUD_VIDEO_HTTP_401',
+          'CLOUD_VIDEO_HTTP_403',
+        ].includes(job.error ?? '');
+        job.readIssue = {
+          operation: job.downloadBytes === undefined ? 'status' : 'download',
+          reason: authorization ? 'authorization' : 'unavailable',
+        };
+      }
+      if (job.status === 'failed' && job.submissionUncertain && job.stage === 'submitting') job.stage = 'failed';
       if (!job.remoteId && ['queued', 'running'].includes(job.status)) {
-        Object.assign(job, { status: 'failed', submissionUncertain: true, error: 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN' });
+        Object.assign(job, {
+          status: 'failed',
+          stage: 'failed',
+          submissionUncertain: true,
+          error: 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
+        });
       }
     }
     this.persist();
   }
   private persist(): void {
     persistJson(this.filename, this.state);
+    if (this.pendingWithdrawals.size) {
+      this.pendingWithdrawals.clear();
+      this.withdrawalBackupDirty = false;
+      try {
+        fs.rmSync(this.withdrawalFile, { force: true });
+      } catch {
+        // Proof is scoped to a local reservation ID and ignored once terminal.
+        console.warn('CLOUD_VIDEO_WITHDRAWAL_CLEANUP_FAILED');
+      }
+    }
+    this.syncRecoveryIndex();
+  }
+  private get withdrawalFile() {
+    return path.join(this.options.root, 'cloud-video-withdrawals.json');
+  }
+  private restoreWithdrawals(): void {
+    if (!fs.existsSync(this.withdrawalFile)) return;
+    try {
+      const entries: unknown = JSON.parse(fs.readFileSync(this.withdrawalFile, 'utf8'));
+      if (!Array.isArray(entries)) throw new Error();
+      const proofs = new Map<string, string>();
+      for (const entry of entries) {
+        // Earlier versions saved only the exact local reservation IDs.
+        if (typeof entry === 'string') proofs.set(entry, 'CLOUD_VIDEO_WITHDRAWN');
+        else if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string')
+          proofs.set(entry[0], withdrawalReason.parse(entry[1]));
+        else throw new Error();
+      }
+      for (const [id, reason] of proofs) this.pendingWithdrawals.set(id, reason);
+      for (const record of this.state.jobs) {
+        const { job } = record;
+        const reason = proofs.get(job.id);
+        if (reason && 'account' in record && job.status === 'queued' && job.stage === 'submitting' && !job.remoteId)
+          withdraw(record, reason);
+      }
+    } catch {
+      // Without proof of a local refusal, retain the normal uncertain-submission protection.
+      console.warn('CLOUD_VIDEO_WITHDRAWAL_READ_FAILED');
+    }
+  }
+  private retryWithdrawal(): void {
+    if (!this.pendingWithdrawals.size) return;
+    try {
+      // Flush the latest state, including any jobs accepted since the failed write.
+      this.persist();
+    } catch {
+      if (!this.withdrawalBackupDirty) return;
+      try {
+        // If only the main file is locked, preserve proof across a restart.
+        persistJson(this.withdrawalFile, [...this.pendingWithdrawals]);
+        this.withdrawalBackupDirty = false;
+      } catch {
+        // Both writes will be retried on the next poll or shutdown.
+      }
+    }
+  }
+  private syncRecoveryIndex(): void {
+    // Derive on startup too: existing durable jobs predate the recovery index.
+    const recoverable = [
+      ...new Set(
+        this.state.jobs
+          .filter((record) => 'account' in record && record.job.requestId === record.job.conversationId)
+          .map(({ job }) => job.conversationId)
+      ),
+    ];
+    let failure = 'CLOUD_MEDIA_RECOVERY_INDEX_READ_FAILED';
+    try {
+      const markers = this.preferences();
+      if (JSON.stringify(markers.recoverableVideoConversations ?? []) !== JSON.stringify(recoverable)) {
+        if (recoverable.length) markers.recoverableVideoConversations = recoverable;
+        else delete markers.recoverableVideoConversations;
+        failure = 'CLOUD_MEDIA_RECOVERY_INDEX_WRITE_FAILED';
+        persistJson(this.preferenceFile, markers);
+      }
+      this.recoveryIndexError = undefined;
+    } catch {
+      // This derived index never decides whether a paid task was accepted.
+      // Retry on the next commit or poll, without logging account data or inputs.
+      if (this.recoveryIndexError !== failure) console.warn(failure);
+      this.recoveryIndexError = failure;
+    }
   }
   connections(): PublicVideoConnection[] {
     return this.state.connections.map(({ apiKey, ...connection }) => ({ ...connection, hasApiKey: Boolean(apiKey) }));
@@ -109,9 +288,13 @@ export class CloudVideoService {
   private get preferenceFile() {
     return path.join(this.options.root, 'account-defaults.json');
   }
-  private preferences(): Partial<Record<MediaKind, string>> {
+  private preferences(): { image?: string; video?: string; recoverableVideoConversations?: string[] } {
     if (!fs.existsSync(this.preferenceFile)) return {};
-    return JSON.parse(fs.readFileSync(this.preferenceFile, 'utf8')) as Partial<Record<MediaKind, string>>;
+    try {
+      return accountMediaDefaultMarkers.parse(JSON.parse(fs.readFileSync(this.preferenceFile, 'utf8')));
+    } catch {
+      throw new Error('CLOUD_MEDIA_DEFAULT_INVALID');
+    }
   }
   accountDefaults(): Partial<Record<MediaKind, MediaTarget>> {
     const choices = this.preferences();
@@ -164,8 +347,19 @@ export class CloudVideoService {
       throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
     return ref;
   }
-  async resolveAccount(kind: MediaKind, scope: AccountScope, runtime: MediaRuntime): Promise<BoundMediaTarget> {
+  /** Validate an invocation's original opaque selection without replacing it. */
+  assertAccountDefaultMarker(kind: MediaKind, scope: AccountScope, expectedDefaultMarker?: string): void {
+    if (!scope.requestId && expectedDefaultMarker !== undefined && this.preferences()[kind] !== expectedDefaultMarker)
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+  }
+  async resolveAccount(
+    kind: MediaKind,
+    scope: AccountScope,
+    runtime: MediaRuntime,
+    expectedDefaultMarker?: string
+  ): Promise<BoundMediaTarget> {
     if (runtime.conversationId !== scope.conversationId) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    this.assertAccountDefaultMarker(kind, scope, expectedDefaultMarker);
     const ref = this.accountSelection(kind, scope);
     if (!ref) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
     await this.accountBroker.verify(runtime);
@@ -175,6 +369,7 @@ export class CloudVideoService {
       scope.conversationId,
       scope.requestId
     );
+    this.assertAccountDefaultMarker(kind, scope, expectedDefaultMarker);
     if (ref !== this.accountSelection(kind, scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     return target;
   }
@@ -183,41 +378,148 @@ export class CloudVideoService {
     runtime: MediaRuntime,
     submissionId: string,
     input: AccountGeneration,
-    expectedTarget?: MediaTarget
+    expectedTarget?: MediaTarget,
+    mediaAdjustments: NonNullable<CloudVideoJob['mediaAdjustments']> = [],
+    expectedDefaultMarker?: string
   ) {
-    const requestId = scope.requestId ?? scope.conversationId;
-    const matches = (r: RecordJob) =>
-      'account' in r &&
-      r.job.conversationId === scope.conversationId &&
-      r.job.requestId === requestId &&
-      r.job.submissionId === submissionId;
-    const prior = this.state.jobs.find(matches);
-    if (prior) {
-      await this.accountBroker.verify(runtime);
-      if ('account' in prior) await this.accountBroker.assertAccount(prior.account);
-      return publicJob(prior);
-    }
-    const account = await this.resolveAccount('video', scope, runtime);
+    const initialSelection = (() => {
+      try {
+        return { selected: this.accountSelection('video', scope) };
+      } catch (error) {
+        if (scope.requestId) throw error;
+        return { error };
+      }
+    })();
+    const prior = await this.replayAccount(scope, runtime, submissionId);
+    if (prior) return prior;
+    if ('error' in initialSelection) throw initialSelection.error;
+    const selected = initialSelection.selected;
+    const assertDefaultMarker = () => {
+      this.assertAccountDefaultMarker('video', scope, expectedDefaultMarker);
+      if (selected !== this.accountSelection('video', scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+    };
+    assertDefaultMarker();
+    if (selected !== this.accountSelection('video', scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     if (
-      input.mode &&
+      expectedTarget &&
+      (!selected || expectedTarget.accountId !== selected.accountId || expectedTarget.modelId !== selected.modelId)
+    )
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+    const account = await this.resolveAccount('video', scope, runtime, expectedDefaultMarker);
+    if (
+      (input.mode || expectedTarget) &&
       (!expectedTarget || expectedTarget.accountId !== account.accountId || expectedTarget.modelId !== account.modelId)
     )
       throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
-    const duplicate = this.state.jobs.find(matches);
-    if (duplicate) return publicJob(duplicate);
+    if (!input.mode) validateLegacyAccountInput(input);
+    // A concurrent request may have reserved this identity during account resolution.
+    const duplicate = this.accountJob(scope, submissionId);
+    if (duplicate) return this.authorizedAccountJob(duplicate, scope);
     const [width, height] = input.size?.split('x').map(Number) ?? [];
+    const { size, seconds, mode, ratio, options } = input;
+    if (mediaAdjustments.some(({ field, used, requested }) => used !== input[field] || used === requested))
+      throw new Error('CLOUD_MEDIA_INPUT_INVALID');
+    assertDefaultMarker();
     return this.startJob(
       {
-        requestId,
+        requestId: scope.requestId ?? scope.conversationId,
         submissionId,
         conversationId: scope.conversationId,
         connectionId: 'account-media',
         model: account.modelId,
         width,
         height,
+        mediaParameters: { size, seconds, mode, ratio, options },
+        mediaAdjustments,
       },
       { account },
-      () => this.accountBroker.video(account, input)
+      (beforeSend) =>
+        this.accountBroker.video(account, input, () => {
+          assertDefaultMarker();
+          beforeSend();
+        })
+    );
+  }
+  /** Read by original submission ID. No path through this method can create a job. */
+  async recoverVideo(scope: AccountScope, runtime: MediaRuntime, submissionId: string, refresh = false) {
+    const binding = scope.requestId && this.state.bindings[scope.requestId];
+    if (!binding) {
+      const job = await this.replayAccount(scope, runtime, submissionId);
+      if (!refresh || !job?.readIssue) return job;
+      const record = this.jobRecord(job.id, scope.requestId ?? scope.conversationId);
+      if (!(await this.recheckStopped(record))) return job;
+      await this.accountBroker.verify(runtime);
+      return this.authorizedAccountJob(record, scope);
+    }
+    if (runtime.conversationId !== scope.conversationId || binding.conversationId !== scope.conversationId)
+      throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    await this.accountBroker.verify(runtime);
+    const prior = findSubmission(
+      this.state.jobs,
+      submissionId,
+      (record) =>
+        'connection' in record &&
+        record.job.conversationId === scope.conversationId &&
+        record.job.requestId === scope.requestId &&
+        record.job.connectionId === binding.connectionId
+    );
+    if (!prior) return;
+    const assertCreation = () =>
+      this.accountBroker.assertCreation(
+        scope.conversationId,
+        scope.requestId,
+        'video',
+        binding.managed ? 'local' : 'cloud',
+        binding.managed ? MANAGED_H3_MODEL_ID : 'cloud-video:' + binding.connectionId
+      );
+    await assertCreation();
+    if (refresh && (await this.recheckStopped(prior))) {
+      await this.accountBroker.verify(runtime);
+      await assertCreation();
+    }
+    return publicJob(prior);
+  }
+  private async recheckStopped(record: RecordJob) {
+    if (
+      record.job.status === 'failed' &&
+      record.job.readIssue &&
+      ['limit', 'unavailable'].includes(record.job.readIssue.reason)
+    ) {
+      await this.readAccepted(record, true);
+      return true;
+    }
+    return false;
+  }
+  /** Recover a scoped task using its original account, without reading the catalog or attachments. */
+  async replayAccount(
+    scope: AccountScope,
+    runtime: MediaRuntime,
+    submissionId: string
+  ): Promise<CloudVideoJob | undefined> {
+    if (runtime.conversationId !== scope.conversationId) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    await this.accountBroker.verify(runtime);
+    const prior = this.accountJob(scope, submissionId);
+    if (prior) return this.authorizedAccountJob(prior, scope);
+  }
+  private async authorizedAccountJob(record: RecordJob, scope: AccountScope) {
+    if (!('account' in record)) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    await this.accountBroker.assertCreation(
+      scope.conversationId,
+      scope.requestId,
+      'video',
+      'cloud',
+      accountMediaId(record.account.accountId, record.account.modelId)
+    );
+    await this.accountBroker.assertAccount(record.account);
+    return publicJob(record);
+  }
+  private accountJob(scope: AccountScope, submissionId: string): RecordJob | undefined {
+    const requestId = scope.requestId ?? scope.conversationId;
+    if (scope.requestId && this.state.accountBindings?.[requestId]?.conversationId !== scope.conversationId) return;
+    return findSubmission(
+      this.state.jobs,
+      submissionId,
+      (r) => 'account' in r && r.job.conversationId === scope.conversationId && r.job.requestId === requestId
     );
   }
   saveConnection(raw: CloudVideoConnectionInput): PublicVideoConnection {
@@ -260,11 +562,13 @@ export class CloudVideoService {
     submissionId = requestId,
     expected?: Pick<CloudVideoConnection, 'protocol' | 'baseUrl'>
   ): Promise<CloudVideoJob> {
-    const matches = (record: RecordJob): boolean =>
-      'connection' in record &&
-      record.job.requestId === requestId &&
-      (record.job.submissionId ?? record.job.requestId) === submissionId;
-    const prior = this.state.jobs.find(matches);
+    const existing = () =>
+      findSubmission(
+        this.state.jobs,
+        submissionId,
+        (record) => 'connection' in record && record.job.requestId === requestId
+      );
+    const prior = existing();
     if (prior) return { ...prior.job };
     const binding = this.state.bindings[requestId];
     if (!binding) throw new Error('CLOUD_VIDEO_BINDING_REQUIRED');
@@ -277,7 +581,7 @@ export class CloudVideoService {
     validateVideoInput(connection, input);
     // Validate every local upload before reserving the submission identity.
     if (!this.options.adapter) await buildVideoForm(connection, input);
-    const duplicate = this.state.jobs.find(matches);
+    const duplicate = existing();
     if (duplicate) return { ...duplicate.job };
     const snapshot = { ...connection };
     return this.startJob(
@@ -295,14 +599,101 @@ export class CloudVideoService {
       () => (this.options.adapter ?? createVideoAdapter)(snapshot).submit(input)
     );
   }
+  private saveReceipt(job: CloudVideoJob, remote: RemoteVideoJob) {
+    delete job.submissionUncertain;
+    delete job.error;
+    job.remoteId = remote.id;
+    job.status = remote.status === 'failed' ? 'failed' : remote.status === 'queued' ? 'queued' : 'running';
+    job.stage =
+      remote.status === 'completed'
+        ? 'downloading'
+        : remote.status === 'failed'
+          ? 'failed'
+          : remote.status === 'queued'
+            ? 'queued'
+            : 'generating';
+    job.progressKnown = remote.progress !== undefined;
+    job.progress = remote.progress ?? 0;
+    job.lastCheckedAt = job.updatedAt = new Date().toISOString();
+    if (remote.status === 'failed') job.error = 'CLOUD_VIDEO_GENERATION_FAILED';
+    // A storage failure after acceptance must retain the remote receipt in
+    // memory for replay/polling, while the durable reservation prevents rebilling.
+    this.persist();
+  }
+  private async submitBeforeDeadline(job: CloudVideoJob, submit: (beforeSend: () => void) => Promise<RemoteVideoJob>) {
+    const deadline = Date.parse(job.createdAt) + VIDEO_SUBMISSION_LIMIT_MS;
+    let dispatched = false;
+    let expired = false;
+    const timeout = () => new Error('CLOUD_VIDEO_SUBMISSION_TIMEOUT');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => {
+          expired = true;
+          reject(timeout());
+        },
+        Math.max(0, deadline - Date.now())
+      );
+    });
+    let request: Promise<RemoteVideoJob> | undefined;
+    try {
+      // A timeout cannot cancel a late continuation. Fence the actual write too.
+      request = submit(() => {
+        if (expired || Date.now() >= deadline) throw timeout();
+        dispatched = true;
+      });
+      return await Promise.race([limit, request]);
+    } catch (error) {
+      if (dispatched) {
+        if (expired && request) {
+          // The caller stops waiting at the deadline. A real receipt can still
+          // resolve that same uncertain job while this service owns the store.
+          void request.then(
+            (receipt) => {
+              if (this.closed || !job.submissionUncertain || job.remoteId) return;
+              try {
+                this.saveReceipt(job, receipt);
+              } catch {
+                console.warn('CLOUD_VIDEO_RECEIPT_WRITE_FAILED');
+              }
+            },
+            () => {
+              /* A lost receipt remains uncertain. */
+            }
+          );
+        }
+        throw error;
+      }
+      // Validation, Core bootstrap and handshake failures before the write
+      // fence are as definitive as a local selection refusal.
+      const reason =
+        withdrawalReason.safeParse(error instanceof Error ? error.message : undefined).data ?? 'CLOUD_VIDEO_WITHDRAWN';
+      throw new VideoSubmissionNotice({ state: 'not_sent', reason });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   private async startJob(
     identity: Pick<
       CloudVideoJob,
-      'requestId' | 'submissionId' | 'conversationId' | 'connectionId' | 'model' | 'width' | 'height' | 'aspectRatio'
+      | 'requestId'
+      | 'submissionId'
+      | 'conversationId'
+      | 'connectionId'
+      | 'model'
+      | 'width'
+      | 'height'
+      | 'aspectRatio'
+      | 'mediaParameters'
+      | 'mediaAdjustments'
     >,
     route: JobConnection,
-    submit: () => Promise<RemoteVideoJob>
+    submit: (beforeSend: () => void) => Promise<RemoteVideoJob>
   ) {
+    // Scope mismatches must never expose the other job or pay again under its UUID.
+    const key = identity.submissionId?.toLowerCase();
+    if (key && this.state.jobs.some(({ job }) => (job.submissionId ?? job.requestId).toLowerCase() === key))
+      throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
     const job: CloudVideoJob = {
       ...identity,
       id: randomUUID(),
@@ -312,35 +703,53 @@ export class CloudVideoService {
       stage: 'submitting',
       createdAt: new Date().toISOString(),
     };
-    const record = { job, ...route };
+    const record: RecordJob = { job, ...route };
     this.state.jobs.push(record);
-    this.persist();
-    this.active.add(job.id);
     try {
-      const remote = await submit();
-      job.remoteId = remote.id;
-      job.status = remote.status === 'failed' ? 'failed' : remote.status === 'queued' ? 'queued' : 'running';
-      job.stage = remote.status === 'failed' ? 'failed' : remote.status === 'queued' ? 'queued' : 'generating';
-      job.progressKnown = remote.progress !== undefined;
-      job.progress = remote.progress ?? 0;
-      job.lastCheckedAt = job.updatedAt = new Date().toISOString();
-      if (remote.status === 'failed') job.error = 'CLOUD_VIDEO_GENERATION_FAILED';
       this.persist();
     } catch (error) {
-      // An HTTP rejection proves no accepted job; a lost response does not.
-      const status = (error as { status?: number }).status;
-      Object.assign(job, {
-        status: 'failed',
-        stage: 'failed',
-        submissionUncertain: !status || status >= 500,
-        error:
-          'account' in record && error instanceof Error && /^CLOUD_[A-Z0-9_]+$/.test(error.message)
-            ? error.message
-            : status
-              ? `CLOUD_VIDEO_HTTP_${status}`
-              : 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
-      });
-      this.persist();
+      // No upstream work is allowed until its identity is durably reserved.
+      this.state.jobs.splice(this.state.jobs.indexOf(record), 1);
+      throw error;
+    }
+    this.active.add(job.id);
+    try {
+      let remote: RemoteVideoJob;
+      try {
+        remote = 'account' in record ? await this.submitBeforeDeadline(job, submit) : await submit(() => {});
+      } catch (error) {
+        if (error instanceof VideoSubmissionNotice && error.details.state === 'not_sent') {
+          const { reason } = error.details;
+          withdraw(record, reason);
+          try {
+            this.persist();
+          } catch {
+            this.pendingWithdrawals.set(job.id, reason);
+            this.withdrawalBackupDirty = true;
+            console.warn('CLOUD_VIDEO_WITHDRAWAL_WRITE_FAILED');
+            this.retryWithdrawal();
+            if (this.withdrawalBackupDirty) console.warn('CLOUD_VIDEO_WITHDRAWAL_BACKUP_FAILED');
+          }
+          throw error;
+        }
+        // Older Core builds used 401 and 409 even after the supplier received
+        // the POST. A verified pre-dispatch refusal is handled above.
+        const status = (error as { status?: number } | undefined)?.status;
+        Object.assign(job, {
+          status: 'failed',
+          stage: 'failed',
+          submissionUncertain: !status || status >= 500 || ('account' in record && (status === 401 || status === 409)),
+          error:
+            'account' in record && error instanceof Error && /^CLOUD_[A-Z0-9_]+$/.test(error.message)
+              ? error.message
+              : status
+                ? `CLOUD_VIDEO_HTTP_${status}`
+                : 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
+        });
+        this.persist();
+        return publicJob(record);
+      }
+      this.saveReceipt(job, remote);
     } finally {
       this.active.delete(job.id);
     }
@@ -391,9 +800,13 @@ export class CloudVideoService {
     if (this.job(id, scope).status !== 'succeeded') throw new Error('CLOUD_VIDEO_NOT_COMPLETE');
     return path.join(this.options.root, `${id}.mp4`);
   }
-  private async download(record: RecordJob): Promise<void> {
-    record.job.status = 'running';
-    record.job.stage = 'downloading';
+  private async download(record: RecordJob, once: boolean): Promise<void> {
+    // A one-off read must not re-enable automatic checks if the app exits mid-transfer.
+    if (once) this.stopReading(record, 'download', 'unavailable', 'CLOUD_VIDEO_DOWNLOAD_PAUSED');
+    else {
+      record.job.status = 'running';
+      record.job.stage = 'downloading';
+    }
     record.job.downloadBytes = 0;
     record.job.downloadTotalBytes = undefined;
     record.job.updatedAt = new Date().toISOString();
@@ -437,63 +850,150 @@ export class CloudVideoService {
     }
     fs.renameSync(temp, target);
   }
+  /** Advance an accepted job using only its original receipt and binding. */
+  private async readAccepted(record: RecordJob, once = false): Promise<void> {
+    const { job } = record;
+    if (!job.remoteId || this.closed || this.active.has(job.id)) return;
+    const operation = job.readIssue?.operation ?? (job.stage === 'downloading' ? 'download' : 'status');
+    const retry = record.readRetry;
+    if (!once && retry && Date.now() - retry.since >= READ_OUTAGE_LIMIT_MS) {
+      this.stopReading(record, operation, 'limit', 'CLOUD_VIDEO_READ_LIMIT');
+      this.persist();
+      return;
+    }
+    if (retry?.nextAt && Date.now() < retry.nextAt) return;
+    this.active.add(job.id);
+    try {
+      if (operation === 'status') {
+        let remote: RemoteVideoJob;
+        try {
+          remote = await this.adapter(record).retrieve(job.remoteId);
+          if (remote.id !== job.remoteId) throw new Error('CLOUD_VIDEO_REMOTE_ID_MISMATCH');
+        } catch (error) {
+          await this.readFailure(record, 'status', error, once);
+          return;
+        }
+        delete record.readRetry;
+        delete job.readIssue;
+        delete job.error;
+        job.progressKnown = remote.progress !== undefined;
+        job.progress = remote.progress ?? 0;
+        job.lastCheckedAt = job.updatedAt = new Date().toISOString();
+        if (remote.status === 'failed') {
+          job.status = 'failed';
+          job.stage = 'failed';
+          job.error = 'CLOUD_VIDEO_GENERATION_FAILED';
+          return;
+        }
+        if (remote.status !== 'completed') {
+          job.status = remote.status === 'queued' ? 'queued' : 'running';
+          job.stage = remote.status === 'queued' ? 'queued' : 'generating';
+          return;
+        }
+      }
+      // Persist the confirmed completion before any transfer. A retry or
+      // restart after this point must never depend on another status GET.
+      try {
+        await this.download(record, once);
+      } catch (error) {
+        await this.readFailure(record, 'download', error, once);
+        return;
+      }
+      delete record.readRetry;
+      delete job.readIssue;
+      delete job.error;
+      job.status = 'succeeded';
+      job.stage = 'completed';
+      job.progressKnown = true;
+      job.progress = 100;
+    } finally {
+      this.active.delete(job.id);
+      if (!this.closed) this.persist();
+    }
+  }
+
+  private stopReading(
+    record: RecordJob,
+    operation: ReadOperation,
+    reason: 'authorization' | 'limit' | 'unavailable',
+    code: string
+  ) {
+    const { job } = record;
+    job.status = 'failed';
+    job.stage = 'failed';
+    job.error = code;
+    job.readIssue = { operation, reason };
+    job.updatedAt = new Date().toISOString();
+    delete record.readRetry;
+  }
+
+  private async readFailure(record: RecordJob, operation: ReadOperation, error: unknown, once: boolean) {
+    const { job } = record;
+    const status = (error as { status?: number } | undefined)?.status;
+    const code = error instanceof Error ? error.message : '';
+    if ('account' in record) {
+      // A supplier 401 becomes CLOUD_POLICY even when Core confirms that the
+      // account is valid. Only the original grant can establish loss of access.
+      try {
+        await this.accountBroker.assertAccount(record.account);
+      } catch (check) {
+        if (
+          check instanceof Error &&
+          ['CLOUD_AUTH_REQUIRED', 'CLOUD_CONFLICT', 'CLOUD_MEDIA_ACCOUNT_CHANGED'].includes(check.message)
+        ) {
+          this.stopReading(record, operation, 'authorization', code === 'CLOUD_CONFLICT' ? code : check.message);
+          return;
+        }
+        // A temporarily unreachable Core does not prove revocation.
+      }
+    } else if (status === 401 || status === 403) {
+      this.stopReading(record, operation, 'authorization', `CLOUD_VIDEO_HTTP_${status}`);
+      return;
+    } else if (code === 'CLOUD_VIDEO_REMOTE_LOST' && operation === 'status') {
+      this.stopReading(record, operation, 'unavailable', 'CLOUD_VIDEO_REMOTE_LOST');
+      return;
+    }
+    if (
+      ['CLOUD_VIDEO_INVALID_MP4', 'CLOUD_VIDEO_OUTPUT_TOO_LARGE', 'CLOUD_VIDEO_OUTPUT_VERIFICATION_FAILED'].includes(
+        code
+      )
+    ) {
+      this.stopReading(record, operation, 'unavailable', code);
+      return;
+    }
+    const now = Date.now();
+    const retry = record.readRetry ?? { since: now, attempts: 0 };
+    if (once) {
+      this.stopReading(
+        record,
+        operation,
+        'unavailable',
+        operation === 'download' ? 'CLOUD_VIDEO_DOWNLOAD_PAUSED' : 'CLOUD_VIDEO_STATUS_PAUSED'
+      );
+      return;
+    }
+    if (now - retry.since >= READ_OUTAGE_LIMIT_MS) {
+      this.stopReading(record, operation, 'limit', 'CLOUD_VIDEO_READ_LIMIT');
+      return;
+    }
+    // The first retry uses the next regular service tick. Further failures
+    // back off across process restarts, with a five-minute ceiling.
+    retry.attempts++;
+    if (retry.attempts > 1) retry.nextAt = now + Math.min(300_000, 2500 * 2 ** Math.min(retry.attempts - 1, 7));
+    record.readRetry = retry;
+    job.readIssue = { operation, reason: 'retrying' };
+    job.error = operation === 'download' ? 'CLOUD_VIDEO_DOWNLOAD_RETRYING' : 'CLOUD_VIDEO_CONNECTION_RETRYING';
+    job.updatedAt = new Date(now).toISOString();
+  }
+
   async poll(): Promise<void> {
     if (this.polling || this.closed) return;
     this.polling = true;
     try {
+      this.retryWithdrawal();
+      this.syncRecoveryIndex();
       for (const record of this.state.jobs) {
-        const { job } = record;
-        if (!job.remoteId || !['queued', 'running'].includes(job.status) || this.active.has(job.id)) continue;
-        try {
-          const remote = await this.adapter(record).retrieve(job.remoteId);
-          if (remote.id !== job.remoteId) throw new Error('CLOUD_VIDEO_REMOTE_ID_MISMATCH');
-          job.error = undefined;
-          job.progressKnown = remote.progress !== undefined;
-          job.progress = remote.progress ?? 0;
-          job.lastCheckedAt = job.updatedAt = new Date().toISOString();
-          if (remote.status === 'failed') {
-            job.status = 'failed';
-            job.stage = 'failed';
-            job.error = 'CLOUD_VIDEO_GENERATION_FAILED';
-          } else if (remote.status === 'completed') {
-            await this.download(record);
-            job.status = 'succeeded';
-            job.stage = 'completed';
-            job.progressKnown = true;
-            job.progress = 100;
-          } else {
-            job.status = remote.status === 'queued' ? 'queued' : 'running';
-            job.stage = remote.status === 'queued' ? 'queued' : 'generating';
-          }
-        } catch (error) {
-          const status = (error as { status?: number }).status;
-          const outputError =
-            error instanceof Error &&
-            [
-              'CLOUD_VIDEO_INVALID_MP4',
-              'CLOUD_VIDEO_OUTPUT_TOO_LARGE',
-              'CLOUD_VIDEO_OUTPUT_VERIFICATION_FAILED',
-            ].includes(error.message)
-              ? error.message
-              : undefined;
-          const expiredGrant =
-            'account' in record && status === 409 && error instanceof Error && error.message === 'CLOUD_CONFLICT';
-          const permanent = status !== undefined && [400, 401, 403, 404, 422].includes(status);
-          if (permanent || outputError || expiredGrant) {
-            job.status = 'failed';
-            job.stage = 'failed';
-          }
-          job.error =
-            outputError ??
-            (expiredGrant
-              ? 'CLOUD_CONFLICT'
-              : status === 404
-                ? 'CLOUD_VIDEO_REMOTE_LOST'
-                : permanent
-                  ? `CLOUD_VIDEO_HTTP_${status}`
-                  : 'CLOUD_VIDEO_CONNECTION_RETRYING');
-        }
-        this.persist();
+        if (['queued', 'running'].includes(record.job.status)) await this.readAccepted(record);
       }
     } finally {
       this.polling = false;
@@ -504,6 +1004,7 @@ export class CloudVideoService {
     return !this.polling && !this.active.size;
   }
   close(): void {
+    this.retryWithdrawal();
     this.closed = true;
   }
 }

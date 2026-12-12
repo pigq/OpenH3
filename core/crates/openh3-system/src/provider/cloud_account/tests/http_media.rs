@@ -1139,6 +1139,179 @@ async fn logout_cancels_in_flight_inference_and_closes_local_artifact_access() {
     assert_eq!(denied["code"], "CLOUD_AUTH_REQUIRED");
 }
 
+async fn submit_video_across_account_change(v2: bool, expires: bool) {
+    use tokio::time::{Duration, timeout};
+    let (app, server, _, _) = router(true).await;
+    if expires {
+        mount_login(&server).await;
+        Mock::given(path("/api/openh3/activate"))
+            .respond_with(|_: &wiremock::Request| {
+                let mut grant = active();
+                grant["session_expires_at"] = json!(now() + 4);
+                ok(grant)
+            })
+            .mount(&server)
+            .await;
+        response(
+            &app,
+            request(
+                "POST",
+                "/login",
+                r#"{"username":"alice","password":"fixture-password"}"#,
+                &[CAP, CSRF[0], CSRF[1], CSRF[2]],
+            ),
+            StatusCode::OK,
+        )
+        .await;
+    } else {
+        login_app(&app, &server).await;
+    }
+    if v2 {
+        mount_v2_catalog(&server).await
+    } else {
+        catalog(&server).await
+    }
+    let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+    let mut input = if v2 {
+        json!({"model":"vid-v2","prompt":"fixture","mode":"text_to_video"})
+    } else {
+        json!({"model":"vid","prompt":"fixture","reference":{"data":STANDARD.encode(b"\x89PNG\r\n\x1a\nfixture"),"mime_type":"image/png"}})
+    };
+    let received = Arc::new(tokio::sync::Notify::new());
+    let notify = received.clone();
+    Mock::given(method("POST"))
+        .and(path("/v1/videos"))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            ResponseTemplate::new(201)
+                .set_delay(Duration::from_secs(30))
+                .set_body_json(json!({"id":"task_accepted","status":"queued"}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    input["binding"] = session["data"]["binding"].clone();
+    let submitting =
+        tokio::spawn(
+            app.clone()
+                .oneshot(request("POST", "/media/video", &input.to_string(), &POST_HEADERS)),
+        );
+    timeout(Duration::from_secs(10), received.notified()).await.unwrap();
+    if !expires {
+        response(
+            &app,
+            request("POST", "/logout", "{}", &[CAP, CSRF[0], CSRF[1], CSRF[2]]),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let interrupted = timeout(Duration::from_secs(10), submitting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(interrupted.status(), StatusCode::BAD_GATEWAY);
+    assert!(!interrupted.headers().contains_key("x-openh3-video-submission"));
+    let body: Value = serde_json::from_slice(&to_bytes(interrupted.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(body["code"], "CLOUD_VIDEO_SUBMISSION_UNCERTAIN");
+    assert!(!body.to_string().contains("task_accepted"));
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/v1/videos")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn video_submission_logout_after_supplier_receipt_is_uncertain() {
+    tokio::join!(
+        submit_video_across_account_change(false, false),
+        submit_video_across_account_change(true, false)
+    );
+}
+
+#[tokio::test]
+async fn video_submission_expiry_after_supplier_receipt_is_uncertain() {
+    tokio::join!(
+        submit_video_across_account_change(false, true),
+        submit_video_across_account_change(true, true)
+    );
+}
+
+#[tokio::test]
+async fn video_submission_pre_dispatch_account_rejection_is_definite() {
+    let (app, server, _, _) = router(true).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/videos"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    for (status, code) in [
+        (StatusCode::UNAUTHORIZED, "CLOUD_AUTH_REQUIRED"),
+        (StatusCode::CONFLICT, "CLOUD_CONFLICT"),
+    ] {
+        if status == StatusCode::CONFLICT {
+            login_app(&app, &server).await;
+        }
+        for input in [
+            json!({"binding":"stale","model":"vid","prompt":"fixture"}),
+            json!({"binding":"stale","model":"vid-v2","prompt":"fixture","mode":"text_to_video"}),
+        ] {
+            let denied = app
+                .clone()
+                .oneshot(request("POST", "/media/video", &input.to_string(), &POST_HEADERS))
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), status);
+            assert_eq!(denied.headers().get("x-openh3-video-submission").unwrap(), "not-sent");
+            let body: Value = serde_json::from_slice(&to_bytes(denied.into_body(), 65536).await.unwrap()).unwrap();
+            assert_eq!(body["code"], code);
+        }
+    }
+}
+
+#[tokio::test]
+async fn video_submission_catalog_outage_is_not_a_lost_supplier_receipt() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let session = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/videos"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(0)
+        .mount(&server)
+        .await;
+    for (route, mut input) in [
+        ("/api/openh3/media-models", json!({"model":"vid","prompt":"fixture"})),
+        (
+            "/api/openh3/media-models/v2",
+            json!({"model":"vid-v2","prompt":"fixture","mode":"text_to_video"}),
+        ),
+    ] {
+        Mock::given(path(route))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        input["binding"] = session["data"]["binding"].clone();
+        let denied = app
+            .clone()
+            .oneshot(request("POST", "/media/video", &input.to_string(), &POST_HEADERS))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(denied.headers().get("x-openh3-video-submission").unwrap(), "not-sent");
+        let body: Value = serde_json::from_slice(&to_bytes(denied.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "CLOUD_TRANSPORT");
+    }
+}
+
 #[tokio::test]
 async fn encrypted_video_receipts_survive_restart_but_cannot_cross_grants_or_local_owners() {
     let (server, db, svc, alice) = fixture().await;

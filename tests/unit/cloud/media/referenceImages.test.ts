@@ -208,6 +208,99 @@ describe('account media reference preparation', () => {
     ).rejects.toMatchObject({ code: 'CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED' });
   });
 
+  it('tries WebP when each PNG fits but their aggregate exceeds the catalog limit', async () => {
+    const pixels = noise(256, 256, 4);
+    for (let index = 3; index < pixels.length; index += 4) pixels[index] = 128;
+    const source = await sharp(pixels, { raw: { width: 256, height: 256, channels: 4 } })
+      .png()
+      .toBuffer();
+    await save('alpha-noise.png', source);
+    const input = [
+      { path: 'alpha-noise.png', role: 'first_frame' as const },
+      { path: 'alpha-noise.png', role: 'last_frame' as const },
+    ];
+    const [png] = await prepareAccountReferences(workspace, input.slice(0, 1), limits);
+    const pngBytes = Buffer.from(png.data, 'base64').byteLength;
+    const result = await prepareAccountReferences(workspace, input, {
+      ...limits,
+      max_bytes: pngBytes,
+      max_total_bytes: pngBytes + 100000,
+    });
+    expect(result.map(({ mime_type, role }) => ({ mime_type, role }))).toEqual([
+      { mime_type: 'image/png', role: 'first_frame' },
+      { mime_type: 'image/webp', role: 'last_frame' },
+    ]);
+    expect(
+      result.reduce((total, reference) => total + Buffer.from(reference.data, 'base64').byteLength, 0)
+    ).toBeLessThanOrEqual(pngBytes + 100000);
+    for (const reference of result) {
+      const { data, info } = await sharp(Buffer.from(reference.data, 'base64'))
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      expect(data[info.channels - 1]).toBe(128);
+    }
+    expect(await fs.readFile(path.join(workspace, 'alpha-noise.png'))).toEqual(source);
+  });
+
+  it('revisits an earlier PNG when a later image has no smaller encoding that fits the remaining budget', async () => {
+    const pixels = noise(256, 256, 4);
+    for (let index = 3; index < pixels.length; index += 4) pixels[index] = 128;
+    await save(
+      'large.png',
+      await sharp(pixels, { raw: { width: 256, height: 256, channels: 4 } })
+        .png()
+        .toBuffer()
+    );
+    await save(
+      'small.png',
+      await sharp({ create: { width: 64, height: 32, channels: 4, background: '#ff003380' } })
+        .png()
+        .toBuffer()
+    );
+    const input = [
+      { path: 'large.png', role: 'first_frame' as const },
+      { path: 'small.png', role: 'last_frame' as const },
+    ];
+    const [first] = await prepareAccountReferences(workspace, input.slice(0, 1), limits);
+    const firstBytes = Buffer.from(first.data, 'base64').byteLength;
+    const result = await prepareAccountReferences(workspace, input, { ...limits, max_total_bytes: firstBytes });
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ mime_type: 'image/webp', role: 'first_frame' });
+    expect(result[1].role).toBe('last_frame');
+    expect(
+      result.reduce((total, reference) => total + Buffer.from(reference.data, 'base64').byteLength, 0)
+    ).toBeLessThanOrEqual(firstBytes);
+  });
+
+  it('tries WebP for opaque images when the preferred JPEG batch exceeds the total bound', async () => {
+    const source = await sharp(noise(256, 256), { raw: { width: 256, height: 256, channels: 3 } })
+      .blur(2)
+      .png()
+      .toBuffer();
+    await save('opaque.webp', source);
+    const image = sharp(source).rotate().resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true });
+    const jpeg = await image.clone().jpeg({ quality: 90 }).toBuffer();
+    const webp = await image.clone().webp({ quality: 90 }).toBuffer();
+    expect((await sharp(source).metadata()).hasAlpha).toBe(false);
+    expect(webp.byteLength).toBeLessThan(jpeg.byteLength);
+    const result = await prepareAccountReferences(
+      workspace,
+      [
+        { path: 'opaque.webp', role: 'first_frame' },
+        { path: 'opaque.webp', role: 'last_frame' },
+      ],
+      { ...limits, max_bytes: jpeg.byteLength, max_total_bytes: jpeg.byteLength + webp.byteLength }
+    );
+    expect(result.map(({ mime_type, role }) => ({ mime_type, role }))).toEqual([
+      { mime_type: 'image/jpeg', role: 'first_frame' },
+      { mime_type: 'image/webp', role: 'last_frame' },
+    ]);
+    expect(result.reduce((total, reference) => total + Buffer.from(reference.data, 'base64').byteLength, 0)).toBe(
+      jpeg.byteLength + webp.byteLength
+    );
+    expect(await fs.readFile(path.join(workspace, 'opaque.webp'))).toEqual(source);
+  });
+
   it('rejects excess counts before reading files and preserves an empty reference list', async () => {
     await expect(
       prepareAccountReferences(workspace, [{ path: 'missing', role: 'reference' }], { ...limits, max_count: 0 })
@@ -223,6 +316,8 @@ describe('account media reference preparation', () => {
   });
 
   it('enforces exact per-image and aggregate encoded-image byte boundaries', async () => {
+    // Isolate byte boundaries from the separately tested alternative encoders.
+    const byteLimits = { max_count: 9, max_bytes: 4 * MIB, max_total_bytes: 24 * MIB, mime_types: ['image/jpeg'] };
     await save(
       'tiny.png',
       await sharp({ create: { width: 32, height: 16, channels: 3, background: '#884422' } })
@@ -230,21 +325,21 @@ describe('account media reference preparation', () => {
         .toBuffer()
     );
     const input = [{ path: 'tiny.png', role: 'reference' as const }];
-    const [first] = await prepareAccountReferences(workspace, input, limits);
+    const [first] = await prepareAccountReferences(workspace, input, byteLimits);
     const bytes = Buffer.from(first.data, 'base64').byteLength;
     expect(
       await prepareAccountReferences(workspace, [...input, ...input], {
-        ...limits,
+        ...byteLimits,
         max_count: 2,
         max_bytes: bytes,
         max_total_bytes: bytes * 2,
       })
     ).toEqual([first, first]);
-    await expect(prepareAccountReferences(workspace, input, { ...limits, max_bytes: bytes - 1 })).rejects.toMatchObject(
-      { code: 'CLOUD_MEDIA_REFERENCE_TOO_LARGE' }
-    );
     await expect(
-      prepareAccountReferences(workspace, [...input, ...input], { ...limits, max_total_bytes: bytes * 2 - 1 })
+      prepareAccountReferences(workspace, input, { ...byteLimits, max_bytes: bytes - 1 })
+    ).rejects.toMatchObject({ code: 'CLOUD_MEDIA_REFERENCE_TOO_LARGE' });
+    await expect(
+      prepareAccountReferences(workspace, [...input, ...input], { ...byteLimits, max_total_bytes: bytes * 2 - 1 })
     ).rejects.toMatchObject({ code: 'CLOUD_MEDIA_REFERENCE_TOO_LARGE' });
   });
 

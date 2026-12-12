@@ -229,6 +229,12 @@
       "invalid": "Check the service name, API URL and model. OpenAI Videos requires a model and API key.",
       "uncertain": "The server may have received this request. Automatic resubmission is disabled to prevent duplicate generation.",
       "retrying": "Waiting for the cloud service to respond. This task will be checked again automatically.",
+      "downloadRetrying": "Відео готове. Перерване завантаження автоматично повториться.",
+      "statusPaused": "Автоматичну перевірку зупинено. Згодом попросіть помічника перевірити початкове завдання. Не створюйте відео повторно.",
+      "downloadPaused": "Відео готове. Автоматичне завантаження зупинено. Згодом попросіть помічника завантажити початкове відео. Не створюйте його повторно.",
+      "accessPaused": "Доступ із початкового облікового запису недоступний. Автоматичну перевірку зупинено. Перевірте доступ і попросіть помічника знайти початкове завдання. Не створюйте відео повторно.",
+      "readLimit": "Після 24 годин безуспішного отримання результату автоматичні спроби зупинено.",
+      "requestRejected": "Запит на створення відео відхилено. Перевірте стан сервісу та налаштування.",
       "failed": "Video generation could not complete. Check the service status or task details before starting a new request.",
       "stages": {
         "submitting": "Submitting",

@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { cloudVideoInputSchema } from '@/common/chat/document/creation/cloudVideo';
 
 type Reply = { isError?: boolean; content: Array<{ type: string; text: string }> };
 type RegisteredTool = {
@@ -109,6 +110,45 @@ afterEach(() => {
 });
 
 describe('generic ComfyUI MCP tools', () => {
+  it('states the checking deadline applies to account submissions only', () => {
+    for (const name of ['openh3_cloud_video_recover', 'openh3_cloud_video_generate']) {
+      const description = registered.get(name)!.description;
+      expect(description).toMatch(/account.*310 seconds/i);
+      expect(description).toMatch(/manual.*managed.*job ID/i);
+    }
+  });
+  it('advertises only supported manual cloud connection input fields', async () => {
+    vi.stubEnv('OPENH3_CREATION_SOURCE', 'cloud');
+    vi.stubEnv('OPENH3_CREATION_KIND', 'video');
+    vi.stubEnv('OPENH3_CREATION_MODEL', 'cloud-video:manual-connection');
+    vi.resetModules();
+    registered.clear();
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    const advertised = z.object(registered.get('openh3_cloud_video_generate')!.schema);
+    const submissionId = '12345678-1234-4234-8234-123456789abc';
+    for (const extra of [
+      { mode: 'text_to_video' },
+      { referenceRoles: ['first_frame'] },
+      { audio: true },
+      { size: '1280x720' },
+      { imagePaths: ['a.png', 'b.png', 'c.png'] },
+      { duration: 121 },
+    ])
+      expect(advertised.safeParse({ submissionId, input: { prompt: 'manual connection', ...extra } }).success).toBe(
+        false
+      );
+    const accepted = advertised.parse({
+      submissionId,
+      input: {
+        prompt: 'manual connection',
+        duration: 4.4,
+        width: 1280,
+        height: 768,
+        imagePaths: ['first.png', 'last.png'],
+      },
+    });
+    expect(cloudVideoInputSchema.safeParse(accepted.input).success).toBe(true);
+  });
   it.each(['openh3', 'aionui'])(
     'explains %s model routing without treating a result action as a tool action',
     (prefix) => {
@@ -969,6 +1009,20 @@ describe('generic ComfyUI MCP tools', () => {
     expect(fetchMock.mock.calls[1][1].method).toBeUndefined();
   });
 
+  it('keeps accepted parameter adjustments alongside the read-only recovery warning', async () => {
+    const jobId = '12345678-1234-4234-8234-123456789abc';
+    const mediaAdjustments = [{ field: 'seconds', requested: 16, used: 8 }];
+    respond({
+      id: jobId,
+      status: 'running',
+      readIssue: { operation: 'download', reason: 'retrying' },
+      mediaAdjustments,
+    });
+    const result = JSON.parse((await invoke('openh3_cloud_video_status', { jobId })).content[0].text);
+    expect(result.adjustments).toEqual(mediaAdjustments);
+    expect(result.instruction).toMatch(/adjusted/i);
+    expect(result.instruction).toMatch(/do not resubmit/i);
+  });
   it('preserves an uncertain cloud submission without retrying or replacing its identity', async () => {
     vi.stubEnv('OPENH3_CREATION_SOURCE', 'cloud');
     vi.stubEnv('OPENH3_CREATION_KIND', 'video');

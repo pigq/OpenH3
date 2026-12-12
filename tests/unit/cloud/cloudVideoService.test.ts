@@ -153,6 +153,25 @@ describe('persistent cloud video jobs', () => {
     await resumed.poll();
     expect(factory).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'http://server/v1', apiKey: 'secret' }));
   });
+  it('preserves distinct historical manual jobs and never resolves ambiguous case by insertion order', async () => {
+    const { root, service, options, adapter } = fixture();
+    const lower = 'adba6070-cfa6-4555-b20a-a90ccee935cb',
+      upper = lower.toUpperCase();
+    const first = await service.submit('request', { prompt: 'a' }, lower);
+    const second = await service.submit('request', { prompt: 'b' }, 'another');
+    service.close();
+    const file = path.join(root, 'cloud-video.json');
+    const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+    legacy.jobs[1].job.submissionId = upper;
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    const restored = new CloudVideoService(options);
+    expect((await restored.submit('request', { prompt: 'b' }, upper)).id).toBe(second.id);
+    expect((await restored.submit('request', { prompt: 'a' }, lower)).id).toBe(first.id);
+    await expect(restored.submit('request', { prompt: 'ambiguous' }, 'A' + lower.slice(1))).rejects.toThrow(
+      'CLOUD_VIDEO_SUBMISSION_AMBIGUOUS'
+    );
+    expect(adapter.submit).toHaveBeenCalledTimes(2);
+  });
   it('supports a later generation in the same conversation with a distinct submission identity', async () => {
     const { service, adapter } = fixture();
     const first = await service.submit('request', { prompt: 'fox' }, 'first');
@@ -190,6 +209,30 @@ describe('persistent cloud video jobs', () => {
     await service.poll();
     expect(adapter.submit).toHaveBeenCalledTimes(1);
     expect(service.updateIdle()).toBe(true);
+  });
+  it('keeps a direct connection receipt on a temporary HTTP 404 and retrieves the same video', async () => {
+    const { connection } = fixture();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ id: 'remote', status: 'queued' }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ id: 'remote', status: 'completed' }))
+      .mockResolvedValueOnce(new Response(Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109])));
+    const { createVideoAdapter } = await import('@/process/services/media/cloud/videoAdapters');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'video-direct-'));
+    roots.push(root);
+    const direct = new CloudVideoService({ root, adapter: (config) => createVideoAdapter(config, fetcher) });
+    direct.saveConnection(connection);
+    direct.bind('request', 'conversation', connection.id);
+    const original = await direct.submit('request', { prompt: 'one video' });
+    await direct.poll();
+    expect(direct.job(original.id, 'conversation')).toMatchObject({
+      status: 'queued',
+      readIssue: { operation: 'status', reason: 'retrying' },
+    });
+    await direct.poll();
+    expect(direct.job(original.id, 'conversation')).toMatchObject({ id: original.id, status: 'succeeded' });
+    expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
   });
   it('keeps queued jobs on transient GET failures and reports remote loss', async () => {
     const { service, adapter } = fixture();
