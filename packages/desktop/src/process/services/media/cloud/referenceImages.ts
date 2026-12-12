@@ -104,7 +104,7 @@ export async function prepareAccountReferences(
     if (!(await fs.stat(root)).isDirectory()) throw failure('CLOUD_MEDIA_INPUT_INVALID');
     const maxBytes = Math.min(MAX_IMAGE_BYTES, limits.max_bytes);
     let totalBytes = 0;
-    const result: PreparedReference[] = [];
+    const candidatesByImage: Array<Array<{ reference: PreparedReference; bytes: number }>> = [];
     for (const reference of references) {
       const source = await readSource(root, reference.path);
       if (/^\s*</.test(source.subarray(0, 256).toString('utf8')))
@@ -121,11 +121,11 @@ export async function prepareAccountReferences(
       const candidates: PreparedReference['mime_type'][] = metadata.hasAlpha
         ? ['image/png', 'image/webp']
         : limits.mime_types.includes('image/jpeg')
-          ? ['image/jpeg']
+          ? ['image/jpeg', 'image/webp', 'image/png']
           : ['image/png', 'image/webp'];
       const allowed = candidates.filter((mime) => limits.mime_types.includes(mime));
       if (allowed.length === 0) throw failure('CLOUD_MEDIA_REFERENCE_FORMAT_UNSUPPORTED');
-      let prepared: PreparedReference | undefined;
+      const encoded: Array<{ reference: PreparedReference; bytes: number }> = [];
       for (const mime of allowed) {
         const encoder = image.clone();
         const bytes = await (
@@ -136,16 +136,28 @@ export async function prepareAccountReferences(
               : encoder.webp({ quality: 90 })
         ).toBuffer();
         if (bytes.byteLength <= maxBytes) {
-          totalBytes += bytes.byteLength;
-          if (totalBytes > limits.max_total_bytes) throw failure('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
-          prepared = { mime_type: mime, data: bytes.toString('base64'), role: reference.role };
-          break;
+          encoded.push({
+            reference: { mime_type: mime, data: bytes.toString('base64'), role: reference.role },
+            bytes: bytes.byteLength,
+          });
         }
       }
-      if (!prepared) throw failure('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
-      result.push(prepared);
+      if (!encoded.length) throw failure('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
+      totalBytes += encoded[0].bytes;
+      candidatesByImage.push(encoded);
     }
-    return result;
+    const selected = candidatesByImage.map((candidates) => candidates[0]);
+    // Prefer the original encoder order. Revisit earlier images only when later
+    // alternatives cannot make the complete ordered batch fit its shared budget.
+    for (let index = selected.length - 1; totalBytes > limits.max_total_bytes && index >= 0; index--) {
+      const smallest = candidatesByImage[index].reduce((best, candidate) =>
+        candidate.bytes < best.bytes ? candidate : best
+      );
+      totalBytes -= selected[index].bytes - smallest.bytes;
+      selected[index] = smallest;
+    }
+    if (totalBytes > limits.max_total_bytes) throw failure('CLOUD_MEDIA_REFERENCE_TOO_LARGE');
+    return selected.map(({ reference }) => reference);
   } catch (error) {
     if (error instanceof ReferenceImageError) throw error;
     if (error instanceof Error && error.message.includes('pixel limit'))

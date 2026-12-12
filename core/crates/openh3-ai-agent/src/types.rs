@@ -154,7 +154,7 @@ pub const CONVERSATION_RUNTIME_CONTEXT_VERSION: u32 = 2;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeCapabilities {
     pub conversation_runtime_context_version: Option<u32>,
-    /// Ordinary-chat tools added for the user's active account defaults.
+    /// Ordinary-chat account tools and their mode, including read-only recovery.
     pub account_media_tools: Vec<String>,
 }
 

@@ -1,6 +1,14 @@
 import { z } from 'zod';
 
 const identifier = z.string().min(1).max(256);
+/** Opaque selections and a credential-free index for rebuilding recovery tools. */
+export const accountMediaDefaultMarkers = z
+  .object({
+    image: z.string().uuid().optional(),
+    video: z.string().uuid().optional(),
+    recoverableVideoConversations: z.array(identifier).optional(),
+  })
+  .strict();
 const accountMediaModel = z.object({
   model_id: identifier,
   display_name: z.string().min(1).max(256),

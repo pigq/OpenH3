@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { H3GenerationSpec } from '../h3Job';
+import type { AccountMediaAdjustment } from './accountMedia';
 
 export const H3_CLOUD_BASE_URL = 'http://10.1.1.32:8091/v1';
 export const H3_CLOUD_LORA_PATH =
@@ -75,6 +76,16 @@ export type CloudVideoJob = {
   remoteId?: string;
   submissionUncertain?: boolean;
   error?: string;
+  /** Adjustments belonging to the accepted task; omitted by historical records. */
+  mediaAdjustments?: AccountMediaAdjustment[];
+  /** Public values accepted for an account job, retained for submission recovery. */
+  mediaParameters?: {
+    size?: string;
+    seconds?: number;
+    mode?: string;
+    ratio?: string;
+    options?: { seed?: number; audio?: boolean };
+  };
   createdAt: string;
 };
 export type RemoteVideoJob = {

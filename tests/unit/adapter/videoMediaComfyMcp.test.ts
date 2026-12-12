@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { cloudVideoInputSchema } from '@/common/chat/document/creation/cloudVideo';
 
 type Reply = { isError?: boolean; content: Array<{ type: string; text: string }> };
 type RegisteredTool = {
@@ -109,6 +110,38 @@ afterEach(() => {
 });
 
 describe('generic ComfyUI MCP tools', () => {
+  it('advertises only supported manual cloud connection input fields', async () => {
+    vi.stubEnv('OPENH3_CREATION_SOURCE', 'cloud');
+    vi.stubEnv('OPENH3_CREATION_KIND', 'video');
+    vi.stubEnv('OPENH3_CREATION_MODEL', 'cloud-video:manual-connection');
+    vi.resetModules();
+    registered.clear();
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    const advertised = z.object(registered.get('openh3_cloud_video_generate')!.schema);
+    const submissionId = '12345678-1234-4234-8234-123456789abc';
+    for (const extra of [
+      { mode: 'text_to_video' },
+      { referenceRoles: ['first_frame'] },
+      { audio: true },
+      { size: '1280x720' },
+      { imagePaths: ['a.png', 'b.png', 'c.png'] },
+      { duration: 121 },
+    ])
+      expect(advertised.safeParse({ submissionId, input: { prompt: 'manual connection', ...extra } }).success).toBe(
+        false
+      );
+    const accepted = advertised.parse({
+      submissionId,
+      input: {
+        prompt: 'manual connection',
+        duration: 4.4,
+        width: 1280,
+        height: 768,
+        imagePaths: ['first.png', 'last.png'],
+      },
+    });
+    expect(cloudVideoInputSchema.safeParse(accepted.input).success).toBe(true);
+  });
   it.each(['openh3', 'aionui'])(
     'explains %s model routing without treating a result action as a tool action',
     (prefix) => {
