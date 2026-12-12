@@ -173,6 +173,8 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
   let account = ref.accountId;
   let currentGrant = 'grant-subject';
   let statusReads = 0;
+  let downloads = 0;
+  let onRead: ((operation: 'status' | 'download', count: number) => Response | undefined) | undefined;
   let creation: unknown;
   const firstFrame = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
   const mp4 = Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]);
@@ -238,9 +240,12 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
       if (route.endsWith('/status')) {
         statusReads++;
         if (body.binding !== currentGrant) return Response.json({ code: 'CLOUD_CONFLICT' }, { status: 409 });
-        return success({ ...receipt, status: 'completed' });
+        return onRead?.('status', statusReads) ?? success({ ...receipt, status: 'completed' });
       }
-      if (route.endsWith('/content')) return new Response(mp4, { headers: { 'content-type': 'video/mp4' } });
+      if (route.endsWith('/content')) {
+        downloads++;
+        return onRead?.('download', downloads) ?? new Response(mp4, { headers: { 'content-type': 'video/mp4' } });
+      }
       throw new Error('unexpected fixture route ' + route);
     }
   );
@@ -337,6 +342,10 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
       beforeDispatch = preDispatch;
     },
     statusReads: () => statusReads,
+    downloads: () => downloads,
+    onRead: (hook: typeof onRead) => {
+      onRead = hook;
+    },
     setCreation: (value: unknown) => {
       creation = value;
     },
@@ -1217,6 +1226,253 @@ describe('account media selection, execution and artifact delivery', () => {
       expect((await f.replay())?.stage).toBe('failed');
       expect(f.upstream).toHaveLength(1);
     });
+
+    it.each(['status401', 'content401', 'status404', 'legacy-status401', 'failed'] as const)(
+      'tracks an accepted receipt through %s without a second POST',
+      async (scenario) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        const original = JSON.parse(f.persisted()).jobs[0];
+        if (scenario === 'legacy-status401') {
+          const old = JSON.parse(f.persisted());
+          Object.assign(old.jobs[0].job, {
+            status: 'failed',
+            stage: 'failed',
+            submissionUncertain: true,
+            error: 'CLOUD_MEDIA_DEFAULT_INVALID',
+          });
+          fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(old));
+          f.reload();
+        }
+        f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+        const download = scenario === 'content401';
+        const failed = scenario === 'failed';
+        const deny = () =>
+          scenario === 'status404'
+            ? Response.json({ code: 'CLOUD_MEDIA_JOB_NOT_FOUND' }, { status: 404 })
+            : Response.json({ code: 'CLOUD_POLICY' }, { status: 403 }); // Core verifies the account after a supplier 401.
+        f.onRead((operation, count) => {
+          if (failed)
+            return Response.json({ success: true, data: { job_id: original.job.remoteId, status: 'failed' } });
+          if (count === 1 && operation === (download ? 'download' : 'status')) return deny();
+        });
+        await f.service().poll();
+        const first = JSON.parse(f.persisted()).jobs[0];
+        expect(first.account).toEqual(original.account);
+        expect(first.job).toMatchObject({ id, remoteId: original.job.remoteId });
+        if (failed) {
+          expect(first.job).toMatchObject({ status: 'failed', error: 'CLOUD_VIDEO_GENERATION_FAILED' });
+          expect(first.job.readIssue).toBeUndefined();
+        } else {
+          expect(first.job).toMatchObject({
+            status: download ? 'running' : 'queued',
+            stage: download ? 'downloading' : 'queued',
+            readIssue: { operation: download ? 'download' : 'status', reason: 'retrying' },
+          });
+          expect(first.job.submissionUncertain).toBeFalsy();
+        }
+        const recover = () => invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+        for (const reply of [await recover(), await f.status(id), await f.generate()]) {
+          const result = JSON.parse(reply.content[0].text);
+          expect(result).toMatchObject({ cloudVideoJobId: id, stopPolling: failed, automaticRetryAllowed: false });
+          expect(reply.content[0].text).not.toContain(original.job.remoteId);
+          if (!failed) {
+            expect(result.instruction).toMatch(/do not resubmit/i);
+            expect(result.instruction).toMatch(download ? /download/i : /status/i);
+          }
+        }
+        expect(f.statusReads()).toBe(1);
+        expect(f.downloads()).toBe(download ? 1 : 0);
+        f.reload();
+        await f.service().poll();
+        f.reload();
+        const final = JSON.parse((await recover()).content[0].text);
+        expect(final).toMatchObject({
+          cloudVideoJobId: id,
+          stopPolling: true,
+          job: { id, status: failed ? 'failed' : 'succeeded' },
+        });
+        expect(final.job.readIssue).toBeUndefined();
+        expect(f.statusReads()).toBe(failed || download ? 1 : 2);
+        expect(f.downloads()).toBe(failed ? 0 : download ? 2 : 1);
+        if (!failed) expect(fs.readFileSync(f.service().artifact(id, f.conversationId))).toEqual(f.mp4);
+        expect(f.upstream).toEqual([expect.objectContaining({ model: f.vid.modelId, binding: 'grant-subject' })]);
+      }
+    );
+
+    it.each(['status', 'download'] as const)(
+      'bounds repeated %s failures across restarts and recovers read-only after stopping',
+      async (operation) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        const recover = () => invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+        let offline = true;
+        f.onRead((kind) =>
+          kind === operation && offline ? Response.json({ code: 'CLOUD_TRANSPORT' }, { status: 503 }) : undefined
+        );
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const reads = () => (operation === 'status' ? f.statusReads() : f.downloads());
+        await f.service().poll();
+        now += 2500;
+        await f.service().poll();
+        expect(reads()).toBe(2);
+        f.reload();
+        await f.service().poll();
+        expect(reads()).toBe(2);
+        for (const delay of [5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000]) {
+          const count = reads();
+          now += delay - 1;
+          await f.service().poll();
+          expect(reads()).toBe(count);
+          now++;
+          await f.service().poll();
+          expect(reads()).toBe(count + 1);
+        }
+        now += 24 * 60 * 60 * 1000;
+        await f.service().poll();
+        f.reload();
+        const count = reads();
+        const stopped = JSON.parse((await f.status(id)).content[0].text);
+        expect(stopped).toMatchObject({
+          cloudVideoJobId: id,
+          stopPolling: true,
+          automaticRetryAllowed: false,
+          job: { readIssue: { operation, reason: 'limit' } },
+        });
+        expect(stopped.instruction).toMatch(/openh3_cloud_video_recover/);
+        expect(stopped.instruction).toMatch(/do not resubmit/i);
+        await f.service().poll();
+        await f.generate();
+        expect(reads()).toBe(count);
+        const unavailable = JSON.parse((await recover()).content[0].text);
+        expect(unavailable.stopPolling).toBe(true);
+        expect(reads()).toBe(count + 1);
+        await f.service().poll();
+        expect(reads()).toBe(count + 1);
+        offline = false;
+        now += 300000;
+        const resumed = JSON.parse((await recover()).content[0].text);
+        expect(resumed.job).toMatchObject({ id, status: 'succeeded' });
+        expect(resumed.job.readIssue).toBeUndefined();
+        expect(f.upstream).toHaveLength(1);
+        expect(reads()).toBe(count + 2);
+        if (operation === 'download') expect(f.statusReads()).toBe(1);
+      }
+    );
+
+    it.each(['status', 'download'] as const)(
+      'stops %s reads when the original authorization is gone',
+      async (operation) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        f.onRead((kind) => {
+          if (kind !== operation) return;
+          f.relogin();
+          return Response.json({ code: 'CLOUD_POLICY' }, { status: 403 });
+        });
+        await f.service().poll();
+        f.reload();
+        await f.service().poll();
+        const record = JSON.parse(f.persisted()).jobs[0];
+        expect(record.job).toMatchObject({
+          id,
+          remoteId: 'private-remote-receipt',
+          readIssue: { operation, reason: 'authorization' },
+        });
+        expect(record.account.binding).toBe('grant-subject');
+        for (const reply of [
+          await f.status(id),
+          await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId }),
+          await f.generate(),
+        ]) {
+          expect(reply.isError).toBe(true);
+          expect(reply.content[0].text).toContain('CLOUD_MEDIA_ACCOUNT_CHANGED');
+          expect(reply.content[0].text).toMatch(/read-only/i);
+          expect(reply.content[0].text).toMatch(/do not resubmit/i);
+          expect(reply.content[0].text).not.toContain('private-remote-receipt');
+        }
+        expect(f.statusReads()).toBe(1);
+        expect(f.downloads()).toBe(operation === 'download' ? 1 : 0);
+        expect(f.upstream).toHaveLength(1);
+      }
+    );
+
+    it('downloads a completed POST receipt directly, even after restart', async () => {
+      const f = await setup();
+      f.onVideo(() =>
+        Response.json({ success: true, data: { job_id: 'private-remote-receipt', status: 'completed' } })
+      );
+      const { id } = JSON.parse((await f.generate()).content[0].text).job;
+      f.onRead((kind) =>
+        kind === 'status' ? Response.json({ code: 'CLOUD_MEDIA_JOB_NOT_FOUND' }, { status: 404 }) : undefined
+      );
+      f.reload();
+      await f.service().poll();
+      expect(f.service().job(id, f.conversationId)).toMatchObject({ id, status: 'succeeded' });
+      expect(f.statusReads()).toBe(0);
+      expect(f.downloads()).toBe(1);
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it('never restarts automatic download during a single explicit check of a stopped task', async () => {
+      const f = await setup();
+      const { id } = JSON.parse((await f.generate()).content[0].text).job;
+      const saved = JSON.parse(f.persisted());
+      Object.assign(saved.jobs[0].job, {
+        status: 'failed',
+        stage: 'failed',
+        error: 'CLOUD_VIDEO_INVALID_MP4',
+        downloadBytes: 3,
+      });
+      const file = path.join(path.dirname(f.defaults), 'cloud-video.json');
+      fs.writeFileSync(file, JSON.stringify(saved));
+      f.reload();
+      await f.service().poll();
+      expect(f.downloads()).toBe(0);
+      let during = '';
+      f.onRead((kind) => {
+        if (kind === 'download') {
+          during = f.persisted();
+          return Response.json({ code: 'CLOUD_TRANSPORT' }, { status: 503 });
+        }
+      });
+      const recover = () => invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+      const result = JSON.parse((await recover()).content[0].text);
+      expect(result).toMatchObject({
+        stopPolling: true,
+        job: { id, readIssue: { operation: 'download', reason: 'unavailable' } },
+      });
+      expect(result.instruction).not.toMatch(/time limit/i);
+      expect(f.downloads()).toBe(1);
+      fs.writeFileSync(file, during);
+      f.reload();
+      await f.service().poll();
+      expect(f.downloads()).toBe(1);
+      f.onRead(undefined);
+      expect(JSON.parse((await recover()).content[0].text).job).toMatchObject({ id, status: 'succeeded' });
+      expect(f.downloads()).toBe(2);
+      expect(f.statusReads()).toBe(0);
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it.each(['CLOUD_VIDEO_HTTP_400', 'CLOUD_VIDEO_HTTP_422', 'CLOUD_VIDEO_HTTP_403', 'CLOUD_VIDEO_REMOTE_LOST'])(
+      'reopens an older misclassified read failure %s once',
+      async (error) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        const old = JSON.parse(f.persisted());
+        Object.assign(old.jobs[0].job, { status: 'failed', stage: 'failed', error });
+        fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(old));
+        f.reload();
+        await f.service().poll();
+        f.reload();
+        await f.service().poll();
+        expect(f.service().job(id, f.conversationId).status).toBe('succeeded');
+        expect(f.statusReads()).toBe(1);
+        expect(f.upstream).toHaveLength(1);
+      }
+    );
 
     it('keeps a sent submission with a lost response deduplicated across replay and restart', async () => {
       const f = await setup();

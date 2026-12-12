@@ -1009,6 +1009,20 @@ describe('generic ComfyUI MCP tools', () => {
     expect(fetchMock.mock.calls[1][1].method).toBeUndefined();
   });
 
+  it('keeps accepted parameter adjustments alongside the read-only recovery warning', async () => {
+    const jobId = '12345678-1234-4234-8234-123456789abc';
+    const mediaAdjustments = [{ field: 'seconds', requested: 16, used: 8 }];
+    respond({
+      id: jobId,
+      status: 'running',
+      readIssue: { operation: 'download', reason: 'retrying' },
+      mediaAdjustments,
+    });
+    const result = JSON.parse((await invoke('openh3_cloud_video_status', { jobId })).content[0].text);
+    expect(result.adjustments).toEqual(mediaAdjustments);
+    expect(result.instruction).toMatch(/adjusted/i);
+    expect(result.instruction).toMatch(/do not resubmit/i);
+  });
   it('preserves an uncertain cloud submission without retrying or replacing its identity', async () => {
     vi.stubEnv('OPENH3_CREATION_SOURCE', 'cloud');
     vi.stubEnv('OPENH3_CREATION_KIND', 'video');

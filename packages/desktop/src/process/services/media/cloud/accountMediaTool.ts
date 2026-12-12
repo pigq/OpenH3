@@ -77,7 +77,7 @@ async function request(kind: 'image' | 'video' | 'context' | 'video-replay', pay
       'x-openh3-user-id': env('USER_ID') ?? '',
     },
     JSON.stringify({ ...payload, requestId, conversationId, required: !!requestId }),
-    AbortSignal.timeout(kind === 'context' || kind === 'video-replay' ? 15000 : 310000)
+    AbortSignal.timeout(kind === 'context' || (kind === 'video-replay' && !payload.refresh) ? 15000 : 310000)
   );
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { error?: unknown };
@@ -342,8 +342,8 @@ export type AccountVideoToolInput = Omit<CloudVideoInput, 'aspectRatio'> & {
   audio?: boolean;
 };
 /** Read only the original scoped record, without consulting the generation default. */
-export async function replayAccountVideo(submissionId: string): Promise<CloudVideoJob | undefined> {
-  const response = await request('video-replay', { submissionId });
+export async function replayAccountVideo(submissionId: string, refresh = false): Promise<CloudVideoJob | undefined> {
+  const response = await request('video-replay', { submissionId, ...(refresh ? { refresh: true } : {}) });
   if (response.status === 204) return;
   return response.json() as Promise<CloudVideoJob>;
 }

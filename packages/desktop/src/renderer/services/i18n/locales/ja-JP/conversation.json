@@ -816,6 +816,7 @@
     "cancelled": "Cancelled",
     "loading": "Loading task status",
     "disconnected": "Task status unavailable; reconnecting",
+    "disconnected_paused": "タスクの状態を確認できません。",
     "cancel": "Cancel generation",
     "cancelling": "Cancelling",
     "cancelFailed": "Cancellation failed. Try again.",

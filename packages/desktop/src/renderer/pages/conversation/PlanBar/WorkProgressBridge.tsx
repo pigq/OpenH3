@@ -5,7 +5,7 @@ import type {
 } from '@/common/chat/document/creation/comfy';
 import { comfyApi } from '@/common/chat/document/creation/comfyApi';
 import { cloudVideoApi } from '@/common/chat/document/creation/cloudVideoApi';
-import type { CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
+import { cloudVideoAccessLost, type CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import { creationOperationIds, h3ToolJobIds } from '@/common/chat/document/creation/toolResults';
 import { h3JobApi } from '@/common/chat/document/h3JobApi';
 import type { CreationOperation } from '@/common/chat/document/creation/operation';
@@ -67,6 +67,7 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
     ],
     [messages, creationData]
   );
+  const deniedVideoIds = useMemo(() => new Set<string>(), [conversationId, accountKey, activeConversation]);
   const { data: cloudData } = useSWR(
     activeConversation === conversationId && cloudIds.length
       ? ['work.cloud-video', conversationId, cloudIds, accountKey]
@@ -76,11 +77,16 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
       const unavailable: string[] = [];
       await Promise.all(
         cloudIds.map(async (id) => {
+          if (deniedVideoIds.has(id)) {
+            unavailable.push(id);
+            return;
+          }
           try {
             const job = await cloudVideoApi.job(id, conversationId);
             if (job.id === id && job.conversationId === conversationId) jobs.push(job);
             else unavailable.push(id);
-          } catch {
+          } catch (error) {
+            if (cloudVideoAccessLost(error)) deniedVideoIds.add(id);
             unavailable.push(id);
           }
         })
@@ -89,7 +95,9 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
     },
     {
       refreshInterval: (data) =>
-        !data || data.unavailable.length || data.jobs.some((job) => ['queued', 'running'].includes(job.status))
+        !data ||
+        data.unavailable.some((id) => !deniedVideoIds.has(id)) ||
+        data.jobs.some((job) => ['queued', 'running'].includes(job.status))
           ? 2500
           : 0,
     }

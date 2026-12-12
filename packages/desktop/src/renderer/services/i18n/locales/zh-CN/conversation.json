@@ -816,6 +816,7 @@
     "cancelled": "视频任务已取消",
     "loading": "正在读取任务状态",
     "disconnected": "暂时无法确认任务状态，正在重连",
+    "disconnected_paused": "暂时无法确认任务状态。",
     "cancel": "取消生成",
     "cancelling": "正在取消",
     "cancelFailed": "取消失败，请重试",

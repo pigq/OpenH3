@@ -99,7 +99,7 @@ async function handleAccountRoute(
   }
   if (route === 'video-replay' && req.method === 'POST') {
     const input = scope
-      .extend({ submissionId: z.string().uuid(), required: z.boolean().optional() })
+      .extend({ submissionId: z.string().uuid(), required: z.boolean().optional(), refresh: z.boolean().optional() })
       .strict()
       .parse(await readBody(req, 4096));
     const job = await service.recoverVideo(
@@ -109,7 +109,8 @@ async function handleAccountRoute(
         userId: String(req.headers['x-openh3-user-id'] ?? ''),
         token: String(req.headers['x-openh3-runtime-token'] ?? ''),
       },
-      input.submissionId
+      input.submissionId,
+      input.refresh
     );
     if (job) json(res, 200, job);
     else res.writeHead(204).end();

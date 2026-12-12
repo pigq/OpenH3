@@ -229,6 +229,12 @@
       "invalid": "Check the service name, API URL and model. OpenAI Videos requires a model and API key.",
       "uncertain": "The server may have received this request. Automatic resubmission is disabled to prevent duplicate generation.",
       "retrying": "Waiting for the cloud service to respond. This task will be checked again automatically.",
+      "downloadRetrying": "影片已生成，下載暫時中斷。系統會繼續下載原影片。",
+      "statusPaused": "已停止自動查詢。請讓助理稍後再查原任務，請勿重複生成。",
+      "downloadPaused": "影片已生成，自動下載已停止。請讓助理稍後重新下載原影片，請勿重複生成。",
+      "accessPaused": "無法使用原帳號的授權，已停止自動查詢。請確認存取權限，再讓助理查詢原任務，請勿重複生成。",
+      "readLimit": "已連續 24 小時無法讀取，系統已停止自動重試。",
+      "requestRejected": "影片請求未獲受理。請檢查服務狀態和請求參數。",
       "failed": "Video generation could not complete. Check the service status or task details before starting a new request.",
       "stages": {
         "submitting": "正在提交",

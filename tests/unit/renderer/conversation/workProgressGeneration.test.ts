@@ -79,6 +79,20 @@ describe('Comfy generation task fields', () => {
 });
 
 describe('cloud video generation task fields', () => {
+  it('shows a stopped read as interrupted without claiming generation failed', () => {
+    const paused = cloudTask(
+      cloudJob({
+        status: 'failed',
+        error: 'CLOUD_VIDEO_READ_LIMIT',
+        readIssue: { operation: 'download', reason: 'limit' },
+      })
+    );
+    expect(paused?.status).toBe('interrupted');
+    expect(paused?.detail).toBeUndefined();
+    const retrying = cloudTask(cloudJob({ readIssue: { operation: 'download', reason: 'retrying' } }));
+    expect(retrying?.generationWarning).toBe('disconnected');
+    expect(cloudTask(cloudJob({ status: 'failed', error: 'CLOUD_VIDEO_GENERATION_FAILED' }))?.status).toBe('failed');
+  });
   it('carries progress only when the provider reports a real percentage', () => {
     expect(cloudTask(cloudJob())?.progress).toBe(30);
     expect(cloudTask(cloudJob({ progressKnown: false }))).not.toHaveProperty('progress');

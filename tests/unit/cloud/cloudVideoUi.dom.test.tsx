@@ -41,9 +41,48 @@ describe('cloud video client', () => {
       vi.mocked(cloudVideoApi.job).mockRejectedValue(new Error(code));
       render(<CloudVideoResult id={code} conversationId={code} />);
       expect(await screen.findByText('conversation.h3Activity.disconnected')).toBeInTheDocument();
+      expect(screen.getByText('guid.creation.cloudVideoSetup.accessPaused')).toBeInTheDocument();
       expect(screen.queryByText('guid.creation.cloudVideoSetup.failed')).not.toBeInTheDocument();
     }
   );
+  it.each([
+    ['status', 'retrying', 'retrying'],
+    ['download', 'retrying', 'downloadRetrying'],
+    ['status', 'limit', 'statusPaused'],
+    ['download', 'limit', 'downloadPaused'],
+    ['status', 'authorization', 'accessPaused'],
+    ['download', 'authorization', 'accessPaused'],
+  ] as const)('protects the original video on a %s read issue (%s)', async (operation, reason, label) => {
+    const id = operation + '-' + reason;
+    const retrying = reason === 'retrying';
+    vi.mocked(cloudVideoApi.job).mockResolvedValue({
+      id,
+      status: retrying ? 'running' : 'failed',
+      stage: retrying ? (operation === 'download' ? 'downloading' : 'generating') : 'failed',
+      error: 'CLOUD_VIDEO_HTTP_403',
+      readIssue: { operation, reason },
+      createdAt: new Date().toISOString(),
+    } as Awaited<ReturnType<typeof cloudVideoApi.job>>);
+    render(<CloudVideoResult id={id} conversationId={id} />);
+    expect(await screen.findByText('guid.creation.cloudVideoSetup.' + label)).toBeInTheDocument();
+    expect(screen.queryByText('guid.creation.cloudVideoSetup.failed')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).not.toHaveTextContent('guid.creation.cloudVideoSetup.stages.failed');
+    expect(screen.getByTestId('cloud-video-result')).toHaveAttribute('aria-busy', String(retrying));
+    if (operation === 'download')
+      expect(screen.queryByText('guid.creation.cloudVideoSetup.background')).not.toBeInTheDocument();
+    if (reason === 'limit') expect(screen.getByText('guid.creation.cloudVideoSetup.readLimit')).toBeInTheDocument();
+  });
+  it('shows the generation failure message only for a provider-reported failure', async () => {
+    const id = 'provider-failed';
+    vi.mocked(cloudVideoApi.job).mockResolvedValue({
+      id,
+      status: 'failed',
+      stage: 'failed',
+      error: 'CLOUD_VIDEO_GENERATION_FAILED',
+    } as Awaited<ReturnType<typeof cloudVideoApi.job>>);
+    render(<CloudVideoResult id={id} conversationId={id} />);
+    expect(await screen.findByText('guid.creation.cloudVideoSetup.failed')).toBeInTheDocument();
+  });
   it('does not display completion while an upstream job is still running', async () => {
     vi.mocked(cloudVideoApi.job).mockResolvedValue({
       id: 'pending-full',

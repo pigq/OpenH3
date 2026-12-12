@@ -832,6 +832,7 @@
     "cancelled": "Cancelled",
     "loading": "Loading task status",
     "disconnected": "Task status unavailable; reconnecting",
+    "disconnected_paused": "Стан завдання недоступний.",
     "cancel": "Cancel generation",
     "cancelling": "Cancelling",
     "cancelFailed": "Cancellation failed. Try again.",

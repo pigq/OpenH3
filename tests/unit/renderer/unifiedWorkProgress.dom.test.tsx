@@ -28,6 +28,7 @@ it('keeps cloud generation active after the agent submission turn ends', () => {
 
 const mocks = vi.hoisted(() => ({
   activity: vi.fn(),
+  cloudJob: vi.fn(),
   authorize: vi.fn(),
   prefill: vi.fn(),
   h3Get: vi.fn(),
@@ -36,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   creationOperation: vi.fn(),
   runtime: { isProcessing: false, hydrated: true, view: { pendingConfirmations: 0 } },
 }));
+vi.mock('@/common/chat/document/creation/cloudVideoApi', () => ({ cloudVideoApi: { job: mocks.cloudJob } }));
 vi.mock('@/common/chat/document/h3JobApi', () => ({
   h3JobApi: {
     get: mocks.h3Get,
@@ -577,6 +579,36 @@ describe('unified work projection', () => {
 });
 
 describe('work progress right-panel integration', () => {
+  it('stops polling revoked video jobs while another video still runs', async () => {
+    setCurrentConversation('c1');
+    mocks.cloudJob.mockImplementation(async (id: string) => {
+      if (id === operationId) throw new Error('CLOUD_MEDIA_ACCOUNT_CHANGED');
+      return { id, conversationId: 'c1', status: 'running' };
+    });
+    const messages = [operationId, jobId].map((id) =>
+      tool(id, 'openh3_cloud_video_generate', 'completed', { output: JSON.stringify({ cloudVideoJobId: id }) })
+    );
+    vi.useFakeTimers();
+    try {
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <MessageListProvider value={messages}>
+            <WorkProgressBridge conversationId='c1' />
+          </MessageListProvider>
+        </SWRConfig>
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5200);
+      });
+      expect(mocks.cloudJob.mock.calls.filter(([id]) => id === jobId).length).toBeGreaterThan(1);
+      expect(mocks.cloudJob.mock.calls.filter(([id]) => id === operationId)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('follows real Agent runtime activity after a failed attempt and restores the failure when the Agent stops', async () => {
     setCurrentConversation('c1');
     const messages = [

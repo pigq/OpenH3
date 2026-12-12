@@ -337,7 +337,66 @@ function submissionNotice(error: VideoSubmissionNotice) {
   });
 }
 
+const readOnlyAdvice =
+  'Do not resubmit or recommend repeating the request. It could incur another charge. Keep the original ID for read-only recovery with openh3_cloud_video_recover.';
+
+function videoAccessError(error: unknown) {
+  if (
+    !(error instanceof Error) ||
+    ![
+      'CLOUD_MEDIA_ACCOUNT_CHANGED',
+      'CLOUD_CONFLICT',
+      'CLOUD_AUTH_REQUIRED',
+      'CLOUD_MEDIA_RUNTIME_REQUIRED',
+      'CLOUD_VIDEO_SCOPE_MISMATCH',
+    ].includes(error.message)
+  )
+    return;
+  return {
+    isError: true,
+    ...toolResult({
+      code: error.message,
+      stopPolling: true,
+      automaticRetryAllowed: false,
+      instruction:
+        'The original session or account cannot be verified. Stop polling. Check access to the original task before trying a read-only lookup. ' +
+        readOnlyAdvice,
+    }),
+  };
+}
+
 function videoJobResult(job: CloudVideoJob) {
+  const issue = job.readIssue;
+  if (issue) {
+    const stopped = issue.reason !== 'retrying';
+    const state =
+      issue.operation === 'download'
+        ? 'The video is complete but the download has not finished.'
+        : 'The provider accepted this video but its current status is unavailable.';
+    const action =
+      issue.reason === 'authorization'
+        ? 'Access through the original authorization is unavailable. Stop polling.'
+        : issue.reason === 'limit'
+          ? 'Automatic checks reached the time limit. Stop polling.'
+          : stopped
+            ? 'Automatic retrieval stopped. Check the saved task and file requirements.'
+            : 'The desktop will retry this read. Monitor the same job with openh3_cloud_video_status.';
+    return toolResult({
+      cloudVideoJobId: job.id,
+      job,
+      stopPolling: stopped,
+      automaticRetryAllowed: false,
+      ...(job.mediaAdjustments?.length ? { adjustments: job.mediaAdjustments } : {}),
+      instruction: [
+        state,
+        action,
+        readOnlyAdvice,
+        ...(job.mediaAdjustments?.length
+          ? ['Tell the user which requested values were adjusted and their actual values, in their language.']
+          : []),
+      ].join(' '),
+    });
+  }
   return toolResult({
     cloudVideoJobId: job.id,
     job,
@@ -359,7 +418,7 @@ function videoJobResult(job: CloudVideoJob) {
 }
 
 const submissionScope =
-  'Account videos use checking (up to 310 seconds from reservation), not sent, or submitted with a job ID and possibly an unknown outcome. Manual and managed connections use their existing local job ID even while submitting. It does not confirm provider acceptance, and the account deadline does not apply.';
+  'Never recommend repeating an accepted video request after a status or download error. Only an explicit generation failure from the provider establishes that generation failed. Account videos use checking (up to 310 seconds from reservation), not sent, or submitted with a job ID and possibly an unknown outcome. Manual and managed connections use their existing local job ID even while submitting. It does not confirm provider acceptance, and the account deadline does not apply.';
 
 const recoveryGuide =
   'For a lost response, reconnect or process restart, call only openh3_cloud_video_recover with the original submissionId. Never call generate again for recovery, even if no record is found. Create a new submissionId only for a new user request.';
@@ -393,7 +452,7 @@ function registerCloudVideoTools(server: McpServer) {
   registerProductTool(
     server,
     'openh3_cloud_video_recover',
-    'Read the original video submission by submissionId after a lost response, reconnect or restart. This read-only lookup never generates a video or uploads files. Follow the bounded checking instructions. If no record is found or the video was not sent, stop. Monitor a returned active job with openh3_cloud_video_status. ' +
+    'Read the original video submission by submissionId after a lost response, reconnect or restart. This read-only lookup never generates a video or uploads files. For an accepted task whose automatic reads stopped, explicitly recovering it can check the original receipt once or retry its download with the original authorization. Follow the bounded checking instructions. If no record is found or the video was not sent, stop. Monitor a returned active job with openh3_cloud_video_status. ' +
       submissionScope,
     { submissionId: z.string().uuid() },
     async ({ submissionId }) => {
@@ -405,12 +464,17 @@ function registerCloudVideoTools(server: McpServer) {
           !envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID')?.trim()
         )
           throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
-        const job = await replayAccountVideo(submissionId);
+        const job = await replayAccountVideo(submissionId, true);
         if (!job) throw new Error('CLOUD_VIDEO_JOB_MISSING');
         return videoJobResult(job);
       } catch (error) {
         if (error instanceof VideoSubmissionNotice) return submissionNotice(error);
-        return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
+        return (
+          videoAccessError(error) ?? {
+            isError: true,
+            content: [{ type: 'text' as const, text: accountMediaFailure(error) }],
+          }
+        );
       }
     }
   );
@@ -488,9 +552,16 @@ function registerCloudVideoTools(server: McpServer) {
         } catch (error) {
           if (error instanceof VideoSubmissionNotice)
             return { ...submissionNotice(error), isError: error.details.state === 'not_sent' };
+          const access = videoAccessError(error);
+          if (access) return access;
           return {
             isError: true,
-            content: [{ type: 'text' as const, text: 'Cloud video generation failed: ' + accountMediaFailure(error) }],
+            content: [
+              {
+                type: 'text' as const,
+                text: 'Cloud video request could not be confirmed. ' + accountMediaFailure(error),
+              },
+            ],
           };
         }
       }
@@ -499,7 +570,7 @@ function registerCloudVideoTools(server: McpServer) {
   registerProductTool(
     server,
     'openh3_cloud_video_status',
-    'Read an existing cloud video job using its saved jobId. Set waitMs=30000 to wait up to 30 seconds with spaced read-only checks, returning early for a terminal result or uncertain submission; waitMs=0 returns one snapshot. Keep monitoring the same job while queued/running, even for a single output. A wait timeout is not completion: call status again, inspect outputs at the terminal result, and continue authorized work before the final answer. Cancelling this status wait stops observation only. stopPolling ends repeated status checks for a terminal job, not the original goal: diagnose failed jobs and continue permitted repair. For an uncertain outcome, stop polling, keep the original ID and explain the duplicate charge risk. Do not recommend repeating it. Never resubmit to monitor progress or automatically retry unchanged failures.',
+    'Read an existing cloud video job using its saved jobId. Set waitMs=30000 to wait up to 30 seconds with spaced read-only checks, returning early for a terminal result or uncertain submission; waitMs=0 returns one snapshot. Keep monitoring the same job while queued/running, even for a single output. A wait timeout is not completion: call status again, inspect outputs at the terminal result, and continue authorized work before the final answer. Cancelling this status wait stops observation only. Respect stopPolling. A status or download error does not establish generation failure. For an accepted job, keep the saved ID for read-only recovery and never suggest resubmitting it. For an uncertain outcome, stop polling, keep the original ID and explain the duplicate charge risk. Do not recommend repeating it. Never resubmit to monitor progress or automatically retry unchanged failures.',
     { jobId: z.string().uuid(), waitMs: statusWaitSchema },
     async ({ jobId, waitMs }, { signal }) => {
       try {
@@ -510,7 +581,7 @@ function registerCloudVideoTools(server: McpServer) {
         )) as CloudVideoJob;
         return videoJobResult(job);
       } catch (error) {
-        return toolError('Cloud video query failed', error);
+        return videoAccessError(error) ?? toolError('Cloud video query failed', error);
       }
     }
   );
