@@ -23,12 +23,14 @@ import {
   accountCreationSelected,
   accountVideo,
   canCheckAccountDefault,
+  accountMediaSelection,
   canRecoverAccountVideo,
   replayAccountVideo,
   accountMediaCapabilities,
   accountMediaDescription,
   ACCOUNT_MEDIA_AGENT_RULES,
   accountMediaFailure,
+  type AccountMediaSelectionSnapshot,
 } from '../../services/media/cloud/accountMediaTool';
 
 const envValue = (canonical: string, legacy: string): string | undefined =>
@@ -403,14 +405,14 @@ function registerCloudVideoTools(server: McpServer) {
       },
       async ({ input, submissionId }) => {
         try {
-          const selection = (() => {
+          const selection = ((): { snapshot?: AccountMediaSelectionSnapshot; error?: unknown } => {
             try {
-              return { account: accountCreationSelected('video') || canCheckAccountDefault('video') };
+              return { snapshot: accountMediaSelection('video') };
             } catch (error) {
-              return { account: false, error };
+              return { snapshot: undefined, error };
             }
           })();
-          const account = selection.account;
+          const account = !!selection.snapshot;
           const recovered = !account && canRecoverAccountVideo() ? await replayAccountVideo(submissionId) : undefined;
           if (!recovered && 'error' in selection) throw selection.error;
           if (
@@ -428,7 +430,7 @@ function registerCloudVideoTools(server: McpServer) {
           const job =
             recovered ??
             (account
-              ? await accountVideo(input, submissionId)
+              ? await accountVideo(input, submissionId, selection.snapshot)
               : ((await call(
                   '/api/cloud-video/jobs',
                   jsonRequest({ requestId: creationRequestId(), submissionId, input })
@@ -438,7 +440,7 @@ function registerCloudVideoTools(server: McpServer) {
             job,
             stopPolling: job.status !== 'queued' && job.status !== 'running',
             automaticRetryAllowed: false,
-            ...('mediaAdjustments' in job
+            ...(job.mediaAdjustments?.length
               ? {
                   adjustments: job.mediaAdjustments,
                   instruction:

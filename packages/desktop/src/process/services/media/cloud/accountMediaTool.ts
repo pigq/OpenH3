@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { accountDefaultMarker, accountMediaFetch, desktopMediaContext, hasAccountDefault } from './accountMediaChannel';
+import { accountDefaultMarker, accountMediaFetch, desktopMediaContext } from './accountMediaChannel';
 import path from 'node:path';
 import { imageBytesToDataUrl } from '@/common/chat/document/creation/imagesApi';
 import { saveGeneratedImage } from '@/common/chat/imageGenCore';
@@ -27,15 +27,33 @@ export function accountCreationSelected(kind: 'image' | 'video') {
     env('CREATION_MODEL')?.startsWith('account-media:') === true
   );
 }
-export function canCheckAccountDefault(kind: 'image' | 'video') {
-  return (
+/** One tool invocation keeps its first opaque selection and authenticates its target once. */
+export type AccountMediaSelectionSnapshot = {
+  defaultMarker?: string;
+  target?: { accountId: string; modelId: string };
+};
+function accountDefaultSelection(kind: 'image' | 'video'): AccountMediaSelectionSnapshot | undefined {
+  if (
     !env('CREATION_REQUEST_ID')?.trim() &&
     process.env.OPENH3_MEDIA_DEFAULTS_DISABLED !== '1' &&
     !env('CREATION_KIND')?.trim() &&
     !env('CREATION_SOURCE')?.trim() &&
-    !!env('CONVERSATION_ID')?.trim() &&
-    hasAccountDefault(kind)
-  );
+    !!env('CONVERSATION_ID')?.trim()
+  ) {
+    const defaultMarker = accountDefaultMarker(kind);
+    if (defaultMarker) return { defaultMarker };
+  }
+}
+export function canCheckAccountDefault(kind: 'image' | 'video') {
+  return !!accountDefaultSelection(kind);
+}
+/** Capture at the callback's first routing decision, before any asynchronous work. */
+export function accountMediaSelection(kind: 'image' | 'video'): AccountMediaSelectionSnapshot | undefined {
+  return accountCreationSelected(kind) ? {} : accountDefaultSelection(kind);
+}
+function assertSelectionUnchanged(kind: 'image' | 'video', selection: AccountMediaSelectionSnapshot) {
+  if (selection.defaultMarker !== undefined && selection.defaultMarker !== accountDefaultMarker(kind))
+    throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
 }
 export function canRecoverAccountVideo(): boolean {
   return (
@@ -76,13 +94,29 @@ export const ACCOUNT_MEDIA_AGENT_RULES =
 
 /** Resolve the currently bound model through the authenticated desktop/Core channel. */
 export async function accountMediaCapabilities(
-  kind: 'image' | 'video'
+  kind: 'image' | 'video',
+  selection?: AccountMediaSelectionSnapshot
 ): Promise<{ catalog: AccountMediaCatalogAny; modelId: string } | undefined> {
-  const response = await request('context', { kind });
+  if (selection) assertSelectionUnchanged(kind, selection);
+  const response = await request('context', { kind, expectedDefaultMarker: selection?.defaultMarker });
   if (response.status === 204) return;
   const value = (await response.json()) as { catalog: unknown; modelId: string };
   const catalog = accountMediaCatalogV2.safeParse(value.catalog);
-  return { catalog: catalog.success ? catalog.data : accountMediaCatalog.parse(value.catalog), modelId: value.modelId };
+  const context = {
+    catalog: catalog.success ? catalog.data : accountMediaCatalog.parse(value.catalog),
+    modelId: value.modelId,
+  };
+  if (selection) {
+    assertSelectionUnchanged(kind, selection);
+    const target = { accountId: context.catalog.account_key, modelId: context.modelId };
+    if (
+      selection.target &&
+      (selection.target.accountId !== target.accountId || selection.target.modelId !== target.modelId)
+    )
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+    selection.target ??= target;
+  }
+  return context;
 }
 
 export async function accountMediaDescription(kind: 'image' | 'video'): Promise<string> {
@@ -179,9 +213,11 @@ export async function accountImage(
   width?: number,
   height?: number,
   templateSnapshot?: TemplateSnapshot,
-  options?: { size?: string; ratio?: string; seed?: number }
+  options?: { size?: string; ratio?: string; seed?: number },
+  selection = accountMediaSelection('image')
 ) {
-  const context = await accountMediaCapabilities('image');
+  if (!selection) return;
+  const context = await accountMediaCapabilities('image', selection);
   if (!context) return;
   const mode = imageUris?.length ? 'image_edit' : 'text_to_image';
   const model = selectedV2(context, mode, imageUris?.length ?? 0);
@@ -209,19 +245,23 @@ export async function accountImage(
       ...(options?.seed !== undefined ? { options: { seed: options.seed } } : {}),
     });
     adjustments = normalized.adjustments;
+    assertSelectionUnchanged('image', selection);
     response = await request('image', {
       input: normalized.input,
-      expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+      expectedDefaultMarker: selection.defaultMarker,
+      expectedTarget: selection.target,
     });
   } else {
     if (options?.size || options?.ratio || options?.seed !== undefined)
       throw new Error('CLOUD_MEDIA_OPTION_UNSUPPORTED');
+    assertSelectionUnchanged('image', selection);
     response = await request('image', {
       input: { prompt },
       width,
       height,
       hasImageReferences: !!imageUris?.length,
-      expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+      expectedDefaultMarker: selection.defaultMarker,
+      expectedTarget: selection.target,
     });
   }
   if (response.status === 204) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
@@ -287,25 +327,26 @@ export async function replayAccountVideo(submissionId: string): Promise<CloudVid
   if (response.status === 204) return;
   return response.json() as Promise<CloudVideoJob>;
 }
-export async function accountVideo(input: AccountVideoToolInput, submissionId: string): Promise<CloudVideoJob> {
-  const ordinary = !env('CREATION_REQUEST_ID')?.trim();
-  const initialDefault = (() => {
+export async function accountVideo(
+  input: AccountVideoToolInput,
+  submissionId: string,
+  entrySelection?: AccountMediaSelectionSnapshot
+): Promise<CloudVideoJob> {
+  const initialSelection = (() => {
     try {
-      return { marker: ordinary ? accountDefaultMarker('video') : undefined };
+      return { snapshot: entrySelection ?? accountMediaSelection('video') };
     } catch (error) {
       return { error };
     }
   })();
-  const assertDefaultUnchanged = () => {
-    if ('error' in initialDefault) throw initialDefault.error;
-    if (ordinary && initialDefault.marker !== accountDefaultMarker('video'))
-      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
-  };
   const prior = await replayAccountVideo(submissionId);
   if (prior) return prior;
-  assertDefaultUnchanged();
-  const context = await accountMediaCapabilities('video');
-  assertDefaultUnchanged();
+  if ('error' in initialSelection) throw initialSelection.error;
+  const selection = initialSelection.snapshot;
+  if (!selection) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
+  assertSelectionUnchanged('video', selection);
+  const context = await accountMediaCapabilities('video', selection);
+  assertSelectionUnchanged('video', selection);
   if (!context) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
   const paths = input.imagePaths ?? [];
   if (input.referenceRoles && input.referenceRoles.length !== paths.length)
@@ -365,13 +406,13 @@ export async function accountVideo(input: AccountVideoToolInput, submissionId: s
         : {}),
     };
     const normalized = normalizeAccountMediaInput(model, raw);
-    assertDefaultUnchanged();
+    assertSelectionUnchanged('video', selection);
     const response = await request('video', {
       submissionId,
       input: normalized.input,
       mediaAdjustments: normalized.adjustments,
-      expectedDefaultMarker: initialDefault.marker,
-      expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+      expectedDefaultMarker: selection.defaultMarker,
+      expectedTarget: selection.target,
     });
     return response.json() as Promise<CloudVideoJob>;
   }
@@ -390,17 +431,17 @@ export async function accountVideo(input: AccountVideoToolInput, submissionId: s
       'CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED: omit seed and supply width and height together for a requested size.'
     );
   const reference = input.imagePaths?.[0] ? await firstFrame(input.imagePaths[0]) : undefined;
-  assertDefaultUnchanged();
+  assertSelectionUnchanged('video', selection);
   const response = await request('video', {
     submissionId,
-    expectedDefaultMarker: initialDefault.marker,
+    expectedDefaultMarker: selection.defaultMarker,
     input: {
       prompt: input.prompt,
       size: input.size ?? size(input.width, input.height),
       seconds: input.duration,
       reference,
     },
-    expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
+    expectedTarget: selection.target,
   });
   return response.json() as Promise<CloudVideoJob>;
 }

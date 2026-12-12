@@ -69,7 +69,8 @@ export async function verifiedLoopbackFetch(
   route: string,
   headers: Record<string, string>,
   body?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeWrite?: () => void
 ) {
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
   const options = { agent, host: '127.0.0.1', port };
@@ -127,8 +128,13 @@ export async function verifiedLoopbackFetch(
           req.destroy(new Error('CLOUD_MEDIA_ENDPOINT_UNVERIFIED'));
           return;
         }
-        for (const [name, value] of Object.entries(headers)) req.setHeader(name, value);
-        req.end(body);
+        try {
+          beforeWrite?.();
+          for (const [name, value] of Object.entries(headers)) req.setHeader(name, value);
+          req.end(body);
+        } catch (error) {
+          req.destroy(error instanceof Error ? error : new Error('CLOUD_MEDIA_INPUT_INVALID'));
+        }
       });
     });
   } catch (error) {

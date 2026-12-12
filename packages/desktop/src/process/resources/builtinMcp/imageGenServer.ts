@@ -29,7 +29,7 @@ import { desktopMediaContext } from '../../services/media/cloud/accountMediaChan
 import {
   accountCreationSelected,
   accountImage,
-  canCheckAccountDefault,
+  accountMediaSelection,
   accountMediaCapabilities,
   accountMediaDescription,
   ACCOUNT_MEDIA_AGENT_RULES,
@@ -202,13 +202,18 @@ async function main() {
         let resolvedCloudSelection = false;
         let templateSnapshot: TemplateSnapshot | undefined;
         try {
-          if (accountCreationSelected('image') || canCheckAccountDefault('image')) {
+          const selection = accountMediaSelection('image');
+          if (selection) {
             if (accountCreationSelected('image') && !requestId?.trim()) throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
-            const generated = await accountImage(prompt, image_uris, width, height, undefined, {
-              size,
-              ratio: aspectRatio,
-              seed,
-            });
+            const generated = await accountImage(
+              prompt,
+              image_uris,
+              width,
+              height,
+              undefined,
+              { size, ratio: aspectRatio, seed },
+              selection
+            );
             if (!generated) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
             return generated;
           }

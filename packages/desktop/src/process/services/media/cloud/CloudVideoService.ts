@@ -81,6 +81,7 @@ export class CloudVideoService {
   private readonly playbackKey = randomBytes(32);
   private polling = false;
   private closed = false;
+  private recoveryIndexError?: string;
   constructor(private readonly options: Options) {
     fs.mkdirSync(options.root, { recursive: true });
     this.filename = path.join(options.root, 'cloud-video.json');
@@ -96,6 +97,9 @@ export class CloudVideoService {
   }
   private persist(): void {
     persistJson(this.filename, this.state);
+    this.syncRecoveryIndex();
+  }
+  private syncRecoveryIndex(): void {
     // Derive on startup too: existing durable jobs predate the recovery index.
     const recoverable = [
       ...new Set(
@@ -104,11 +108,21 @@ export class CloudVideoService {
           .map(({ job }) => job.conversationId)
       ),
     ];
-    const markers = this.preferences();
-    if (JSON.stringify(markers.recoverableVideoConversations ?? []) !== JSON.stringify(recoverable)) {
-      if (recoverable.length) markers.recoverableVideoConversations = recoverable;
-      else delete markers.recoverableVideoConversations;
-      persistJson(this.preferenceFile, markers);
+    let failure = 'CLOUD_MEDIA_RECOVERY_INDEX_READ_FAILED';
+    try {
+      const markers = this.preferences();
+      if (JSON.stringify(markers.recoverableVideoConversations ?? []) !== JSON.stringify(recoverable)) {
+        if (recoverable.length) markers.recoverableVideoConversations = recoverable;
+        else delete markers.recoverableVideoConversations;
+        failure = 'CLOUD_MEDIA_RECOVERY_INDEX_WRITE_FAILED';
+        persistJson(this.preferenceFile, markers);
+      }
+      this.recoveryIndexError = undefined;
+    } catch {
+      // This derived index never decides whether a paid task was accepted.
+      // Retry on the next commit or poll, without logging account data or inputs.
+      if (this.recoveryIndexError !== failure) console.warn(failure);
+      this.recoveryIndexError = failure;
     }
   }
   connections(): PublicVideoConnection[] {
@@ -184,8 +198,19 @@ export class CloudVideoService {
       throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
     return ref;
   }
-  async resolveAccount(kind: MediaKind, scope: AccountScope, runtime: MediaRuntime): Promise<BoundMediaTarget> {
+  /** Validate an invocation's original opaque selection without replacing it. */
+  assertAccountDefaultMarker(kind: MediaKind, scope: AccountScope, expectedDefaultMarker?: string): void {
+    if (!scope.requestId && expectedDefaultMarker !== undefined && this.preferences()[kind] !== expectedDefaultMarker)
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+  }
+  async resolveAccount(
+    kind: MediaKind,
+    scope: AccountScope,
+    runtime: MediaRuntime,
+    expectedDefaultMarker?: string
+  ): Promise<BoundMediaTarget> {
     if (runtime.conversationId !== scope.conversationId) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    this.assertAccountDefaultMarker(kind, scope, expectedDefaultMarker);
     const ref = this.accountSelection(kind, scope);
     if (!ref) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
     await this.accountBroker.verify(runtime);
@@ -195,6 +220,7 @@ export class CloudVideoService {
       scope.conversationId,
       scope.requestId
     );
+    this.assertAccountDefaultMarker(kind, scope, expectedDefaultMarker);
     if (ref !== this.accountSelection(kind, scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     return target;
   }
@@ -220,8 +246,8 @@ export class CloudVideoService {
     if ('error' in initialSelection) throw initialSelection.error;
     const selected = initialSelection.selected;
     const assertDefaultMarker = () => {
-      if (!scope.requestId && expectedDefaultMarker !== undefined && this.preferences().video !== expectedDefaultMarker)
-        throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+      this.assertAccountDefaultMarker('video', scope, expectedDefaultMarker);
+      if (selected !== this.accountSelection('video', scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     };
     assertDefaultMarker();
     if (selected !== this.accountSelection('video', scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
@@ -230,7 +256,7 @@ export class CloudVideoService {
       (!selected || expectedTarget.accountId !== selected.accountId || expectedTarget.modelId !== selected.modelId)
     )
       throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
-    const account = await this.resolveAccount('video', scope, runtime);
+    const account = await this.resolveAccount('video', scope, runtime, expectedDefaultMarker);
     if (
       (input.mode || expectedTarget) &&
       (!expectedTarget || expectedTarget.accountId !== account.accountId || expectedTarget.modelId !== account.modelId)
@@ -261,7 +287,7 @@ export class CloudVideoService {
         mediaAdjustments,
       },
       { account },
-      () => this.accountBroker.video(account, input)
+      () => this.accountBroker.video(account, input, assertDefaultMarker)
     );
   }
   /** Recover a scoped task using its original account, without reading the catalog or attachments. */
@@ -391,10 +417,46 @@ export class CloudVideoService {
     };
     const record = { job, ...route };
     this.state.jobs.push(record);
-    this.persist();
+    try {
+      this.persist();
+    } catch (error) {
+      // No upstream work is allowed until its identity is durably reserved.
+      this.state.jobs.splice(this.state.jobs.indexOf(record), 1);
+      throw error;
+    }
     this.active.add(job.id);
     try {
-      const remote = await submit();
+      let remote: RemoteVideoJob;
+      try {
+        remote = await submit();
+      } catch (error) {
+        if ((error as { submissionNotSent?: boolean }).submissionNotSent) {
+          const index = this.state.jobs.indexOf(record);
+          this.state.jobs.splice(index, 1);
+          try {
+            this.persist();
+          } catch (storageError) {
+            this.state.jobs.splice(index, 0, record);
+            throw storageError;
+          }
+          throw error;
+        }
+        // An HTTP rejection proves no accepted job; a lost response does not.
+        const status = (error as { status?: number }).status;
+        Object.assign(job, {
+          status: 'failed',
+          stage: 'failed',
+          submissionUncertain: !status || status >= 500,
+          error:
+            'account' in record && error instanceof Error && /^CLOUD_[A-Z0-9_]+$/.test(error.message)
+              ? error.message
+              : status
+                ? `CLOUD_VIDEO_HTTP_${status}`
+                : 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
+        });
+        this.persist();
+        return publicJob(record);
+      }
       job.remoteId = remote.id;
       job.status = remote.status === 'failed' ? 'failed' : remote.status === 'queued' ? 'queued' : 'running';
       job.stage = remote.status === 'failed' ? 'failed' : remote.status === 'queued' ? 'queued' : 'generating';
@@ -402,21 +464,8 @@ export class CloudVideoService {
       job.progress = remote.progress ?? 0;
       job.lastCheckedAt = job.updatedAt = new Date().toISOString();
       if (remote.status === 'failed') job.error = 'CLOUD_VIDEO_GENERATION_FAILED';
-      this.persist();
-    } catch (error) {
-      // An HTTP rejection proves no accepted job; a lost response does not.
-      const status = (error as { status?: number }).status;
-      Object.assign(job, {
-        status: 'failed',
-        stage: 'failed',
-        submissionUncertain: !status || status >= 500,
-        error:
-          'account' in record && error instanceof Error && /^CLOUD_[A-Z0-9_]+$/.test(error.message)
-            ? error.message
-            : status
-              ? `CLOUD_VIDEO_HTTP_${status}`
-              : 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN',
-      });
+      // A storage failure after acceptance must retain the remote receipt in
+      // memory for replay/polling, while the durable reservation prevents rebilling.
       this.persist();
     } finally {
       this.active.delete(job.id);
@@ -518,6 +567,7 @@ export class CloudVideoService {
     if (this.polling || this.closed) return;
     this.polling = true;
     try {
+      this.syncRecoveryIndex();
       for (const record of this.state.jobs) {
         const { job } = record;
         if (!job.remoteId || !['queued', 'running'].includes(job.status) || this.active.has(job.id)) continue;

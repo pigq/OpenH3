@@ -52,11 +52,17 @@ export async function accountMediaRoutes(
   }
   if (route === 'context' && req.method === 'POST') {
     const input = scope
-      .extend({ kind: mediaKind, required: z.boolean().optional() })
+      .extend({
+        kind: mediaKind,
+        required: z.boolean().optional(),
+        expectedDefaultMarker: z.string().uuid().optional(),
+      })
       .strict()
       .parse(await readBody(req, 4096));
     const selection = { requestId: input.requestId, conversationId: input.conversationId };
-    if (!service.accountSelection(input.kind, selection) && !input.required && !input.requestId) {
+    service.assertAccountDefaultMarker(input.kind, selection, input.expectedDefaultMarker);
+    const selected = service.accountSelection(input.kind, selection);
+    if (!selected && !input.required && !input.requestId) {
       res.writeHead(204).end();
       return true;
     }
@@ -65,8 +71,11 @@ export async function accountMediaRoutes(
       userId: String(req.headers['x-openh3-user-id'] ?? ''),
       token: String(req.headers['x-openh3-runtime-token'] ?? ''),
     };
-    const target = await service.resolveAccount(input.kind, selection, runtime);
-    json(res, 200, { catalog: await service.accountBroker.catalog(target), modelId: target.modelId });
+    const target = await service.resolveAccount(input.kind, selection, runtime, input.expectedDefaultMarker);
+    const catalog = await service.accountBroker.catalog(target);
+    service.assertAccountDefaultMarker(input.kind, selection, input.expectedDefaultMarker);
+    if (selected !== service.accountSelection(input.kind, selection)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+    json(res, 200, { catalog, modelId: target.modelId });
     return true;
   }
   if (route === 'video-replay' && req.method === 'POST') {
@@ -124,6 +133,11 @@ export async function accountMediaRoutes(
   const selection = { requestId: input.requestId, conversationId: input.conversationId };
   if (route === 'image') {
     const selected = service.accountSelection('image', selection);
+    const assertSelection = () => {
+      service.assertAccountDefaultMarker('image', selection, input.expectedDefaultMarker);
+      if (selected !== service.accountSelection('image', selection)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+    };
+    assertSelection();
     if (
       input.expectedTarget &&
       (!selected ||
@@ -142,7 +156,7 @@ export async function accountMediaRoutes(
     )
       throw new Error('CLOUD_MEDIA_IMAGE_INPUT_UNSUPPORTED');
     if ((input.width === undefined) !== (input.height === undefined)) throw new Error('CLOUD_MEDIA_SIZE_PAIR_REQUIRED');
-    const target = await service.resolveAccount('image', selection, runtime);
+    const target = await service.resolveAccount('image', selection, runtime, input.expectedDefaultMarker);
     if (
       (input.input.mode || input.expectedTarget) &&
       (!input.expectedTarget ||
@@ -150,10 +164,15 @@ export async function accountMediaRoutes(
         input.expectedTarget.modelId !== target.modelId)
     )
       throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
-    const response = await service.accountBroker.image(target, {
-      ...input.input,
-      size: input.width && input.height ? `${input.width}x${input.height}` : input.input.size,
-    });
+    assertSelection();
+    const response = await service.accountBroker.image(
+      target,
+      {
+        ...input.input,
+        size: input.width && input.height ? `${input.width}x${input.height}` : input.input.size,
+      },
+      assertSelection
+    );
     const mime = response.headers.get('content-type')?.split(';')[0].trim();
     if (!response.body || !mime || !['image/png', 'image/jpeg', 'image/webp'].includes(mime))
       throw new Error('CLOUD_MEDIA_RESPONSE_INVALID');

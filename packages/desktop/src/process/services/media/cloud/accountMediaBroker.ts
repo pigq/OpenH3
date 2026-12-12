@@ -102,8 +102,16 @@ export class AccountMediaBroker {
     return ctx;
   }
 
-  private fetchCore(ctx: MediaCore, route: string, headers: Headers, signal: AbortSignal, body?: string) {
-    if (this.fetcher)
+  private fetchCore(
+    ctx: MediaCore,
+    route: string,
+    headers: Headers,
+    signal: AbortSignal,
+    body?: string,
+    beforeWrite?: () => void
+  ) {
+    if (this.fetcher) {
+      beforeWrite?.();
       return this.fetcher(`http://127.0.0.1:${ctx.port}${route}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers,
@@ -111,6 +119,7 @@ export class AccountMediaBroker {
         signal,
         redirect: 'error',
       });
+    }
     return verifiedLoopbackFetch(
       ctx.port,
       '/api/cloud-account/media/challenge?nonce=',
@@ -125,7 +134,8 @@ export class AccountMediaBroker {
       route,
       Object.fromEntries(headers),
       body,
-      signal
+      signal,
+      beforeWrite
     );
   }
 
@@ -146,7 +156,7 @@ export class AccountMediaBroker {
     if (response.status !== 204) throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
   }
 
-  private async call(path: string, body?: object): Promise<Response> {
+  private async call(path: string, body?: object, beforeSend?: () => void): Promise<Response> {
     const ctx = this.config();
     const headers = new Headers({ 'x-openh3-cloud-capability': ctx.capability });
     if (body) {
@@ -161,12 +171,25 @@ export class AccountMediaBroker {
       headers.set('x-csrf-token', csrf);
       headers.set('content-type', 'application/json');
     }
+    const beforeWrite = beforeSend
+      ? () => {
+          try {
+            beforeSend();
+          } catch (error) {
+            // Only a local guard before dispatch can prove that no paid request was sent.
+            throw Object.assign(error instanceof Error ? error : new Error('CLOUD_MEDIA_INPUT_INVALID'), {
+              submissionNotSent: true,
+            });
+          }
+        }
+      : undefined;
     const response = await this.fetchCore(
       ctx,
       '/api/cloud-account/' + path,
       headers,
       AbortSignal.timeout(300000),
-      body ? JSON.stringify(body) : undefined
+      body ? JSON.stringify(body) : undefined,
+      beforeWrite
     );
     if (!response.ok) {
       if (path === 'media-models-v2' && [404, 405].includes(response.status)) {
@@ -288,11 +311,11 @@ export class AccountMediaBroker {
     return normalized;
   }
 
-  async image(target: BoundMediaTarget, input: AccountGeneration) {
+  async image(target: BoundMediaTarget, input: AccountGeneration, beforeSend?: () => void) {
     const validated = await this.validated(target, 'image', input);
-    return this.call('media/image', { ...validated, binding: target.binding, model: target.modelId });
+    return this.call('media/image', { ...validated, binding: target.binding, model: target.modelId }, beforeSend);
   }
-  async video(target: BoundMediaTarget, input: AccountGeneration): Promise<RemoteVideoJob> {
+  async video(target: BoundMediaTarget, input: AccountGeneration, beforeSend?: () => void): Promise<RemoteVideoJob> {
     const validated = await this.validated(target, 'video', input).catch((error: unknown) => {
       throw Object.assign(
         new Error(
@@ -304,7 +327,9 @@ export class AccountMediaBroker {
       );
     });
     const job = receipt.parse(
-      await result(await this.call('media/video', { ...validated, binding: target.binding, model: target.modelId }))
+      await result(
+        await this.call('media/video', { ...validated, binding: target.binding, model: target.modelId }, beforeSend)
+      )
     );
     return { id: job.job_id, status: job.status };
   }
