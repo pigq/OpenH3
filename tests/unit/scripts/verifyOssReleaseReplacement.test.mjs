@@ -57,6 +57,30 @@ describe('reviewed immutable release replacement', () => {
     expect(verifyReviewedOssReplacement(inputs())).toEqual([oldObject]);
   });
 
+  it('rejects a Linux-only replacement for the actually reviewed Windows publication', () => {
+    const manifestBytes = fs.readFileSync('.github/release-replacement/3.1.7.json');
+    expect(() =>
+      verifyReviewedOssReplacement({
+        ...inputs(),
+        manifestBytes,
+        expectedManifestSha256: crypto.createHash('sha256').update(manifestBytes).digest('hex'),
+        desiredAssets: [{ ...desired, name: desired.name.replace('win-x64', 'linux-x64').replace('.exe', '.deb') }],
+      })
+    ).toThrow(/missing.*win\/x64/i);
+  });
+
+  it('rejects two replacement installers for the same target and format', () => {
+    expect(() =>
+      verifyReviewedOssReplacement({
+        ...inputs(),
+        desiredAssets: [
+          desired,
+          { name: desired.name.replaceAll('bbbbbbbbbbbb', 'cccccccccccc'), sha256: 'c'.repeat(64) },
+        ],
+      })
+    ).toThrow(/duplicate.*win\/x64.*exe/i);
+  });
+
   it('writes only verified objects and clears a prior allowlist when replacement is not requested', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openh3-replacement-cli-'));
     roots.add(root);

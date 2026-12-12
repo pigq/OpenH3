@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isManualMacPreviewAsset } from '../.github/release-replacement/assetNames.mjs';
+import { isManualMacPreviewAsset, uniqueReleaseAssetTargets } from '../.github/release-replacement/assetNames.mjs';
 
 const INSTALLER_EXTENSIONS = new Set(['.exe', '.msi', '.dmg', '.zip', '.deb', '.rpm']);
 const SHA256_PATTERN = /^sha256:([a-f0-9]{64})$/;
@@ -67,6 +67,7 @@ export const buildUpdateReleaseIndex = (release) => {
     assets.push({ name: asset.name, size: asset.size, sha256: digest[1] });
   }
   assert(assets.length > 0, 'Release has no supported installer assets');
+  uniqueReleaseAssetTargets(assets, version);
 
   assets.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   return {

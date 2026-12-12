@@ -6,6 +6,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
+import {
+  uniqueReleaseAssetTargets,
+  verifyPublishedReleaseTargets,
+} from '../.github/release-replacement/assetNames.mjs';
 
 const require = createRequire(import.meta.url);
 const yaml = require('js-yaml');
@@ -153,6 +157,10 @@ const validateManifest = (directory, version, manifestName, installerNames) => {
       fail(`${manifestName} top-level SHA-512 does not match its installer`);
   }
   const target = CHANNEL_TARGETS[manifestName];
+  uniqueReleaseAssetTargets(
+    manifest.files.map((file) => ({ name: file.url })),
+    version
+  );
   for (const name of manifestFileNames) {
     const canonical = `OpenH3-${version}-${target.platform}-${target.arch}`;
     // The release-script smoke fixture preserves historical Linux names.
@@ -177,7 +185,7 @@ const validateManifest = (directory, version, manifestName, installerNames) => {
   }
 };
 
-export function validateUpdateReleaseAssets({ directory, version }) {
+export function validateUpdateReleaseAssets({ directory, version, publishedIndex }) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
     fail(`Invalid stable release version: ${version}`);
   }
@@ -207,6 +215,11 @@ export function validateUpdateReleaseAssets({ directory, version }) {
   }
 
   validateReleaseIndex(directory, version);
+  verifyPublishedReleaseTargets(
+    publishedIndex,
+    [...installerNames].map((name) => ({ name })),
+    version
+  );
 
   return { valid: true, version, metadataFiles, installerFiles: installerNames.size };
 }

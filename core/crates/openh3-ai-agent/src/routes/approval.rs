@@ -24,7 +24,7 @@ async fn list(
     State(service): State<Arc<UserApprovalService>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Json<ApiResponse<SavedApprovalsResponse>>, ApiError> {
-    let items = service.list(&user.id).await.map_err(storage_error)?;
+    let items = service.list_for_settings(&user.id).await.map_err(storage_error)?;
     Ok(Json(ApiResponse::ok(SavedApprovalsResponse { items })))
 }
 

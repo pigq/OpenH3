@@ -29,9 +29,15 @@ vi.mock('react-i18next', () => ({
         'settings.rememberedApprovals.scope.mcpTool': `MCP tool: ${options?.serverName} / ${options?.toolName}`,
         'settings.rememberedApprovals.scope.mcpServer': `MCP server: all tools on ${options?.serverName}`,
         'settings.rememberedApprovals.scope.tool': `Tool: ${options?.backend} / ${options?.toolName}`,
+        'settings.rememberedApprovals.savedAt': `Saved ${options?.time}`,
+        'settings.rememberedApprovals.configuration': `Configuration ${options?.id}`,
+        'settings.rememberedApprovals.currentConfiguration': 'Matches current configuration',
+        'settings.rememberedApprovals.previousConfiguration': 'Different or removed configuration',
+        'settings.rememberedApprovals.unknownConfiguration': 'Configuration status unavailable',
       })[key] ??
       options?.defaultValue ??
       key,
+    i18n: { resolvedLanguage: 'en-US' },
   }),
 }));
 
@@ -130,6 +136,60 @@ describe('remembered approval settings', () => {
     resolveRemoval?.();
     expect(await screen.findByText('settings.rememberedApprovals.empty')).toBeInTheDocument();
     expect(screen.queryByText('Run git')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes same-name MCP grants and removes the selected old configuration only', async () => {
+    const savedAt = Date.UTC(2026, 11, 12, 4, 30);
+    const scope = { kind: 'mcp_tool', server_name: 'docs', tool_name: 'list' };
+    list.mockResolvedValue({
+      items: [
+        {
+          ...gitApproval,
+          id: 'old-docs',
+          scope: { ...scope, server_id: 'a'.repeat(64) },
+          created_at: savedAt,
+          current_config_matches: false,
+        },
+        {
+          ...gitApproval,
+          id: 'current-docs',
+          scope: { ...scope, server_id: 'b'.repeat(64) },
+          created_at: savedAt,
+          current_config_matches: true,
+        },
+      ],
+    });
+    renderPanel();
+    const oldRow = (await screen.findByText('Different or removed configuration')).closest('li')!;
+    const currentRow = screen.getByText('Matches current configuration').closest('li')!;
+    expect(within(oldRow).getByText('Configuration aaaaaaaaaaaa')).toBeInTheDocument();
+    expect(within(currentRow).getByText('Configuration bbbbbbbbbbbb')).toBeInTheDocument();
+    const time = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'medium' }).format(savedAt);
+    expect(within(oldRow).getByText(`Saved ${time}`)).toBeInTheDocument();
+    fireEvent.click(within(oldRow).getByRole('button', { name: 'settings.rememberedApprovals.remove' }));
+    await waitFor(() => expect(screen.queryByText('Different or removed configuration')).not.toBeInTheDocument());
+    expect(remove).toHaveBeenCalledWith({ id: 'old-docs' });
+    expect(screen.getByText('Matches current configuration')).toBeInTheDocument();
+    expect(within(currentRow).getByRole('button')).toBeEnabled();
+  });
+
+  it('extends colliding short configuration IDs until same-name rows differ', async () => {
+    const scopes = ['b', 'c'].map((suffix) => ({
+      kind: 'mcp_server',
+      server_name: 'docs',
+      server_id: 'a'.repeat(12) + suffix.repeat(52),
+    }));
+    list.mockResolvedValue({ items: scopes.map((scope, index) => ({ ...gitApproval, id: `docs-${index}`, scope })) });
+    renderPanel();
+    const oldConfiguration = await screen.findByText('Configuration aaaaaaaaaaaab');
+    expect(oldConfiguration).toBeInTheDocument();
+    expect(screen.getByText('Configuration aaaaaaaaaaaac')).toBeInTheDocument();
+    expect(screen.getAllByText('Configuration status unavailable')).toHaveLength(2);
+    fireEvent.click(within(oldConfiguration.closest('li')!).getByRole('button'));
+    await waitFor(() => expect(screen.queryByText('Configuration aaaaaaaaaaaab')).not.toBeInTheDocument());
+    expect(remove).toHaveBeenCalledWith({ id: 'docs-0' });
+    expect(screen.getByText('MCP server: all tools on docs')).toBeInTheDocument();
+    expect(screen.getAllByText('Configuration status unavailable')).toHaveLength(1);
   });
 
   it('keeps an approval visible and actionable when Core rejects revocation', async () => {

@@ -21,6 +21,27 @@ const release = (overrides = {}) => ({
 });
 
 describe('buildUpdateReleaseIndex', () => {
+  it.each(['two fixed installers', 'original and fixed installer'])('rejects %s for one update target', (scenario) => {
+    const stable = release();
+    const assets = [
+      {
+        ...stable.assets[0],
+        name:
+          scenario === 'two fixed installers' ? 'OpenH3-3.0.8-win-x64-fixed-aaaaaaaaaaaa.exe' : stable.assets[0].name,
+      },
+      { ...stable.assets[0], name: 'OpenH3-3.0.8-win-x64-fixed-bbbbbbbbbbbb.exe', digest: `sha256:${'b'.repeat(64)}` },
+    ];
+    expect(() => buildUpdateReleaseIndex(release({ assets }))).toThrow(/duplicate.*win\/x64.*exe/i);
+  });
+
+  it('keeps an EXE and MSI for the same target', () => {
+    const stable = release();
+    expect(
+      buildUpdateReleaseIndex(
+        release({ assets: [...stable.assets, { ...stable.assets[0], name: 'OpenH3-3.0.8-win-x64.msi' }] })
+      ).assets
+    ).toHaveLength(2);
+  });
   it('keeps deterministic stable metadata and installer integrity digests', () => {
     expect(buildUpdateReleaseIndex(release())).toEqual({
       schemaVersion: 1,

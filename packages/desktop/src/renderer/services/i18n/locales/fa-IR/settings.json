@@ -1772,6 +1772,11 @@
       "mcpTool": "ابزار MCP: {{serverName}} / {{toolName}}",
       "mcpServer": "سرور MCP: همه ابزارهای {{serverName}}",
       "tool": "ابزار: {{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "ذخیره‌شده در {{time}}",
+    "configuration": "پیکربندی {{id}}",
+    "currentConfiguration": "با پیکربندی فعلی مطابقت دارد",
+    "previousConfiguration": "پیکربندی تغییر کرده یا حذف شده است",
+    "unknownConfiguration": "وضعیت پیکربندی در دسترس نیست"
   }
 }

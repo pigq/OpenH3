@@ -1772,6 +1772,11 @@
       "mcpTool": "MCP aracı: {{serverName}} / {{toolName}}",
       "mcpServer": "MCP sunucusu: {{serverName}} üzerindeki tüm araçlar",
       "tool": "Araç: {{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "Kaydedildi: {{time}}",
+    "configuration": "Yapılandırma {{id}}",
+    "currentConfiguration": "Geçerli yapılandırmayla eşleşiyor",
+    "previousConfiguration": "Yapılandırma değiştirildi veya kaldırıldı",
+    "unknownConfiguration": "Yapılandırma durumu bilinmiyor"
   }
 }

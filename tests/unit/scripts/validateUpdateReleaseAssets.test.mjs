@@ -54,6 +54,48 @@ describe('validateUpdateReleaseAssets', () => {
     });
   });
 
+  it.each(['two fixed installers', 'original and fixed installer'])(
+    'rejects %s in the same Windows channel even when both hashes are valid',
+    (scenario) => {
+      const directory = makeReleaseDirectory();
+      const metadataPath = path.join(directory, 'latest.yml');
+      const manifest = yaml.load(fs.readFileSync(metadataPath, 'utf8'));
+      const original = manifest.files[0];
+      const names = [];
+      for (const [index, bytes] of [Buffer.from('first rebuild'), Buffer.from('second rebuild')].entries()) {
+        if (index === 0 && scenario === 'original and fixed installer') {
+          names.push(original);
+          continue;
+        }
+        const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+        const name = `OpenH3-3.0.8-win-x64-fixed-${digest.slice(0, 12)}.exe`;
+        fs.writeFileSync(path.join(directory, name), bytes);
+        names.push({
+          url: name,
+          size: bytes.length,
+          sha512: crypto.createHash('sha512').update(bytes).digest('base64'),
+        });
+      }
+      if (scenario === 'two fixed installers') fs.unlinkSync(path.join(directory, original.url));
+      manifest.files = names;
+      manifest.path = names[0].url;
+      manifest.sha512 = names[0].sha512;
+      fs.writeFileSync(metadataPath, yaml.dump(manifest));
+      expect(() => validateUpdateReleaseAssets({ directory, version: '3.0.8' })).toThrow(/duplicate.*win\/x64.*exe/i);
+    }
+  );
+
+  it('keeps one EXE and one MSI in the Windows channel', () => {
+    const directory = makeReleaseDirectory();
+    const metadataPath = path.join(directory, 'latest.yml');
+    const manifest = yaml.load(fs.readFileSync(metadataPath, 'utf8'));
+    const msi = { ...manifest.files[0], url: 'OpenH3-3.0.8-win-x64.msi' };
+    fs.copyFileSync(path.join(directory, manifest.files[0].url), path.join(directory, msi.url));
+    manifest.files.push(msi);
+    fs.writeFileSync(metadataPath, yaml.dump(manifest));
+    expect(validateUpdateReleaseAssets({ directory, version: '3.0.8' }).valid).toBe(true);
+  });
+
   it('accepts content-hash replacement names for each matching channel', () => {
     const directory = makeReleaseDirectory();
     for (const metadata of fs.readdirSync(directory).filter((name) => name.endsWith('.yml'))) {
@@ -112,6 +154,44 @@ describe('validateUpdateReleaseAssets', () => {
       metadataFiles: 1,
       installerFiles: 1,
     });
+  });
+
+  it('rejects dropping a published target during a same-version redistribution', () => {
+    const directory = makeReleaseDirectory();
+    for (const name of fs.readdirSync(directory)) {
+      if (!['latest-linux.yml', 'OpenH3-3.0.8-linux-x64.deb'].includes(name)) fs.unlinkSync(path.join(directory, name));
+    }
+    const publishedIndex = {
+      schemaVersion: 1,
+      release: { version: '3.0.8' },
+      assets: [{ name: 'OpenH3-3.0.8-win-x64.exe' }],
+    };
+    expect(() => validateUpdateReleaseAssets({ directory, version: '3.0.8', publishedIndex })).toThrow(
+      /missing.*win\/x64/i
+    );
+    expect(validateUpdateReleaseAssets({ directory, version: '3.0.8' }).valid).toBe(true);
+    expect(
+      validateUpdateReleaseAssets({
+        directory,
+        version: '3.0.8',
+        publishedIndex: { ...publishedIndex, release: { version: '3.0.7' } },
+      }).valid
+    ).toBe(true);
+  });
+
+  it('accepts a same-version rebuild that retains every published target', () => {
+    const directory = makeReleaseDirectory();
+    expect(
+      validateUpdateReleaseAssets({
+        directory,
+        version: '3.0.8',
+        publishedIndex: {
+          schemaVersion: 1,
+          release: { version: '3.0.8' },
+          assets: [{ name: 'OpenH3-3.0.8-win-x64.exe' }, { name: 'OpenH3-3.0.8-linux-arm64.deb' }],
+        },
+      }).valid
+    ).toBe(true);
   });
 
   it('rejects an installer whose platform metadata is missing', () => {

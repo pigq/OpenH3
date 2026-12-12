@@ -1786,6 +1786,11 @@
       "mcpTool": "Инструмент MCP: {{serverName}} / {{toolName}}",
       "mcpServer": "Сервер MCP: все инструменты {{serverName}}",
       "tool": "Инструмент: {{backend}} / {{toolName}}"
-    }
+    },
+    "savedAt": "Сохранено: {{time}}",
+    "configuration": "Конфигурация {{id}}",
+    "currentConfiguration": "Соответствует текущей конфигурации",
+    "previousConfiguration": "Конфигурация изменена или удалена",
+    "unknownConfiguration": "Статус конфигурации недоступен"
   }
 }

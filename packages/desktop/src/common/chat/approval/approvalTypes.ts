@@ -44,6 +44,7 @@ export type RememberedApproval = {
   label: string;
   params?: Record<string, string>;
   created_at: number;
+  current_config_matches?: boolean;
 };
 
 /** Saved grants describe their scope; request choices retain their action labels. */

@@ -7,7 +7,11 @@ import { useTranslation } from 'react-i18next';
 import useSWR from 'swr';
 
 const RememberedApprovals: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const dateFormatter = new Intl.DateTimeFormat(i18n.resolvedLanguage || i18n.language, {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  });
   const headingId = useId();
   const authContext = useAuthContextSafe();
   const canResolveActor = !authContext || authContext.status === 'authenticated';
@@ -85,11 +89,46 @@ const RememberedApprovals: React.FC = () => {
         <ul className='m-0 p-0 list-none divide-y divide-border-2'>
           {data.items.map((item) => {
             const label = rememberedApprovalLabel(item.scope);
+            const serverId = 'server_id' in item.scope ? item.scope.server_id : undefined;
+            const sameLabelIds = serverId
+              ? data.items.flatMap((other) =>
+                  'server_id' in other.scope &&
+                  JSON.stringify(rememberedApprovalLabel(other.scope)) === JSON.stringify(label)
+                    ? [other.scope.server_id]
+                    : []
+                )
+              : [];
+            let fingerprintLength = 12;
+            while (
+              serverId &&
+              fingerprintLength < serverId.length &&
+              sameLabelIds.some((id) => id !== serverId && id.startsWith(serverId.slice(0, fingerprintLength)))
+            ) {
+              fingerprintLength++;
+            }
+            const showFingerprint = new Set(sameLabelIds).size > 1;
+            const configurationStatus =
+              item.current_config_matches === true
+                ? 'settings.rememberedApprovals.currentConfiguration'
+                : item.current_config_matches === false
+                  ? 'settings.rememberedApprovals.previousConfiguration'
+                  : 'settings.rememberedApprovals.unknownConfiguration';
             return (
               <li key={item.id} className='flex items-center justify-between gap-12px py-10px'>
-                <span className='min-w-0 break-words text-13px text-t-primary' style={{ overflowWrap: 'anywhere' }}>
-                  {t(label.key, label.params)}
-                </span>
+                <div className='min-w-0 break-words' style={{ overflowWrap: 'anywhere' }}>
+                  <span className='text-13px text-t-primary'>{t(label.key, label.params)}</span>
+                  <div className='mt-4px flex flex-wrap gap-x-8px gap-y-2px text-12px text-t-secondary'>
+                    <time dateTime={new Date(item.created_at).toISOString()}>
+                      {t('settings.rememberedApprovals.savedAt', { time: dateFormatter.format(item.created_at) })}
+                    </time>
+                    {serverId && <span>{t(configurationStatus)}</span>}
+                    {serverId && showFingerprint && (
+                      <span>
+                        {t('settings.rememberedApprovals.configuration', { id: serverId.slice(0, fingerprintLength) })}
+                      </span>
+                    )}
+                  </div>
+                </div>
                 <Button
                   size='small'
                   className='shrink-0'
