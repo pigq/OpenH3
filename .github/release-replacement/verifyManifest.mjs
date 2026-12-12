@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { releaseAssetTarget, uniqueReleaseAssetTargets } from './assetNames.mjs';
 
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const sha256Pattern = /^[a-f0-9]{64}$/;
@@ -127,6 +128,12 @@ export const verifyReviewedOssReplacement = ({
       installerExtensions.has(extension) && matchesRelease,
       'Replacement asset name must contain its final content SHA-256 prefix'
     );
+  }
+  const desiredTargets = uniqueReleaseAssetTargets(desiredAssets, version);
+  for (const object of manifest.preservedObjects) {
+    const target = releaseAssetTarget(object.name, version);
+    assert(target, 'Historical object has an unrecognized installer target');
+    assert(desiredTargets.has(target), `Replacement is missing historical installer for ${target}`);
   }
   return manifest.preservedObjects;
 };

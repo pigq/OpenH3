@@ -58,6 +58,30 @@ const verificationFixture = (script, setup = '') => {
 };
 
 describe('explicit Windows release signing policy', () => {
+  it('rejects a same-version index that removes a published target before the upload loop', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openh3-oss-index-coverage-'));
+    roots.add(root);
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.mkdirSync(path.join(root, '.github/release-replacement'), { recursive: true });
+    fs.copyFileSync(
+      '.github/release-replacement/assetNames.mjs',
+      path.join(root, '.github/release-replacement/assetNames.mjs')
+    );
+    const current = path.join(root, 'current.json');
+    const index = (name) => ({ schemaVersion: 1, release: { version: '3.0.8' }, assets: [{ name }] });
+    fs.writeFileSync(current, JSON.stringify(index('OpenH3-3.0.8-win-x64.exe')));
+    fs.writeFileSync(path.join(root, 'dist/releases.json'), JSON.stringify(index('OpenH3-3.0.8-linux-x64.deb')));
+    const guard = publishStep.run.match(/<<'NODE'\n([\s\S]*?)\nNODE/)[1];
+    const args = publishStep.run.includes('node --input-type=module') ? ['--input-type=module'] : [];
+    const result = spawnSync(process.execPath, [...args, '-', current, '3.0.8'], {
+      cwd: root,
+      input: guard,
+      encoding: 'utf8',
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/missing.*win\/x64/i);
+    expect(publishStep.run.indexOf("<<'NODE'")).toBeLessThan(publishStep.run.indexOf('ossutil cp'));
+  });
   it('verifies reviewed replacement inputs before obtaining OSS write credentials', () => {
     const job = workflow.jobs['distribute-oss'];
     const download = job.steps.find((step) => step.name === 'Download and validate release assets');
@@ -207,7 +231,15 @@ const fixture = () => {
   fs.writeFileSync(path.join(root, 'dist', `${artifact}.blockmap`), 'test blockmap');
   fs.writeFileSync(path.join(root, 'dist', 'latest.yml'), 'version: 3.0.8\n');
   fs.writeFileSync(path.join(root, 'dist', 'release-api.json'), '{}');
-  fs.writeFileSync(path.join(root, 'dist', 'releases.json'), JSON.stringify({ release: { version: '3.0.8' } }));
+  fs.writeFileSync(
+    path.join(root, 'dist', 'releases.json'),
+    JSON.stringify({ schemaVersion: 1, release: { version: '3.0.8' }, assets: [{ name: artifact }] })
+  );
+  fs.mkdirSync(path.join(root, '.github/release-replacement'), { recursive: true });
+  fs.copyFileSync(
+    '.github/release-replacement/assetNames.mjs',
+    path.join(root, '.github/release-replacement/assetNames.mjs')
+  );
   fs.writeFileSync(path.join(root, 'publish.sh'), publishStep.run);
   fs.writeFileSync(
     path.join(root, 'bin', 'ossutil'),
@@ -348,6 +380,10 @@ if [[ -f "$target" ]]; then cp "$target" "$output"; printf 200; else printf 404;
       const nextBytes = Buffer.from('different verified replacement bytes');
       const nextDigest = crypto.createHash('sha256').update(nextBytes).digest('hex');
       const next = artifact.replace('.exe', `-fixed-${nextDigest.slice(0, 12)}.exe`);
+      fs.writeFileSync(
+        path.join(root, 'dist/releases.json'),
+        JSON.stringify({ schemaVersion: 1, release: { version: '3.0.8' }, assets: [{ name: next }] })
+      );
       fs.renameSync(path.join(root, 'dist', artifact), path.join(root, 'dist', next));
       fs.writeFileSync(path.join(root, 'dist', next), nextBytes);
       fs.renameSync(path.join(root, 'dist', `${artifact}.blockmap`), path.join(root, 'dist', `${next}.blockmap`));
@@ -373,6 +409,24 @@ afterEach(() => {
 });
 
 describe.skipIf(!bash)('OSS publication using isolated local command fixtures', () => {
+  it('blocks a same-version Linux-only redistribution before uploading any files over the published Windows target', () => {
+    const f = fixture();
+    expect(f.run().status).toBe(0);
+    const before = f.uploads().length;
+    for (const name of [f.artifact, `${f.artifact}.blockmap`, 'latest.yml']) fs.rmSync(path.join(f.root, 'dist', name));
+    const linux = 'OpenH3-3.0.8-linux-x64.deb';
+    fs.writeFileSync(path.join(f.root, 'dist', linux), 'linux replacement');
+    fs.writeFileSync(path.join(f.root, 'dist/latest-linux.yml'), 'version: 3.0.8\n');
+    fs.writeFileSync(
+      path.join(f.root, 'dist/releases.json'),
+      JSON.stringify({ schemaVersion: 1, release: { version: '3.0.8' }, assets: [{ name: linux }] })
+    );
+    const result = f.run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/missing.*win\/x64/i);
+    expect(f.uploads().slice(before)).toEqual([]);
+    expect(f.metadataUpdates()).toEqual([]);
+  });
   it('preserves only approved historical bytes and properties while uploading a unique replacement', () => {
     const f = fixture();
     expect(f.run().status).toBe(0);

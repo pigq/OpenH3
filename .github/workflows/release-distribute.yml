@@ -388,8 +388,9 @@ jobs:
             --output "$CURRENT_INDEX" --write-out '%{http_code}' \
             "$PUBLIC_BASE/$OSS_STABLE_PREFIX/releases.json")"
           if [[ "$INDEX_STATUS" == 200 ]]; then
-            node - "$CURRENT_INDEX" "$VERSION" <<'NODE'
-          const fs = require('node:fs');
+            node --input-type=module - "$CURRENT_INDEX" "$VERSION" <<'NODE'
+          import fs from 'node:fs';
+          import { verifyPublishedReleaseTargets } from './.github/release-replacement/assetNames.mjs';
           const current = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).release?.version;
           const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
           if (typeof current !== 'string' || !stable.test(current)) throw Error('Invalid published stable index');
@@ -399,6 +400,9 @@ jobs:
             if (left[index] > right[index]) throw Error('Refusing to replace a newer OSS stable release');
             if (left[index] < right[index]) break;
           }
+          const published = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const desired = JSON.parse(fs.readFileSync('dist/releases.json', 'utf8'));
+          verifyPublishedReleaseTargets(published, desired.assets, process.argv[3]);
           NODE
           elif [[ "$INDEX_STATUS" != 404 ]]; then
             echo "::error::Could not verify current stable metadata (HTTP $INDEX_STATUS)."
