@@ -308,8 +308,9 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
         body,
       }),
     service: () => service,
-    reload: () => {
+    reload: (beforeRestart?: () => void) => {
       service.close();
+      beforeRestart?.();
       service = new CloudVideoService(options);
     },
     switchAccount: () => {
@@ -328,6 +329,360 @@ async function fixture(v2?: unknown[], onCoreRequest?: (route: string) => void) 
 }
 
 describe('account media selection, execution and artifact delivery', () => {
+  describe.each([1, 2])('v%s account video reservations', (version) => {
+    const setup = async () => {
+      const f = await fixture(
+        version === 2
+          ? [
+              { model_id: 'vid-fixture', display_name: 'Video A', kind: 'video', modes: ['text_to_video'] },
+              { model_id: 'other-video', display_name: 'Video B', kind: 'video', modes: ['text_to_video'] },
+            ]
+          : undefined
+      );
+      vi.stubEnv('OPENH3_MEDIA_ACCOUNT_ONLY', '0');
+      await import('@/process/resources/builtinMcp/videoMediaServer');
+      f.service().setAccountDefault('video', f.vid);
+      const submissionId = randomUUID();
+      const generate = () => invoke('openh3_cloud_video_generate', { input: { prompt: 'original' }, submissionId });
+      const status = (jobId: string) => invoke('openh3_cloud_video_status', { jobId, waitMs: 0 });
+      const defaults = JSON.parse(process.env.OPENH3_DESKTOP_MEDIA_CONTEXT!).defaultsFile as string;
+      const runtime = { conversationId: f.conversationId, userId: 'system_default_user', token: 'valid' };
+      const replay = () => f.service().replayAccount({ conversationId: f.conversationId }, runtime, submissionId);
+      return { ...f, submissionId, generate, status, defaults, replay };
+    };
+
+    it.each(['switch', 'invalid', 'stable'])(
+      'never gives a concurrent caller a revocable ID during the final check (%s)',
+      async (change) => {
+        const f = await setup();
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const broker = f.service().accountBroker;
+        const send = broker.video.bind(broker);
+        vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+          entered.resolve();
+          await release.promise;
+          return send(...args);
+        });
+        const first = f.generate();
+        await entered.promise;
+        const reserved = JSON.parse(f.persisted()).jobs[0].job;
+        const saved = fs.readFileSync(f.defaults);
+        try {
+          const duplicate = await f.generate();
+          const pending = JSON.parse(duplicate.content[0].text);
+          expect(pending).toMatchObject({
+            code: 'CLOUD_VIDEO_SUBMISSION_PENDING',
+            transient: true,
+            stopPolling: true,
+            automaticRetryAllowed: false,
+          });
+          expect(pending).not.toHaveProperty('job');
+          expect(pending).not.toHaveProperty('cloudVideoJobId');
+          expect(duplicate.content[0].text).not.toContain(reserved.id);
+          await expect(f.replay()).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_PENDING');
+          expect(() => f.service().job(reserved.id, f.conversationId)).toThrow('CLOUD_VIDEO_SUBMISSION_PENDING');
+          if (change === 'switch') f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+          if (change === 'invalid') fs.writeFileSync(f.defaults, '{');
+        } finally {
+          release.resolve();
+          await first;
+        }
+        const reply = await first;
+        if (change === 'stable') {
+          expect(reply.isError).not.toBe(true);
+          expect(JSON.parse(reply.content[0].text).job.id).toBe(reserved.id);
+          expect((await f.replay())?.id).toBe(reserved.id);
+          await f.service().poll();
+          expect(JSON.parse((await f.status(reserved.id)).content[0].text).job.status).toBe('succeeded');
+          expect(f.upstream).toHaveLength(1);
+        } else {
+          expect(reply.isError).toBe(true);
+          expect(reply.content[0].text).toContain(
+            change === 'switch' ? 'CLOUD_MEDIA_SELECTION_CHANGED' : 'CLOUD_MEDIA_DEFAULT_INVALID'
+          );
+          expect(f.upstream).toHaveLength(0);
+          expect(f.persisted()).not.toContain(f.submissionId);
+          expect(await f.replay()).toBeUndefined();
+          if (change === 'invalid') fs.writeFileSync(f.defaults, saved);
+          f.service().setAccountDefault('video', f.vid);
+          const retry = JSON.parse((await f.generate()).content[0].text);
+          expect(retry.job.id).not.toBe(reserved.id);
+          expect((await f.replay())?.id).toBe(retry.job.id);
+          expect(f.upstream).toHaveLength(1);
+        }
+      }
+    );
+
+    it('does not submit to a different model if the duplicate is delayed before desktop replay', async () => {
+      const f = await setup();
+      const checking = Promise.withResolvers<void>();
+      const finishCheck = Promise.withResolvers<void>();
+      const connecting = Promise.withResolvers<void>();
+      const finishConnection = Promise.withResolvers<void>();
+      const broker = f.service().accountBroker;
+      const send = broker.video.bind(broker);
+      vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+        checking.resolve();
+        await finishCheck.promise;
+        return send(...args);
+      });
+      const first = f.generate();
+      await checking.promise;
+      f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+      const fetch = accountMediaChannel.accountMediaFetch;
+      vi.spyOn(accountMediaChannel, 'accountMediaFetch').mockImplementationOnce(async (...args) => {
+        connecting.resolve();
+        await finishConnection.promise;
+        return fetch(...args);
+      });
+      const duplicate = f.generate();
+      await connecting.promise;
+      finishCheck.resolve();
+      const rejected = await first;
+      finishConnection.resolve();
+      const concurrent = await duplicate;
+      expect(rejected.content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
+      expect(f.upstream).toHaveLength(0);
+      expect(concurrent.content[0].text).toContain('CLOUD_VIDEO_SUBMISSION_PENDING');
+      expect(concurrent.content[0].text).not.toContain('cloudVideoJobId');
+      const retry = await f.generate();
+      expect(JSON.parse(retry.content[0].text).job.model).toBe('other-video');
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it('does not turn a replay into a new paid call when withdrawal races runtime verification', async () => {
+      const f = await setup();
+      const checking = Promise.withResolvers<void>();
+      const finishCheck = Promise.withResolvers<void>();
+      const verifying = Promise.withResolvers<void>();
+      const finishVerify = Promise.withResolvers<void>();
+      const broker = f.service().accountBroker;
+      const send = broker.video.bind(broker);
+      vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+        checking.resolve();
+        await finishCheck.promise;
+        return send(...args);
+      });
+      const first = f.generate();
+      await checking.promise;
+      const verify = broker.verify.bind(broker);
+      vi.spyOn(broker, 'verify').mockImplementationOnce(async (runtime) => {
+        verifying.resolve();
+        await finishVerify.promise;
+        await verify(runtime);
+      });
+      f.service().setAccountDefault('video', { ...f.vid, modelId: 'other-video' });
+      const duplicate = f.generate();
+      await verifying.promise;
+      finishCheck.resolve();
+      const rejected = await first;
+      finishVerify.resolve();
+      const concurrent = await duplicate;
+      expect(rejected.content[0].text).toContain('CLOUD_MEDIA_SELECTION_CHANGED');
+      expect(f.upstream).toHaveLength(0);
+      expect(concurrent.content[0].text).toContain('CLOUD_VIDEO_SUBMISSION_PENDING');
+      expect(concurrent.content[0].text).not.toContain('cloudVideoJobId');
+      expect(f.persisted()).not.toContain(f.submissionId);
+    });
+
+    it('withholds the reservation from the second lookup even if a grant check finishes after withdrawal', async () => {
+      const f = await setup();
+      const service = f.service();
+      const broker = service.accountBroker;
+      const resolve = service.resolveAccount.bind(service);
+      const resolving = Promise.withResolvers<void>();
+      const resolved = Promise.withResolvers<void>();
+      vi.spyOn(service, 'resolveAccount').mockImplementationOnce(async (...args) => {
+        const target = await resolve(...args);
+        resolving.resolve();
+        await resolved.promise;
+        return target;
+      });
+      const duplicate = service.submitAccount(
+        { conversationId: f.conversationId },
+        { conversationId: f.conversationId, userId: 'system_default_user', token: 'valid' },
+        f.submissionId,
+        { prompt: 'replay miss', ...(version === 2 ? { mode: 'text_to_video' as const } : {}) },
+        f.vid
+      );
+      await resolving.promise;
+      const checking = Promise.withResolvers<void>();
+      const finishCheck = Promise.withResolvers<void>();
+      const send = broker.video.bind(broker);
+      vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+        checking.resolve();
+        await finishCheck.promise;
+        return send(...args);
+      });
+      const first = f.generate();
+      await checking.promise;
+      const checkingGrant = Promise.withResolvers<void>();
+      const finishGrant = Promise.withResolvers<void>();
+      const checkGrant = broker.assertAccount.bind(broker);
+      vi.spyOn(broker, 'assertAccount').mockImplementationOnce(async (target) => {
+        checkingGrant.resolve();
+        await finishGrant.promise;
+        await checkGrant(target);
+      });
+      resolved.resolve();
+      await checkingGrant.promise;
+      fs.writeFileSync(f.defaults, '{');
+      finishCheck.resolve();
+      const rejected = await first;
+      finishGrant.resolve();
+      await expect(duplicate).rejects.toThrow('CLOUD_VIDEO_SUBMISSION_PENDING');
+      expect(rejected.content[0].text).toContain('CLOUD_MEDIA_DEFAULT_INVALID');
+      expect(f.upstream).toHaveLength(0);
+      expect(f.persisted()).not.toContain(f.submissionId);
+    });
+
+    it.each(['once', 'until poll', 'until shutdown'])(
+      'retries an unsent withdrawal when storage fails %s',
+      async (outage) => {
+        const f = await setup();
+        const saved = fs.readFileSync(f.defaults);
+        const broker = f.service().accountBroker;
+        const send = broker.video.bind(broker);
+        const rename = fs.renameSync;
+        let failures = 0;
+        let offline = false;
+        vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          if (offline && path.basename(String(to)) === 'cloud-video.json') {
+            failures++;
+            if (outage === 'once') offline = false;
+            throw Object.assign(new Error('withdrawal unavailable'), { code: 'ENOSPC' });
+          }
+          return rename(from, to);
+        });
+        vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+          offline = true;
+          fs.writeFileSync(f.defaults, '{');
+          return send(...args);
+        });
+        const rejected = await f.generate();
+        expect(rejected.isError).toBe(true);
+        expect(failures).toBeGreaterThan(0);
+        expect(f.upstream).toHaveLength(0);
+        fs.writeFileSync(f.defaults, saved);
+        if (outage !== 'once') {
+          expect(await f.replay()).toBeUndefined();
+          await f.service().poll();
+          expect(f.upstream).toHaveLength(0);
+          offline = false;
+          if (outage === 'until poll') await f.service().poll();
+          else f.service().close();
+        }
+        expect(f.persisted()).not.toContain(f.submissionId);
+        f.reload();
+        expect(await f.replay()).toBeUndefined();
+        expect(f.statusReads()).toBe(0);
+        const retry = JSON.parse((await f.generate()).content[0].text);
+        expect(retry.job).toMatchObject({ status: 'queued', stage: 'queued' });
+        await f.service().poll();
+        f.reload();
+        expect(await f.replay()).toMatchObject({ id: retry.job.id, status: 'succeeded' });
+        expect(f.upstream).toHaveLength(1);
+      }
+    );
+
+    it.each([false, true])(
+      'releases only proven unsent reservations after restart (initial backup failure %s)',
+      async (backupFailure) => {
+        const f = await setup();
+        const saved = fs.readFileSync(f.defaults);
+        const broker = f.service().accountBroker;
+        const send = broker.video.bind(broker);
+        const rename = fs.renameSync;
+        let offline = false;
+        let backupOffline = backupFailure;
+        vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          if (offline && backupOffline && path.basename(String(to)) === 'cloud-video-withdrawals.json')
+            throw Object.assign(new Error('temporary backup outage'), { code: 'ENOSPC' });
+          if (offline && path.basename(String(to)) === 'cloud-video.json')
+            throw Object.assign(new Error('main file unavailable'), { code: 'EBUSY' });
+          return rename(from, to);
+        });
+        const other = randomUUID();
+        const accepted = await accountVideo({ prompt: 'other request' }, other);
+        // Keep this control terminal so its own receipt write cannot mask the cleanup failure.
+        await f.service().poll();
+        expect(f.service().job(accepted.id, f.conversationId).status).toBe('succeeded');
+        vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+          offline = true;
+          fs.writeFileSync(f.defaults, '{');
+          return send(...args);
+        });
+        const rejected = await f.generate();
+        expect(rejected.content[0].text).toContain('CLOUD_MEDIA_DEFAULT_INVALID');
+        expect(f.upstream).toHaveLength(1);
+        const proofFile = path.join(path.dirname(f.defaults), 'cloud-video-withdrawals.json');
+        if (backupFailure) {
+          expect(fs.existsSync(proofFile)).toBe(false);
+          backupOffline = false;
+          await f.service().poll();
+          expect(fs.existsSync(proofFile)).toBe(true);
+        }
+        const proof = fs.readFileSync(proofFile);
+        f.reload(() => {
+          // The service is gone before replacement of the main file can succeed.
+          expect(f.persisted()).toContain(f.submissionId);
+          offline = false;
+          fs.writeFileSync(f.defaults, saved);
+        });
+        expect(await f.replay()).toBeUndefined();
+        expect(f.persisted()).not.toContain(f.submissionId);
+        expect((await accountVideo({ prompt: 'existing' }, other)).id).toBe(accepted.id);
+        expect(f.upstream).toHaveLength(1);
+        const retry = JSON.parse((await f.generate()).content[0].text);
+        expect(retry.job.stage).toBe('queued');
+        // A stale cleanup record must never delete a newer job using the same UUID.
+        fs.writeFileSync(proofFile, proof);
+        f.reload();
+        expect((await f.replay())?.id).toBe(retry.job.id);
+        expect(f.upstream).toHaveLength(2);
+      }
+    );
+
+    it('keeps a sent submission with a lost response deduplicated across replay and restart', async () => {
+      const f = await setup();
+      const broker = f.service().accountBroker;
+      const send = broker.video.bind(broker);
+      vi.spyOn(broker, 'video').mockImplementationOnce(async (...args) => {
+        await send(...args);
+        throw new Error('lost response');
+      });
+      const original = JSON.parse((await f.generate()).content[0].text).job;
+      expect(original).toMatchObject({ status: 'failed', submissionUncertain: true });
+      await f.service().poll();
+      f.reload();
+      expect(JSON.parse((await f.generate()).content[0].text).job).toEqual(original);
+      expect(f.upstream).toHaveLength(1);
+    });
+
+    it('reads existing jobs in an ordinary video tool with corrupt defaults and still enforces the original grant', async () => {
+      const f = await setup();
+      const job = JSON.parse((await f.generate()).content[0].text).job;
+      fs.writeFileSync(f.defaults, '{"video":"broken"}');
+      const before = await f.status(job.id);
+      expect(before.isError).not.toBe(true);
+      expect(JSON.parse(before.content[0].text).job).toMatchObject({ id: job.id, status: 'queued' });
+      await f.service().poll();
+      const after = await f.status(job.id);
+      expect(JSON.parse(after.content[0].text).job).toMatchObject({ id: job.id, status: 'succeeded' });
+      expect(f.statusReads()).toBe(1);
+      vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'revoked');
+      expect((await f.status(job.id)).content[0].text).toContain('CLOUD_MEDIA_RUNTIME_REQUIRED');
+      vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'valid');
+      vi.stubEnv('OPENH3_CONVERSATION_ID', 'another-chat');
+      expect((await f.status(job.id)).content[0].text).toContain('CLOUD_VIDEO_SCOPE_MISMATCH');
+      vi.stubEnv('OPENH3_CONVERSATION_ID', f.conversationId);
+      f.relogin();
+      expect((await f.status(job.id)).content[0].text).toContain('CLOUD_MEDIA_ACCOUNT_CHANGED');
+      expect(f.upstream).toHaveLength(1);
+    });
+  });
+
   it.each(
     (['image', 'video'] as const).flatMap((kind) =>
       ([1, 2] as const).flatMap((version) =>

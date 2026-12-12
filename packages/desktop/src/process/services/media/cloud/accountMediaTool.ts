@@ -327,6 +327,11 @@ export async function replayAccountVideo(submissionId: string): Promise<CloudVid
   if (response.status === 204) return;
   return response.json() as Promise<CloudVideoJob>;
 }
+// A duplicate may start while the original call is still on the other side of
+// the desktop handshake. A different selection may recover that call, never
+// replace it if the original reservation disappears during the handshake.
+const activeVideoDefaults = new Map<string, { marker: string; count: number }>();
+
 export async function accountVideo(
   input: AccountVideoToolInput,
   submissionId: string,
@@ -339,11 +344,33 @@ export async function accountVideo(
       return { error };
     }
   })();
-  const prior = await replayAccountVideo(submissionId);
-  if (prior) return prior;
-  if ('error' in initialSelection) throw initialSelection.error;
   const selection = initialSelection.snapshot;
-  if (!selection) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
+  const marker = selection?.defaultMarker;
+  const key = JSON.stringify([env('CONVERSATION_ID'), env('CREATION_REQUEST_ID'), submissionId]);
+  const active = activeVideoDefaults.get(key);
+  const replayOnly = active && active.marker !== marker;
+  const entry = marker && !replayOnly ? (active ?? { marker, count: 0 }) : undefined;
+  if (entry) {
+    entry.count++;
+    activeVideoDefaults.set(key, entry);
+  }
+  try {
+    const prior = await replayAccountVideo(submissionId);
+    if (prior) return prior;
+    if ('error' in initialSelection) throw initialSelection.error;
+    if (!selection) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
+    if (replayOnly) throw new Error('CLOUD_VIDEO_SUBMISSION_PENDING');
+    return await submitAccountVideo(input, submissionId, selection);
+  } finally {
+    if (entry && --entry.count === 0) activeVideoDefaults.delete(key);
+  }
+}
+
+async function submitAccountVideo(
+  input: AccountVideoToolInput,
+  submissionId: string,
+  selection: AccountMediaSelectionSnapshot
+): Promise<CloudVideoJob> {
   assertSelectionUnchanged('video', selection);
   const context = await accountMediaCapabilities('video', selection);
   assertSelectionUnchanged('video', selection);

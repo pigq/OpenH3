@@ -55,6 +55,10 @@ function persistJson(filename: string, value: unknown) {
 }
 function publicJob(record: RecordJob): CloudVideoJob {
   if ('connection' in record) return { ...record.job };
+  // An account reservation can still be withdrawn by the final send guard.
+  // Check the record itself, even if it was withdrawn during an async grant check.
+  if (record.job.status === 'queued' && record.job.stage === 'submitting')
+    throw new Error('CLOUD_VIDEO_SUBMISSION_PENDING');
   const { remoteId: _handle, ...job } = record.job;
   return job;
 }
@@ -82,12 +86,15 @@ export class CloudVideoService {
   private polling = false;
   private closed = false;
   private recoveryIndexError?: string;
+  private readonly pendingWithdrawals = new Set<string>();
+  private withdrawalBackupDirty = false;
   constructor(private readonly options: Options) {
     fs.mkdirSync(options.root, { recursive: true });
     this.filename = path.join(options.root, 'cloud-video.json');
     this.state = fs.existsSync(this.filename)
       ? (JSON.parse(fs.readFileSync(this.filename, 'utf8')) as State)
       : { connections: [], bindings: {}, jobs: [] };
+    this.restoreWithdrawals();
     for (const { job } of this.state.jobs) {
       if (!job.remoteId && ['queued', 'running'].includes(job.status)) {
         Object.assign(job, { status: 'failed', submissionUncertain: true, error: 'CLOUD_VIDEO_SUBMISSION_UNCERTAIN' });
@@ -97,7 +104,57 @@ export class CloudVideoService {
   }
   private persist(): void {
     persistJson(this.filename, this.state);
+    if (this.pendingWithdrawals.size) {
+      this.pendingWithdrawals.clear();
+      this.withdrawalBackupDirty = false;
+      try {
+        fs.rmSync(this.withdrawalFile, { force: true });
+      } catch {
+        // A stale entry can only match the old local job ID, never a reused submission ID.
+        console.warn('CLOUD_VIDEO_WITHDRAWAL_CLEANUP_FAILED');
+      }
+    }
     this.syncRecoveryIndex();
+  }
+  private get withdrawalFile() {
+    return path.join(this.options.root, 'cloud-video-withdrawals.json');
+  }
+  private restoreWithdrawals(): void {
+    if (!fs.existsSync(this.withdrawalFile)) return;
+    try {
+      const ids: unknown = JSON.parse(fs.readFileSync(this.withdrawalFile, 'utf8'));
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) throw new Error();
+      for (const id of ids) this.pendingWithdrawals.add(id);
+      this.state.jobs = this.state.jobs.filter(
+        (record) =>
+          !(
+            'account' in record &&
+            record.job.status === 'queued' &&
+            record.job.stage === 'submitting' &&
+            !record.job.remoteId &&
+            this.pendingWithdrawals.has(record.job.id)
+          )
+      );
+    } catch {
+      // Without proof of a local refusal, retain the normal uncertain-submission protection.
+      console.warn('CLOUD_VIDEO_WITHDRAWAL_READ_FAILED');
+    }
+  }
+  private retryWithdrawal(): void {
+    if (!this.pendingWithdrawals.size) return;
+    try {
+      // Flush the latest state, including any jobs accepted since the failed write.
+      this.persist();
+    } catch {
+      if (!this.withdrawalBackupDirty) return;
+      try {
+        // If only the main file is locked, preserve proof across a restart.
+        persistJson(this.withdrawalFile, [...this.pendingWithdrawals]);
+        this.withdrawalBackupDirty = false;
+      } catch {
+        // Both writes will be retried on the next poll or shutdown.
+      }
+    }
   }
   private syncRecoveryIndex(): void {
     // Derive on startup too: existing durable jobs predate the recovery index.
@@ -297,8 +354,11 @@ export class CloudVideoService {
     submissionId: string
   ): Promise<CloudVideoJob | undefined> {
     if (runtime.conversationId !== scope.conversationId) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
+    // A withdrawal during verification must not turn a concurrent replay into a
+    // fresh paid request. Also pick up reservations created while we verified.
+    const atEntry = this.accountJob(scope, submissionId);
     await this.accountBroker.verify(runtime);
-    const prior = this.accountJob(scope, submissionId);
+    const prior = atEntry ?? this.accountJob(scope, submissionId);
     if (prior) {
       if ('account' in prior) await this.accountBroker.assertAccount(prior.account);
       return publicJob(prior);
@@ -431,13 +491,17 @@ export class CloudVideoService {
         remote = await submit();
       } catch (error) {
         if ((error as { submissionNotSent?: boolean }).submissionNotSent) {
-          const index = this.state.jobs.indexOf(record);
-          this.state.jobs.splice(index, 1);
+          // The guard proved that no bytes were sent. Never publish this reservation
+          // again. A fresh request must still persist its own identity before sending.
+          this.state.jobs.splice(this.state.jobs.indexOf(record), 1);
           try {
             this.persist();
-          } catch (storageError) {
-            this.state.jobs.splice(index, 0, record);
-            throw storageError;
+          } catch {
+            this.pendingWithdrawals.add(job.id);
+            this.withdrawalBackupDirty = true;
+            console.warn('CLOUD_VIDEO_WITHDRAWAL_WRITE_FAILED');
+            this.retryWithdrawal();
+            if (this.withdrawalBackupDirty) console.warn('CLOUD_VIDEO_WITHDRAWAL_BACKUP_FAILED');
           }
           throw error;
         }
@@ -567,6 +631,7 @@ export class CloudVideoService {
     if (this.polling || this.closed) return;
     this.polling = true;
     try {
+      this.retryWithdrawal();
       this.syncRecoveryIndex();
       for (const record of this.state.jobs) {
         const { job } = record;
@@ -631,6 +696,7 @@ export class CloudVideoService {
     return !this.polling && !this.active.size;
   }
   close(): void {
+    this.retryWithdrawal();
     this.closed = true;
   }
 }

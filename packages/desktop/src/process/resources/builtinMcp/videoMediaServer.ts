@@ -22,7 +22,6 @@ import { accountMediaFetch, desktopMediaContext } from '../../services/media/clo
 import {
   accountCreationSelected,
   accountVideo,
-  canCheckAccountDefault,
   accountMediaSelection,
   canRecoverAccountVideo,
   replayAccountVideo,
@@ -52,30 +51,21 @@ function formatServiceError(prefix: string, error: unknown): string {
 async function call(path: string, init?: RequestInit): Promise<unknown> {
   const timeout = AbortSignal.timeout(path === '/api/comfy/operations' ? 300_000 : 45_000);
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-  const accountJob = path.startsWith('/api/cloud-video/jobs/') && !!desktopMediaContext();
-  const readAccountJob = () =>
-    accountMediaFetch(
-      path,
-      {
-        'x-openh3-runtime-token': envValue('OPENH3_RUNTIME_TOKEN', 'AIONUI_RUNTIME_TOKEN') ?? '',
-        'x-openh3-user-id': envValue('OPENH3_USER_ID', 'AIONUI_USER_ID') ?? '',
-        'x-openh3-conversation-id': envValue('OPENH3_CONVERSATION_ID', 'AIONUI_CONVERSATION_ID') ?? '',
-      },
-      undefined,
-      signal
-    );
-  const signed =
-    accountJob &&
-    (process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1' ||
-      accountCreationSelected('video') ||
-      canCheckAccountDefault('video'));
-  let response = signed
-    ? await readAccountJob()
+  // The desktop authorizes the saved job using its own conversation and grant.
+  const desktop = path.startsWith('/api/cloud-video/jobs/') ? desktopMediaContext() : undefined;
+  const response = desktop
+    ? await accountMediaFetch(
+        path,
+        {
+          'x-openh3-runtime-token': envValue('OPENH3_RUNTIME_TOKEN', 'AIONUI_RUNTIME_TOKEN') ?? '',
+          'x-openh3-user-id': envValue('OPENH3_USER_ID', 'AIONUI_USER_ID') ?? '',
+          'x-openh3-conversation-id': envValue('OPENH3_CONVERSATION_ID', 'AIONUI_CONVERSATION_ID') ?? '',
+        },
+        undefined,
+        signal,
+        desktop
+      )
     : await fetch(`http://127.0.0.1:${port()}${path}`, { ...init, signal });
-  if (accountJob && !signed && response.status === 403) {
-    await response.body?.cancel();
-    response = await readAccountJob();
-  }
   const data = await response.json();
   if (!response.ok) {
     if (path === '/api/h3/status' && response.status === 503 && data?.install) return data;
@@ -321,6 +311,18 @@ function managedH3Selected(): boolean {
   );
 }
 
+function pendingVideoSubmission(error: unknown) {
+  if (!(error instanceof Error) || error.message !== 'CLOUD_VIDEO_SUBMISSION_PENDING') return;
+  return toolResult({
+    code: error.message,
+    transient: true,
+    stopPolling: true,
+    automaticRetryAllowed: false,
+    instruction:
+      'The original call is still being checked. Wait for its result. Do not poll by job ID or start another generation. Keep the original submissionId for recovery if the response is lost.',
+  });
+}
+
 function registerCloudVideoTools(server: McpServer) {
   const recoveryOnly = process.env.OPENH3_MEDIA_RECOVERY_ONLY === '1';
   const manualInput =
@@ -365,6 +367,8 @@ function registerCloudVideoTools(server: McpServer) {
             automaticRetryAllowed: false,
           });
         } catch (error) {
+          const pending = pendingVideoSubmission(error);
+          if (pending) return pending;
           return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
         }
       }
@@ -393,7 +397,7 @@ function registerCloudVideoTools(server: McpServer) {
       accountGuide +
         ' ' +
         inputGuide +
-        ' Never install or start local ComfyUI for a cloud selection. Returns cloudVideoJobId and job; retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
+        ' Never install or start local ComfyUI for a cloud selection. If the same submission is still being checked, wait for the original call. Do not start another generation. When a job is returned, retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
       {
         input: inputSchema,
         submissionId: z
@@ -449,6 +453,8 @@ function registerCloudVideoTools(server: McpServer) {
               : {}),
           });
         } catch (error) {
+          const pending = pendingVideoSubmission(error);
+          if (pending) return pending;
           return {
             isError: true,
             content: [{ type: 'text' as const, text: 'Cloud video generation failed: ' + accountMediaFailure(error) }],
