@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { generationSchema, mediaKind, mediaTarget } from './accountMediaBroker';
 import type { CloudVideoService } from './CloudVideoService';
+import type { AccountMediaAdjustment } from '@/common/chat/document/creation/accountMedia';
 import { ACCOUNT_MEDIA_BUDGET } from '@/common/chat/document/creation/accountMedia';
 
 const scope = z.object({ requestId: z.string().uuid().optional(), conversationId: z.string().min(1).max(256) });
@@ -99,6 +100,19 @@ export async function accountMediaRoutes(
       width: z.number().int().positive().optional(),
       height: z.number().int().positive().optional(),
       expectedTarget: mediaTarget.optional(),
+      expectedDefaultMarker: z.string().uuid().optional(),
+      mediaAdjustments: z
+        .array(
+          z
+            .object({
+              field: z.enum(['seconds', 'size', 'ratio']),
+              requested: z.union([z.number().finite(), z.string().min(1).max(256)]),
+              used: z.union([z.number().finite(), z.string().min(1).max(256)]),
+            })
+            .strict()
+        )
+        .max(3)
+        .optional(),
     })
     .strict()
     .parse(await readBody(req, ACCOUNT_MEDIA_BUDGET[route as 'image' | 'video'].body_bytes));
@@ -151,7 +165,15 @@ export async function accountMediaRoutes(
     }
   } else {
     if (!input.submissionId) throw new Error('CLOUD_MEDIA_SUBMISSION_ID_REQUIRED');
-    const job = await service.submitAccount(selection, runtime, input.submissionId, input.input, input.expectedTarget);
+    const job = await service.submitAccount(
+      selection,
+      runtime,
+      input.submissionId,
+      input.input,
+      input.expectedTarget,
+      input.mediaAdjustments as AccountMediaAdjustment[] | undefined,
+      input.expectedDefaultMarker
+    );
     json(res, 202, job);
   }
   return true;

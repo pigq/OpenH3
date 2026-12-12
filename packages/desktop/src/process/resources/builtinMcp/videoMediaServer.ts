@@ -320,6 +320,7 @@ function managedH3Selected(): boolean {
 }
 
 function registerCloudVideoTools(server: McpServer) {
+  const recoveryOnly = process.env.OPENH3_MEDIA_RECOVERY_ONLY === '1';
   const manualInput =
     envValue('OPENH3_CREATION_SOURCE', 'AIONUI_CREATION_SOURCE') === 'cloud' &&
     envValue('OPENH3_CREATION_KIND', 'AIONUI_CREATION_KIND') === 'video' &&
@@ -343,83 +344,117 @@ function registerCloudVideoTools(server: McpServer) {
       })
     : cloudVideoInputSchema;
   const accountGuide = accountInput ? ACCOUNT_MEDIA_AGENT_RULES : '';
-  registerProductTool(
-    server,
-    'openh3_account_video_capabilities',
-    'Read the selected cloud account video model and public capability catalog before generating. ' + accountGuide,
-    {},
-    async () => {
-      try {
-        return toolResult((await accountMediaCapabilities('video')) ?? { unselected: true });
-      } catch (error) {
-        return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
+  let generation: ReturnType<typeof registerProductTool> | undefined;
+  if (recoveryOnly) {
+    registerProductTool(
+      server,
+      'openh3_cloud_video_recover',
+      'Read an already accepted account video using its original submissionId when its response was lost. This read-only tool never generates or retries a video, reads a model catalog, or uploads files. Retain the returned job ID and monitor that same job with openh3_cloud_video_status.',
+      { submissionId: z.string().uuid() },
+      async ({ submissionId }) => {
+        try {
+          if (!canRecoverAccountVideo()) throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
+          const job = await replayAccountVideo(submissionId);
+          if (!job) throw new Error('CLOUD_VIDEO_JOB_MISSING');
+          return toolResult({
+            cloudVideoJobId: job.id,
+            job,
+            stopPolling: job.status !== 'queued' && job.status !== 'running',
+            automaticRetryAllowed: false,
+          });
+        } catch (error) {
+          return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
+        }
       }
-    }
-  );
-  const inputGuide = accountInput
-    ? 'Generate a video using the selected account model. Send the prompt, optional whole seconds as duration, and width and height together for a specific size. Pass all attached workspace image paths in order and explicit referenceRoles or mode when the user specifies first/last/reference roles. Read the current model catalog for its limits.'
-    : 'Generate a cloud video using the connection selected in the client. Provide prompt, optional duration/width/height/seed, and ordered absolute imagePaths. H3 supports text, first frame or first+last frame (at most two images); deployed H3 does not support Ref2VA, video or audio inputs. H3 defaults to 4.4 seconds and 24fps; explicit sizes require short side 768 and multiples of 32. Direct OpenAI video connections support one image and seconds/size.';
-  const generation = registerProductTool(
-    server,
-    'openh3_cloud_video_generate',
-    accountGuide +
-      ' ' +
-      inputGuide +
-      ' Never install or start local ComfyUI for a cloud selection. Returns cloudVideoJobId and job; retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
-    {
-      input: inputSchema,
-      submissionId: z
-        .string()
-        .uuid()
-        .describe(
-          'A new UUID for each user-requested generation. Reuse this exact UUID when recovering a lost response. Never create a replacement UUID to retry automatically.'
-        ),
-    },
-    async ({ input, submissionId }) => {
-      try {
-        const account = accountCreationSelected('video') || canCheckAccountDefault('video');
-        const recovered = !account && canRecoverAccountVideo() ? await replayAccountVideo(submissionId) : undefined;
-        if (
-          accountCreationSelected('video') &&
-          !envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID')?.trim()
-        )
-          throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
-        if (
-          !recovered &&
-          !account &&
-          (envValue('OPENH3_CREATION_SOURCE', 'AIONUI_CREATION_SOURCE') !== 'cloud' ||
-            envValue('OPENH3_CREATION_KIND', 'AIONUI_CREATION_KIND') !== 'video')
-        )
-          throw new Error('CLOUD_VIDEO_NOT_SELECTED');
-        const job =
-          recovered ??
-          (account
-            ? await accountVideo(input, submissionId)
-            : ((await call(
-                '/api/cloud-video/jobs',
-                jsonRequest({ requestId: creationRequestId(), submissionId, input })
-              )) as CloudVideoJob));
-        return toolResult({
-          cloudVideoJobId: job.id,
-          job,
-          stopPolling: job.status !== 'queued' && job.status !== 'running',
-          automaticRetryAllowed: false,
-          ...('mediaAdjustments' in job
-            ? {
-                adjustments: job.mediaAdjustments,
-                instruction:
-                  'Tell the user which requested values were adjusted and their actual values, in their language.',
-              }
-            : {}),
-        });
-      } catch (error) {
-        return {
-          isError: true,
-          content: [{ type: 'text' as const, text: 'Cloud video generation failed: ' + accountMediaFailure(error) }],
-        };
+    );
+  }
+  if (!recoveryOnly) {
+    registerProductTool(
+      server,
+      'openh3_account_video_capabilities',
+      'Read the selected cloud account video model and public capability catalog before generating. ' + accountGuide,
+      {},
+      async () => {
+        try {
+          return toolResult((await accountMediaCapabilities('video')) ?? { unselected: true });
+        } catch (error) {
+          return { isError: true, content: [{ type: 'text' as const, text: accountMediaFailure(error) }] };
+        }
       }
-    }
-  );
+    );
+    const inputGuide = accountInput
+      ? 'Generate a video using the selected account model. Send the prompt, optional whole seconds as duration, and width and height together for a specific size. Pass all attached workspace image paths in order and explicit referenceRoles or mode when the user specifies first/last/reference roles. Read the current model catalog for its limits.'
+      : 'Generate a cloud video using the connection selected in the client. Provide prompt, optional duration/width/height/seed, and ordered absolute imagePaths. H3 supports text, first frame or first+last frame (at most two images); deployed H3 does not support Ref2VA, video or audio inputs. H3 defaults to 4.4 seconds and 24fps; explicit sizes require short side 768 and multiples of 32. Direct OpenAI video connections support one image and seconds/size.';
+    generation = registerProductTool(
+      server,
+      'openh3_cloud_video_generate',
+      accountGuide +
+        ' ' +
+        inputGuide +
+        ' Never install or start local ComfyUI for a cloud selection. Returns cloudVideoJobId and job; retain the real job ID and submissionId. Keep working, even for a single output: monitor the same job with openh3_cloud_video_status waitMs=30000 until a terminal result, inspect outputs, and continue authorized work before the final answer. If the bounded wait returns queued/running, call status again with the same ID. At terminal failure stop repeated polling, diagnose and continue permitted repair; an uncertain submission requires recovering its original identity before further generation. Never resubmit to monitor progress or automatically retry unchanged failures.',
+      {
+        input: inputSchema,
+        submissionId: z
+          .string()
+          .uuid()
+          .describe(
+            'A new UUID for each user-requested generation. Reuse this exact UUID when recovering a lost response. Never create a replacement UUID to retry automatically.'
+          ),
+      },
+      async ({ input, submissionId }) => {
+        try {
+          const selection = (() => {
+            try {
+              return { account: accountCreationSelected('video') || canCheckAccountDefault('video') };
+            } catch (error) {
+              return { account: false, error };
+            }
+          })();
+          const account = selection.account;
+          const recovered = !account && canRecoverAccountVideo() ? await replayAccountVideo(submissionId) : undefined;
+          if (!recovered && 'error' in selection) throw selection.error;
+          if (
+            accountCreationSelected('video') &&
+            !envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID')?.trim()
+          )
+            throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
+          if (
+            !recovered &&
+            !account &&
+            (envValue('OPENH3_CREATION_SOURCE', 'AIONUI_CREATION_SOURCE') !== 'cloud' ||
+              envValue('OPENH3_CREATION_KIND', 'AIONUI_CREATION_KIND') !== 'video')
+          )
+            throw new Error('CLOUD_VIDEO_NOT_SELECTED');
+          const job =
+            recovered ??
+            (account
+              ? await accountVideo(input, submissionId)
+              : ((await call(
+                  '/api/cloud-video/jobs',
+                  jsonRequest({ requestId: creationRequestId(), submissionId, input })
+                )) as CloudVideoJob));
+          return toolResult({
+            cloudVideoJobId: job.id,
+            job,
+            stopPolling: job.status !== 'queued' && job.status !== 'running',
+            automaticRetryAllowed: false,
+            ...('mediaAdjustments' in job
+              ? {
+                  adjustments: job.mediaAdjustments,
+                  instruction:
+                    'Tell the user which requested values were adjusted and their actual values, in their language.',
+                }
+              : {}),
+          });
+        } catch (error) {
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: 'Cloud video generation failed: ' + accountMediaFailure(error) }],
+          };
+        }
+      }
+    );
+  }
   registerProductTool(
     server,
     'openh3_cloud_video_status',
@@ -444,10 +479,11 @@ function registerCloudVideoTools(server: McpServer) {
     }
   );
   return () => {
-    if (!accountInput) return;
+    if (!accountInput || !generation) return;
+    const generationTool = generation;
     void accountMediaDescription('video')
       .then((description) =>
-        generation.updateDescription(
+        generationTool.updateDescription(
           description +
             ' Generate video with the selected account or connection. Preserve submissionId, query the same job until terminal, and never resubmit to monitor.'
         )
@@ -461,15 +497,17 @@ async function main() {
     { name: BUILTIN_VIDEO_MEDIA_NAME, version: '1.0.0' },
     {
       instructions:
-        process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1'
-          ? 'Generate and monitor videos using the user-selected account video model.'
-          : managedH3Selected()
-            ? 'The user selected the application-managed MiniMax H3 route. Use openh3_h3_generate_video for the original generation, keeping their prompt, duration, seed, size and ordered references. Follow nextAction. If the request awaits user consent, explain the card and preserve the saved request. The application resumes the saved request after the user chooses local setup or a compatible configured cloud connection. Do not start an independent installer or submit a replacement job. For an immediately submitted job, monitor the same job to its terminal result, inspect the output and finish the original request.'
-            : 'For local model installation tasks, a card supplies the user target, curated knowledge and acceptance criteria. The Agent owns the plan and execution, just as for a direct chat installation. Inspect existing profiles/environment and read openh3_comfy_model_guide for the selected family. Use command, file and web tools to reuse, install or repair according to actual evidence. openh3_comfy_install is an optional fixed-recipe executor, never a prerequisite or the only permitted path. Inspect saved operations before working; do not start competing processes while managed state is active or unknown. After a confirmed terminal installer failure, continue the goal using permitted general tools. Register a real component set as downloaded, then use openh3_comfy_profiles revalidate for representative generation. Validation results return to this conversation. After success call openh3_comfy_installation_complete to expose the verified model in the application. Guide recipes are knowledge, not proof of compatibility. Preserve selected model weights/precision, any explicitly fixed workflow, current approvals, source access, hashes, original parameters and other environments. In automatic mode a selected profile anchors the model: resolve intent and reference roles, reuse or prepare a supported workflow, then generate through the resolved profile. Keep all requested references and settings. Keep ordered media references for FastH3-Omni and full scene captions for FLUX. Even for a single output, keep working after submission: retain the job ID, monitor the same job to its terminal result with status waitMs=30000, inspect outputs and continue all authorized work before the final answer. Revalidation follows the same rule. UI cards and application callbacks supplement monitoring; queued/running states are not completed delivery. A bounded wait expiring means continue monitoring the same ID. Diagnose failures and continue permitted repair under the current approval mode. Never resubmit to monitor progress or claim submission or downloaded files as verified success.',
+        process.env.OPENH3_MEDIA_RECOVERY_ONLY === '1'
+          ? 'Recover previously accepted account videos by their original submissionId with openh3_cloud_video_recover, then monitor the returned job ID. These tools are read-only and cannot start a generation.'
+          : process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1'
+            ? 'Generate and monitor videos using the user-selected account video model.'
+            : managedH3Selected()
+              ? 'The user selected the application-managed MiniMax H3 route. Use openh3_h3_generate_video for the original generation, keeping their prompt, duration, seed, size and ordered references. Follow nextAction. If the request awaits user consent, explain the card and preserve the saved request. The application resumes the saved request after the user chooses local setup or a compatible configured cloud connection. Do not start an independent installer or submit a replacement job. For an immediately submitted job, monitor the same job to its terminal result, inspect the output and finish the original request.'
+              : 'For local model installation tasks, a card supplies the user target, curated knowledge and acceptance criteria. The Agent owns the plan and execution, just as for a direct chat installation. Inspect existing profiles/environment and read openh3_comfy_model_guide for the selected family. Use command, file and web tools to reuse, install or repair according to actual evidence. openh3_comfy_install is an optional fixed-recipe executor, never a prerequisite or the only permitted path. Inspect saved operations before working; do not start competing processes while managed state is active or unknown. After a confirmed terminal installer failure, continue the goal using permitted general tools. Register a real component set as downloaded, then use openh3_comfy_profiles revalidate for representative generation. Validation results return to this conversation. After success call openh3_comfy_installation_complete to expose the verified model in the application. Guide recipes are knowledge, not proof of compatibility. Preserve selected model weights/precision, any explicitly fixed workflow, current approvals, source access, hashes, original parameters and other environments. In automatic mode a selected profile anchors the model: resolve intent and reference roles, reuse or prepare a supported workflow, then generate through the resolved profile. Keep all requested references and settings. Keep ordered media references for FastH3-Omni and full scene captions for FLUX. Even for a single output, keep working after submission: retain the job ID, monitor the same job to its terminal result with status waitMs=30000, inspect outputs and continue all authorized work before the final answer. Revalidation follows the same rule. UI cards and application callbacks supplement monitoring; queued/running states are not completed delivery. A bounded wait expiring means continue monitoring the same ID. Diagnose failures and continue permitted repair under the current approval mode. Never resubmit to monitor progress or claim submission or downloaded files as verified success.',
     }
   );
   const refreshAccountGuide = registerCloudVideoTools(server);
-  if (process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1') {
+  if (process.env.OPENH3_MEDIA_ACCOUNT_ONLY === '1' || process.env.OPENH3_MEDIA_RECOVERY_ONLY === '1') {
     await server.connect(new StdioServerTransport());
     refreshAccountGuide();
     return;

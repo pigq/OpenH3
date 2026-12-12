@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { accountMediaFetch, desktopMediaContext, hasAccountDefault } from './accountMediaChannel';
+import { accountDefaultMarker, accountMediaFetch, desktopMediaContext, hasAccountDefault } from './accountMediaChannel';
 import path from 'node:path';
 import { imageBytesToDataUrl } from '@/common/chat/document/creation/imagesApi';
 import { saveGeneratedImage } from '@/common/chat/imageGenCore';
@@ -287,13 +287,25 @@ export async function replayAccountVideo(submissionId: string): Promise<CloudVid
   if (response.status === 204) return;
   return response.json() as Promise<CloudVideoJob>;
 }
-export async function accountVideo(
-  input: AccountVideoToolInput,
-  submissionId: string
-): Promise<CloudVideoJob & { mediaAdjustments?: ReturnType<typeof normalizeAccountMediaInput>['adjustments'] }> {
+export async function accountVideo(input: AccountVideoToolInput, submissionId: string): Promise<CloudVideoJob> {
+  const ordinary = !env('CREATION_REQUEST_ID')?.trim();
+  const initialDefault = (() => {
+    try {
+      return { marker: ordinary ? accountDefaultMarker('video') : undefined };
+    } catch (error) {
+      return { error };
+    }
+  })();
+  const assertDefaultUnchanged = () => {
+    if ('error' in initialDefault) throw initialDefault.error;
+    if (ordinary && initialDefault.marker !== accountDefaultMarker('video'))
+      throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+  };
   const prior = await replayAccountVideo(submissionId);
   if (prior) return prior;
+  assertDefaultUnchanged();
   const context = await accountMediaCapabilities('video');
+  assertDefaultUnchanged();
   if (!context) throw new Error('CLOUD_MEDIA_NOT_SELECTED');
   const paths = input.imagePaths ?? [];
   if (input.referenceRoles && input.referenceRoles.length !== paths.length)
@@ -353,13 +365,15 @@ export async function accountVideo(
         : {}),
     };
     const normalized = normalizeAccountMediaInput(model, raw);
+    assertDefaultUnchanged();
     const response = await request('video', {
       submissionId,
       input: normalized.input,
+      mediaAdjustments: normalized.adjustments,
+      expectedDefaultMarker: initialDefault.marker,
       expectedTarget: { accountId: context.catalog.account_key, modelId: context.modelId },
     });
-    const job = (await response.json()) as CloudVideoJob;
-    return { ...job, ...(normalized.adjustments.length ? { mediaAdjustments: normalized.adjustments } : {}) };
+    return response.json() as Promise<CloudVideoJob>;
   }
   const legacyMode = paths.length ? 'first_frame_to_video' : 'text_to_video';
   if (
@@ -376,8 +390,10 @@ export async function accountVideo(
       'CLOUD_MEDIA_VIDEO_INPUT_UNSUPPORTED: omit seed and supply width and height together for a requested size.'
     );
   const reference = input.imagePaths?.[0] ? await firstFrame(input.imagePaths[0]) : undefined;
+  assertDefaultUnchanged();
   const response = await request('video', {
     submissionId,
+    expectedDefaultMarker: initialDefault.marker,
     input: {
       prompt: input.prompt,
       size: input.size ?? size(input.width, input.height),

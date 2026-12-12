@@ -15,6 +15,7 @@ import {
   ACCOUNT_MEDIA_AGENT_RULES,
 } from '@/process/services/media/cloud/accountMediaTool';
 import { accountMediaFetch, desktopChallenge } from '@/process/services/media/cloud/accountMediaChannel';
+import * as accountMediaChannel from '@/process/services/media/cloud/accountMediaChannel';
 import { accountMediaId } from '@/common/chat/document/creation/accountMedia';
 import { generatedImagePaths } from '@/common/chat/document/creation/toolResults';
 import * as imageGenCore from '@/common/chat/imageGenCore';
@@ -156,6 +157,7 @@ async function fixture(v2?: unknown[]) {
               kind: 'video',
               capabilities: ['text-to-video', 'image-to-video'],
             },
+            { model_id: 'other-video', display_name: 'Other video', kind: 'video', capabilities: ['text-to-video'] },
           ],
         });
       const body = JSON.parse(String(init?.body));
@@ -267,6 +269,351 @@ async function fixture(v2?: unknown[]) {
 }
 
 describe('account media selection, execution and artifact delivery', () => {
+  it.each(
+    [1, 2].flatMap((version) =>
+      (['tool', 'http', 'service'] as const).flatMap((entry) =>
+        (['switch', 'clear', 'reselect'] as const).map((change) => ({ version, entry, change }))
+      )
+    )
+  )(
+    'rejects a v$version video default changed during replay verification at the $entry entry ($change)',
+    async ({ version, entry, change }) => {
+      const f = await fixture(
+        version === 2
+          ? [
+              { model_id: 'vid-fixture', display_name: 'Video A', kind: 'video', modes: ['text_to_video'] },
+              { model_id: 'other-video', display_name: 'Video B', kind: 'video', modes: ['text_to_video'] },
+            ]
+          : undefined
+      );
+      await import('@/process/resources/builtinMcp/videoMediaServer');
+      f.service().setAccountDefault('video', f.vid);
+      const verify = f.service().accountBroker.verify.bind(f.service().accountBroker);
+      vi.spyOn(f.service().accountBroker, 'verify').mockImplementationOnce(async (runtime) => {
+        await verify(runtime);
+        f.service().setAccountDefault(
+          'video',
+          change === 'clear' ? null : { ...f.vid, modelId: change === 'switch' ? 'other-video' : f.vid.modelId }
+        );
+      });
+      if (entry === 'tool') {
+        const result = await invoke('openh3_cloud_video_generate', {
+          input: { prompt: 'keep video A' },
+          submissionId: randomUUID(),
+        });
+        expect(result).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringContaining('CLOUD_MEDIA_SELECTION_CHANGED') }],
+        });
+      } else if (entry === 'http') {
+        const result = await f.rawApi(
+          'video',
+          JSON.stringify({
+            conversationId: f.conversationId,
+            submissionId: randomUUID(),
+            input: { prompt: 'keep video A' },
+          })
+        );
+        expect(result.status).toBe(400);
+        expect(await result.json()).toEqual({ error: 'CLOUD_MEDIA_SELECTION_CHANGED' });
+      } else {
+        await expect(
+          f
+            .service()
+            .submitAccount(
+              { conversationId: f.conversationId },
+              { conversationId: f.conversationId, userId: 'system_default_user', token: 'valid' },
+              randomUUID(),
+              { prompt: 'keep video A' }
+            )
+        ).rejects.toThrow('CLOUD_MEDIA_SELECTION_CHANGED');
+      }
+      expect(f.upstream).toHaveLength(0);
+    }
+  );
+  it('recovers the original account task even when its default changes during replay verification', async () => {
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    const submissionId = randomUUID();
+    const accepted = await accountVideo({ prompt: 'accepted' }, submissionId);
+    const verify = f.service().accountBroker.verify.bind(f.service().accountBroker);
+    vi.spyOn(f.service().accountBroker, 'verify').mockImplementationOnce(async (runtime) => {
+      await verify(runtime);
+      f.service().setAccountDefault('video', null);
+    });
+    expect((await accountVideo({ prompt: 'recover' }, submissionId)).id).toBe(accepted.id);
+    const replay = await f.rawApi(
+      'video',
+      JSON.stringify({
+        conversationId: f.conversationId,
+        submissionId,
+        expectedDefaultMarker: randomUUID(),
+        expectedTarget: { ...f.vid, modelId: 'other-video' },
+        input: { prompt: 'recover with stale selection' },
+      })
+    );
+    expect(replay.status).toBe(202);
+    expect((await replay.json()).id).toBe(accepted.id);
+    expect(f.upstream).toHaveLength(1);
+  });
+  it.each([1, 2])('pins the v%s entry marker through the final paid-request handshake', async (version) => {
+    const f = await fixture(
+      version === 2
+        ? [{ model_id: 'vid-fixture', display_name: 'Video', kind: 'video', modes: ['text_to_video'] }]
+        : undefined
+    );
+    f.service().setAccountDefault('video', f.vid);
+    const fetch = accountMediaChannel.accountMediaFetch;
+    vi.spyOn(accountMediaChannel, 'accountMediaFetch').mockImplementation(async (...args) => {
+      if (args[0].endsWith('account-video')) {
+        await Promise.resolve();
+        f.service().setAccountDefault('video', f.vid);
+      }
+      return fetch(...args);
+    });
+    await expect(accountVideo({ prompt: 'keep entry marker' }, randomUUID())).rejects.toThrow(
+      'CLOUD_MEDIA_SELECTION_CHANGED'
+    );
+    expect(f.upstream).toHaveLength(0);
+  });
+  it('does not treat another media selection or a recovery-index update as a video selection change', async () => {
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    const verify = f.service().accountBroker.verify.bind(f.service().accountBroker);
+    vi.spyOn(f.service().accountBroker, 'verify').mockImplementationOnce(async (runtime) => {
+      await verify(runtime);
+      f.service().setAccountDefault('image', f.ref);
+    });
+    expect((await accountVideo({ prompt: 'same video' }, randomUUID())).status).toBe('queued');
+    expect(f.upstream).toHaveLength(1);
+  });
+  it.each(
+    [1, 2].flatMap((version) => (['switch', 'clear', 'reselect'] as const).map((change) => ({ version, change })))
+  )(
+    'pins the tool entry marker across the v$version context handshake after a replay miss ($change)',
+    async ({ version, change }) => {
+      const f = await fixture(
+        version === 2
+          ? [
+              { model_id: 'vid-fixture', display_name: 'Video A', kind: 'video', modes: ['text_to_video'] },
+              { model_id: 'other-video', display_name: 'Video B', kind: 'video', modes: ['text_to_video'] },
+            ]
+          : undefined
+      );
+      f.service().setAccountDefault('video', f.vid);
+      const fetch = accountMediaChannel.accountMediaFetch;
+      vi.spyOn(accountMediaChannel, 'accountMediaFetch').mockImplementation(async (...args) => {
+        if (args[0].endsWith('account-context')) {
+          await Promise.resolve();
+          f.service().setAccountDefault(
+            'video',
+            change === 'clear' ? null : { ...f.vid, modelId: change === 'switch' ? 'other-video' : f.vid.modelId }
+          );
+        }
+        return fetch(...args);
+      });
+      await expect(accountVideo({ prompt: 'keep entry selection' }, randomUUID())).rejects.toThrow(
+        'CLOUD_MEDIA_SELECTION_CHANGED'
+      );
+      expect(f.upstream).toHaveLength(0);
+    }
+  );
+  it.each([3, 16])(
+    'returns only the accepted adjustments for concurrent UUID replies (winner %ss)',
+    async (duration) => {
+      const f = await fixture([
+        {
+          model_id: 'vid-fixture',
+          display_name: 'Video',
+          kind: 'video',
+          modes: ['text_to_video'],
+          duration: { default_seconds: 5, min_seconds: 1, max_seconds: 8 },
+        },
+      ]);
+      await import('@/process/resources/builtinMcp/videoMediaServer');
+      f.service().setAccountDefault('video', f.vid);
+      const firstReady = Promise.withResolvers<void>();
+      const secondReady = Promise.withResolvers<void>();
+      const firstRelease = Promise.withResolvers<void>();
+      const secondRelease = Promise.withResolvers<void>();
+      const resolve = f.service().resolveAccount.bind(f.service());
+      let resolutions = 0;
+      vi.spyOn(f.service(), 'resolveAccount').mockImplementation(async (...args) => {
+        const call = ++resolutions;
+        if (call === 2) {
+          firstReady.resolve();
+          await firstRelease.promise;
+        }
+        if (call === 4) {
+          secondReady.resolve();
+          await secondRelease.promise;
+        }
+        return resolve(...args);
+      });
+      const submissionId = randomUUID();
+      const first = invoke('openh3_cloud_video_generate', { input: { prompt: 'winner', duration }, submissionId });
+      await firstReady.promise;
+      const second = invoke('openh3_cloud_video_generate', {
+        input: { prompt: 'loser', duration: duration === 3 ? 16 : 3 },
+        submissionId,
+      });
+      await secondReady.promise;
+      firstRelease.resolve();
+      const accepted = JSON.parse((await first).content[0].text);
+      secondRelease.resolve();
+      const duplicate = JSON.parse((await second).content[0].text);
+      const seconds = Math.min(duration, 8);
+      const adjustments = duration === 3 ? [] : [{ field: 'seconds', requested: 16, used: 8 }];
+      expect(duplicate.job.id).toBe(accepted.job.id);
+      expect(f.upstream).toEqual([
+        { binding: 'grant-subject', model: f.vid.modelId, prompt: 'winner', mode: 'text_to_video', seconds },
+      ]);
+      for (const result of [accepted, duplicate]) {
+        expect(result.job.mediaParameters.seconds).toBe(seconds);
+        expect(result.adjustments ?? []).toEqual(adjustments);
+      }
+      for (const result of [accepted, duplicate]) expect(result.job.mediaAdjustments).toEqual(adjustments);
+      expect(JSON.parse(f.persisted()).jobs[0].job.mediaAdjustments).toEqual(adjustments);
+      f.reload();
+      const replay = await accountVideo({ prompt: 'changed', duration: 1 }, submissionId);
+      expect(replay.mediaAdjustments).toEqual(adjustments);
+      expect(f.upstream).toHaveLength(1);
+    }
+  );
+  it('rebuilds a read-only recovery MCP after clearing the default and preserves scoped runtime/account checks', async () => {
+    cleanup.push(() => {
+      vi.resetModules();
+      registered.clear();
+      toolSchemas.clear();
+    });
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    const submissionId = randomUUID();
+    const accepted = await accountVideo({ prompt: 'accepted' }, submissionId);
+    f.service().setAccountDefault('video', null);
+    f.reload();
+    const descriptor = JSON.parse(process.env.OPENH3_DESKTOP_MEDIA_CONTEXT!);
+    expect(JSON.parse(fs.readFileSync(descriptor.defaultsFile, 'utf8'))).toEqual({
+      recoverableVideoConversations: [f.conversationId],
+    });
+    vi.stubEnv('OPENH3_MEDIA_ACCOUNT_ONLY', '1');
+    vi.stubEnv('OPENH3_MEDIA_RECOVERY_ONLY', '1');
+    vi.resetModules();
+    registered.clear();
+    toolSchemas.clear();
+    await import('@/process/resources/builtinMcp/videoMediaServer');
+    expect([...registered.keys()].sort()).toEqual([
+      'aionui_cloud_video_recover',
+      'aionui_cloud_video_status',
+      'openh3_cloud_video_recover',
+      'openh3_cloud_video_status',
+    ]);
+    const catalog = vi.spyOn(f.service().accountBroker, 'catalog').mockRejectedValue(new Error('catalog offline'));
+    const reply = await invoke('openh3_cloud_video_recover', { submissionId });
+    expect(reply.isError).not.toBe(true);
+    expect(JSON.parse(reply.content[0].text).job.id).toBe(accepted.id);
+    const status = await invoke('openh3_cloud_video_status', { jobId: accepted.id, waitMs: 0 });
+    expect(status.isError).not.toBe(true);
+    expect(JSON.parse(status.content[0].text).job).toMatchObject({ id: accepted.id, status: 'queued' });
+    expect(await invoke('aionui_cloud_video_recover', { submissionId: randomUUID() })).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_VIDEO_JOB_MISSING') }],
+    });
+    vi.stubEnv('OPENH3_CONVERSATION_ID', 'another-chat');
+    expect(await invoke('openh3_cloud_video_recover', { submissionId })).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_MEDIA_RUNTIME_REQUIRED') }],
+    });
+    vi.stubEnv('OPENH3_CONVERSATION_ID', f.conversationId);
+    vi.stubEnv('OPENH3_USER_ID', 'other-user');
+    expect(await invoke('openh3_cloud_video_recover', { submissionId })).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_MEDIA_RUNTIME_REQUIRED') }],
+    });
+    vi.stubEnv('OPENH3_USER_ID', 'system_default_user');
+    vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'revoked');
+    expect(await invoke('openh3_cloud_video_recover', { submissionId })).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_MEDIA_RUNTIME_REQUIRED') }],
+    });
+    vi.stubEnv('OPENH3_RUNTIME_TOKEN', 'valid');
+    f.relogin();
+    expect(await invoke('openh3_cloud_video_recover', { submissionId })).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('CLOUD_MEDIA_ACCOUNT_CHANGED') }],
+    });
+    expect(catalog).not.toHaveBeenCalled();
+    expect(f.upstream).toHaveLength(1);
+  });
+  it('rebuilds the recovery index from historical tasks without inventing historical adjustments', async () => {
+    const f = await fixture();
+    f.service().setAccountDefault('video', f.vid);
+    const submissionId = randomUUID();
+    const accepted = await accountVideo({ prompt: 'old task' }, submissionId);
+    const descriptor = JSON.parse(process.env.OPENH3_DESKTOP_MEDIA_CONTEXT!);
+    const stateFile = path.join(path.dirname(descriptor.defaultsFile), 'cloud-video.json');
+    const state = JSON.parse(f.persisted());
+    delete state.jobs[0].job.mediaAdjustments;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    fs.writeFileSync(descriptor.defaultsFile, '{}');
+    f.reload();
+    const recovered = await accountVideo({ prompt: 'recover', duration: 100 }, submissionId);
+    expect(recovered.id).toBe(accepted.id);
+    expect(recovered).not.toHaveProperty('mediaAdjustments');
+    expect(JSON.parse(fs.readFileSync(descriptor.defaultsFile, 'utf8'))).toEqual({
+      recoverableVideoConversations: [f.conversationId],
+    });
+    expect(f.upstream).toHaveLength(1);
+  });
+  it.each(['tool', 'http', 'mcp'] as const)(
+    'recovers accepted tasks before malformed current defaults at the %s entry',
+    async (entry) => {
+      const f = await fixture();
+      f.service().setAccountDefault('video', f.vid);
+      const submissionId = randomUUID();
+      const accepted = await accountVideo({ prompt: 'accepted' }, submissionId);
+      if (entry === 'mcp') {
+        vi.resetModules();
+        registered.clear();
+        await import('@/process/resources/builtinMcp/videoMediaServer');
+        cleanup.push(() => {
+          vi.resetModules();
+          registered.clear();
+          toolSchemas.clear();
+        });
+      }
+      const descriptor = JSON.parse(process.env.OPENH3_DESKTOP_MEDIA_CONTEXT!);
+      fs.writeFileSync(descriptor.defaultsFile, '{"video":"malformed-marker"}');
+      if (entry === 'tool') {
+        expect((await accountVideo({ prompt: 'recover' }, submissionId)).id).toBe(accepted.id);
+        await expect(accountVideo({ prompt: 'new' }, randomUUID())).rejects.toThrow('CLOUD_MEDIA_DEFAULT_INVALID');
+      } else if (entry === 'mcp') {
+        const replay = await invoke('openh3_cloud_video_generate', { submissionId, input: { prompt: 'recover' } });
+        expect(replay.isError).not.toBe(true);
+        expect(JSON.parse(replay.content[0].text).job.id).toBe(accepted.id);
+        expect(
+          await invoke('openh3_cloud_video_generate', { submissionId: randomUUID(), input: { prompt: 'new' } })
+        ).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringContaining('CLOUD_MEDIA_DEFAULT_INVALID') }],
+        });
+      } else {
+        const replay = await f.rawApi(
+          'video',
+          JSON.stringify({ conversationId: f.conversationId, submissionId, input: { prompt: 'recover' } })
+        );
+        expect(replay.status).toBe(202);
+        expect((await replay.json()).id).toBe(accepted.id);
+        const miss = await f.rawApi(
+          'video',
+          JSON.stringify({ conversationId: f.conversationId, submissionId: randomUUID(), input: { prompt: 'new' } })
+        );
+        expect(miss.status).toBe(400);
+        expect(await miss.json()).toEqual({ error: 'CLOUD_MEDIA_DEFAULT_INVALID' });
+      }
+      expect(f.upstream).toHaveLength(1);
+    }
+  );
   it.each(
     [1, 2].flatMap((version) =>
       (['image', 'video'] as const).flatMap((kind) =>

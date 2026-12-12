@@ -15,6 +15,7 @@ import {
 } from '@/common/chat/document/creation/cloudVideo';
 import { buildVideoForm, createVideoAdapter, validateVideoInput } from './videoAdapters';
 import { validateLegacyAccountInput } from './accountMediaBroker';
+import { accountMediaDefaultMarkers } from '@/common/chat/document/creation/accountMedia';
 import type {
   AccountMediaBroker,
   AccountGeneration,
@@ -95,6 +96,20 @@ export class CloudVideoService {
   }
   private persist(): void {
     persistJson(this.filename, this.state);
+    // Derive on startup too: existing durable jobs predate the recovery index.
+    const recoverable = [
+      ...new Set(
+        this.state.jobs
+          .filter((record) => 'account' in record && record.job.requestId === record.job.conversationId)
+          .map(({ job }) => job.conversationId)
+      ),
+    ];
+    const markers = this.preferences();
+    if (JSON.stringify(markers.recoverableVideoConversations ?? []) !== JSON.stringify(recoverable)) {
+      if (recoverable.length) markers.recoverableVideoConversations = recoverable;
+      else delete markers.recoverableVideoConversations;
+      persistJson(this.preferenceFile, markers);
+    }
   }
   connections(): PublicVideoConnection[] {
     return this.state.connections.map(({ apiKey, ...connection }) => ({ ...connection, hasApiKey: Boolean(apiKey) }));
@@ -110,9 +125,13 @@ export class CloudVideoService {
   private get preferenceFile() {
     return path.join(this.options.root, 'account-defaults.json');
   }
-  private preferences(): Partial<Record<MediaKind, string>> {
+  private preferences(): { image?: string; video?: string; recoverableVideoConversations?: string[] } {
     if (!fs.existsSync(this.preferenceFile)) return {};
-    return JSON.parse(fs.readFileSync(this.preferenceFile, 'utf8')) as Partial<Record<MediaKind, string>>;
+    try {
+      return accountMediaDefaultMarkers.parse(JSON.parse(fs.readFileSync(this.preferenceFile, 'utf8')));
+    } catch {
+      throw new Error('CLOUD_MEDIA_DEFAULT_INVALID');
+    }
   }
   accountDefaults(): Partial<Record<MediaKind, MediaTarget>> {
     const choices = this.preferences();
@@ -184,11 +203,28 @@ export class CloudVideoService {
     runtime: MediaRuntime,
     submissionId: string,
     input: AccountGeneration,
-    expectedTarget?: MediaTarget
+    expectedTarget?: MediaTarget,
+    mediaAdjustments: NonNullable<CloudVideoJob['mediaAdjustments']> = [],
+    expectedDefaultMarker?: string
   ) {
+    const initialSelection = (() => {
+      try {
+        return { selected: this.accountSelection('video', scope) };
+      } catch (error) {
+        if (scope.requestId) throw error;
+        return { error };
+      }
+    })();
     const prior = await this.replayAccount(scope, runtime, submissionId);
     if (prior) return prior;
-    const selected = this.accountSelection('video', scope);
+    if ('error' in initialSelection) throw initialSelection.error;
+    const selected = initialSelection.selected;
+    const assertDefaultMarker = () => {
+      if (!scope.requestId && expectedDefaultMarker !== undefined && this.preferences().video !== expectedDefaultMarker)
+        throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
+    };
+    assertDefaultMarker();
+    if (selected !== this.accountSelection('video', scope)) throw new Error('CLOUD_MEDIA_SELECTION_CHANGED');
     if (
       expectedTarget &&
       (!selected || expectedTarget.accountId !== selected.accountId || expectedTarget.modelId !== selected.modelId)
@@ -209,6 +245,9 @@ export class CloudVideoService {
     }
     const [width, height] = input.size?.split('x').map(Number) ?? [];
     const { size, seconds, mode, ratio, options } = input;
+    if (mediaAdjustments.some(({ field, used, requested }) => used !== input[field] || used === requested))
+      throw new Error('CLOUD_MEDIA_INPUT_INVALID');
+    assertDefaultMarker();
     return this.startJob(
       {
         requestId: scope.requestId ?? scope.conversationId,
@@ -219,6 +258,7 @@ export class CloudVideoService {
         width,
         height,
         mediaParameters: { size, seconds, mode, ratio, options },
+        mediaAdjustments,
       },
       { account },
       () => this.accountBroker.video(account, input)
@@ -335,6 +375,7 @@ export class CloudVideoService {
       | 'height'
       | 'aspectRatio'
       | 'mediaParameters'
+      | 'mediaAdjustments'
     >,
     route: JobConnection,
     submit: () => Promise<RemoteVideoJob>
