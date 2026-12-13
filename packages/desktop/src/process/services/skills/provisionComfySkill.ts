@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { skillImportTarget } from './skillImportTarget';
 import { getPlatformServices } from '@/common/platform';
 
 export const COMFY_LOCAL_SKILL_NAME = 'comfyui-local';
@@ -81,21 +82,6 @@ function sameLocation(left: string, right: string): boolean {
   return relative === '';
 }
 
-async function importTarget(request: BackendRequest): Promise<{ userId: string; location: string }> {
-  const [user, paths] = await Promise.all([
-    request<{ id: string }>('GET', '/api/system/current-user'),
-    request<{ user_skills_dir: string }>('GET', '/api/skills/paths'),
-  ]);
-  const userId = user?.id?.trim();
-  const directory = userId?.replace(/^user_/, '');
-  if (!userId || !directory || !/^[a-zA-Z0-9_-]+$/.test(directory) || !path.isAbsolute(paths?.user_skills_dir ?? ''))
-    throw new Error('ComfyUI skill import identity is unavailable');
-  return {
-    userId,
-    location: path.join(paths.user_skills_dir, 'users', directory, COMFY_LOCAL_SKILL_NAME, 'SKILL.md'),
-  };
-}
-
 /** Import skill instructions only; never install ComfyUI, models, or nodes at startup. */
 export async function provisionComfySkill(
   request: BackendRequest,
@@ -120,9 +106,9 @@ export async function provisionComfySkill(
   let stamp = readStamp(preferences?.[COMFY_LOCAL_SKILL_PREFERENCE]);
   const pendingValue = preferences?.[COMFY_LOCAL_SKILL_PENDING_PREFERENCE] as Partial<PendingBundle> | undefined;
   const pending = readStamp(pendingValue);
-  let target: Awaited<ReturnType<typeof importTarget>> | undefined;
+  let target: Awaited<ReturnType<typeof skillImportTarget>> | undefined;
   if (pending && typeof pendingValue?.userId === 'string') {
-    target = await importTarget(request);
+    target = await skillImportTarget(request, COMFY_LOCAL_SKILL_NAME);
     const installed = existing[0];
     if (
       pendingValue.userId === target.userId &&
@@ -184,7 +170,7 @@ export async function provisionComfySkill(
       return 'current';
   }
 
-  target ??= await importTarget(request);
+  target ??= await skillImportTarget(request, COMFY_LOCAL_SKILL_NAME);
   if (existing.length > 0 && !sameLocation(existing[0].location, target.location)) return 'preserved';
   if (!existing.length) {
     const existingTarget = await fs

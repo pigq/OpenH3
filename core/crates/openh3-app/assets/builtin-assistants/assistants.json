@@ -374,6 +374,61 @@
       "models": []
     },
     {
+      "id": "paper-figures",
+      "sort_order": 75,
+      "default_enabled": false,
+      "name": "Paper Figures",
+      "name_i18n": {
+        "en-US": "Paper Figures",
+        "zh-CN": "论文配图",
+        "ru-RU": "Иллюстрации для статей",
+        "uk-UA": "Ілюстрації для статей"
+      },
+      "description": "Generate publication-quality method diagrams and statistical plots from paper text or experimental data, with reference retrieval, multiple candidates, and automatic critique.",
+      "description_i18n": {
+        "en-US": "Generate publication-quality method diagrams and statistical plots from paper text or experimental data, with reference retrieval, multiple candidates, and automatic critique.",
+        "zh-CN": "根据论文方法文字或实验数据，生成出版级方法示意图和统计图，支持参考案例检索、多候选和自动评审修改。",
+        "ru-RU": "Создаёт схемы методов и статистические графики публикационного качества по тексту статьи или экспериментальным данным: подбор примеров, несколько вариантов и автоматическая проверка.",
+        "uk-UA": "Створює схеми методів і статистичні графіки публікаційної якості за текстом статті або експериментальними даними: добір прикладів, кілька варіантів і автоматична перевірка."
+      },
+      "avatar": "📊",
+      "agent_ref": "aionrs",
+      "enabled_skills": [
+        "paperbanana"
+      ],
+      "custom_skill_names": [],
+      "disabled_builtin_skills": [],
+      "rule_file": "paper-figures/paper-figures.{locale}.md",
+      "prompts": [
+        "Draw a method diagram for my paper. I will send you the methods section first",
+        "Turn this set of experimental results into a comparison bar chart for the results section",
+        "Show me an example: draw a method diagram of a Transformer encoder-decoder architecture"
+      ],
+      "prompts_i18n": {
+        "en-US": [
+          "Draw a method diagram for my paper. I will send you the methods section first",
+          "Turn this set of experimental results into a comparison bar chart for the results section",
+          "Show me an example: draw a method diagram of a Transformer encoder-decoder architecture"
+        ],
+        "zh-CN": [
+          "帮我把论文的方法部分画成一张框架图，我先把方法段落发给你",
+          "把这组实验结果画成对比柱状图，用在论文的结果部分",
+          "先演示一下：画一张 Transformer 编码器-解码器结构的方法示意图"
+        ],
+        "ru-RU": [
+          "Нарисуй схему метода для моей статьи. Сначала я пришлю текст раздела «Методы»",
+          "Построй по этим результатам экспериментов сравнительную столбчатую диаграмму для раздела «Результаты»",
+          "Покажи пример: нарисуй схему архитектуры Transformer с энкодером и декодером"
+        ],
+        "uk-UA": [
+          "Намалюй схему методу для моєї статті. Спочатку я надішлю текст розділу «Методи»",
+          "Побудуй за цими результатами експериментів порівняльну стовпчикову діаграму для розділу «Результати»",
+          "Покажи приклад: намалюй схему архітектури Transformer з енкодером і декодером"
+        ]
+      },
+      "models": []
+    },
+    {
       "id": "academic-paper",
       "sort_order": 70,
       "default_enabled": false,

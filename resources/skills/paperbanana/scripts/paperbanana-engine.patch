@@ -1,0 +1,655 @@
+--- a/agents/critic_agent.py
++++ b/agents/critic_agent.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to omit model output from parse errors.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -135,7 +136,7 @@
+                 eval_result = {}
+         except Exception as e:
+             eval_result = {}
+-            print(e, cleaned_response)
++            print(f"Invalid critic response ({type(e).__name__}).")
+ 
+         critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
+         revised_description = eval_result.get("revised_description", "No changes needed.")
+--- a/agents/planner_agent.py
++++ b/agents/planner_agent.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to limit reference reads to the task image directory.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -93,6 +94,9 @@
+             
+             # Resolve relative path using work_dir
+             image_path = self.exp_config.work_dir / f"data/PaperBananaBench/{cfg['task_name']}" / item["path_to_gt_image"]
++            image_root = self.exp_config.work_dir / "data" / "PaperBananaBench" / cfg["task_name"] / "images"
++            if image_path.resolve().parent != image_root.resolve():
++                raise ValueError("Invalid reference image path")
+             with open(image_path, "rb") as f:
+                 ref_image_base64 = base64.b64encode(f.read()).decode("utf-8")
+             content_list.append({"type": "image", "image_base64": ref_image_base64})
+--- a/agents/retriever_agent.py
++++ b/agents/retriever_agent.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to validate retrieved IDs and omit model output from errors.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -174,7 +175,12 @@
+         
+         # Parse the retrieval result (migrated from get_references.py)
+         raw_response = response_list[0].strip()
+-        return self._parse_retrieval_result(raw_response, cfg["task_name"])
++        selected = self._parse_retrieval_result(raw_response, cfg["task_name"])
++        valid = {item["id"] for item in candidate_pool}
++        matches = [ref for ref in selected if isinstance(ref, str) and ref in valid] if isinstance(selected, list) else []
++        if not matches:
++            raise RuntimeError("No matching references returned")
++        return list(dict.fromkeys(matches))[:10]
+     
+     def _parse_retrieval_result(self, raw_response: str, task_name: str) -> list:
+         """
+@@ -194,8 +200,7 @@
+             else:
+                 raise ValueError(f"Unknown task_name: {task_name}")
+         except Exception as e:
+-            print(f"Warning: Failed to parse retrieval result: {e}")
+-            print(f"Raw response: {raw_response[:200]}...")
++            print(f"Invalid retrieval response ({type(e).__name__}).")
+             return []
+ 
+ 
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to omit the Gradio and Streamlit interfaces.
+ # Python 3.12. Floors are the oldest releases that provide the APIs this
+ # repository calls. asyncio is omitted on purpose: it is in the standard
+ # library, and the PyPI package of that name is an obsolete 2015 backport
+@@ -14,8 +15,6 @@
+ 
+ # UIs. Gradio Blocks/themes used here shipped in 5.0.
+ # st.image(..., use_container_width=True) needs Streamlit >= 1.40.0.
+-gradio>=5.0.0
+-streamlit>=1.40.0
+ 
+ # Images, arrays, and matplotlib plot execution (Agg backend).
+ pillow>=10.4.0
+--- a/scripts/prepare_bench.py
++++ b/scripts/prepare_bench.py
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env python3
++# Modified by OpenH3 to download public data anonymously and constrain image paths.
+ """Download PaperBananaBench from the Hugging Face Hub (parquet) and write the
+ layout the PaperBanana code expects:
+ 
+@@ -66,13 +67,16 @@
+                 path = Path(parquet_dir) / task / f"{split}-00000-of-00001.parquet"
+             else:
+                 from huggingface_hub import hf_hub_download
+-                path = hf_hub_download(REPO_ID, fname, repo_type="dataset", revision=revision)
++                path = hf_hub_download(REPO_ID, fname, repo_type="dataset", revision=revision, token=False)
+             rows = pq.read_table(path).to_pylist()
+             records = []
+             for r in rows:
+                 img = r.get("image") or {}
+                 if img.get("bytes"):
+-                    (task_dir / r["path_to_gt_image"]).write_bytes(img["bytes"])
++                    target = (task_dir / r["path_to_gt_image"]).resolve()
++                    if target.parent != (task_dir / "images").resolve():
++                        raise ValueError("Invalid reference image path")
++                    target.write_bytes(img["bytes"])
+                 records.append(_diagram_record(r) if task == "diagram" else _plot_record(r))
+             with open(task_dir / f"{split}.json", "w", encoding="utf-8") as f:
+                 json.dump(records, f, ensure_ascii=False, indent=4)
+--- a/skill/run.py
++++ b/skill/run.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to adapt the desktop CLI, task selection, configuration, downloads and output.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -21,6 +22,7 @@
+ import asyncio
+ import base64
+ import json
++import os
+ import shutil
+ import sys
+ from io import BytesIO
+@@ -193,14 +195,17 @@
+             else:
+                 from huggingface_hub import hf_hub_download
+                 path = hf_hub_download(
+-                    _PREPARE_REPO_ID, fname, repo_type="dataset", revision=revision
++                    _PREPARE_REPO_ID, fname, repo_type="dataset", revision=revision, token=False
+                 )
+             rows = pq.read_table(path).to_pylist()
+             records = []
+             for r in rows:
+                 img = r.get("image") or {}
+                 if img.get("bytes"):
+-                    (task_dir / r["path_to_gt_image"]).write_bytes(img["bytes"])
++                    target = (task_dir / r["path_to_gt_image"]).resolve()
++                    if target.parent != (task_dir / "images").resolve():
++                        raise ValueError("Invalid reference image path")
++                    target.write_bytes(img["bytes"])
+                 records.append(
+                     _vendored_diagram_record(r)
+                     if task == "diagram"
+@@ -238,12 +243,11 @@
+         raise
+ 
+ 
+-def extract_final_image_b64(result: dict, exp_mode: str) -> str | None:
++def extract_final_image_b64(result: dict, exp_mode: str, task_name: str) -> str | None:
+     """Return the base64-encoded final image from a pipeline result dict.
+ 
+     Follows the same fallback order as demo.py:display_candidate_result.
+     """
+-    task_name = "diagram"
+     prefix = f"target_{task_name}"
+ 
+     # Highest available critic image, including rounds past the old 0–3 cap.
+@@ -260,9 +264,60 @@
+     return result.get(key)
+ 
+ 
++def configure_runtime(args):
++    """Check only the selected routes, before loading provider SDKs or data."""
++    import yaml
++
++    # A local process change only. Spawned plot workers inherit the same limited environment.
++    keep = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE",
++            "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "APPDATA", "LOCALAPPDATA",
++            "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "MPLCONFIGDIR",
++            "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "HF_HUB_OFFLINE",
++            "XDG_CACHE_HOME"}
++    for key in tuple(os.environ):
++        if key.upper() not in keep:
++            os.environ.pop(key, None)
++
++    ensure_model_config()
++    path = PROJECT_ROOT / "configs" / "model_config.yaml"
++    try:
++        cfg = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
++        keys, urls = cfg["api_keys"], cfg["base_urls"]
++        main = args.main_model_name or cfg["defaults"]["main_model_name"]
++        image = args.image_gen_model_name or cfg["defaults"]["image_gen_model_name"]
++        if not main.startswith("local/") or not main[6:].strip():
++            raise ValueError
++        routes = [("local_openai_api_key", "local_openai_base_url")]
++        if args.task == "diagram":
++            if image.startswith("images/") and image[7:].strip():
++                routes.append(("openai_api_key", "openai_base_url"))
++            elif image.startswith("gemini-") and "image" in image:
++                routes.append(("google_api_key", "gemini_base_url"))
++            else:
++                raise ValueError
++        for key, url in routes:
++            if not keys[key].strip() or keys[key].strip().startswith("<") or not urls[url].strip():
++                raise ValueError
++        return cfg.get("data", {}).get("hf_endpoint", "")
++    except (OSError, UnicodeError, AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
++        raise SystemExit("Check model_config.yaml, model routes, gateway URLs and required tokens.") from None
++
++
+ async def run(args):
+-    ensure_model_config()
+-    ensure_dataset(args.task)
++    if args.task == "plot" and not args.allow_plot_code:
++        raise SystemExit("Plots run generated Python locally without a sandbox. Consent requires --allow-plot-code.")
++    if args.num_candidates < 1 or args.max_critic_rounds < 0:
++        raise SystemExit("Specify positive candidates and non-negative critic rounds.")
++    if args.caption_file:
++        args.caption = Path(args.caption_file).read_text(encoding="utf-8-sig").strip()
++    content = Path(args.content_file).read_text(encoding="utf-8-sig") if args.content_file else args.content
++    if not args.caption.strip() or not content.strip():
++        raise SystemExit("A caption and content are required.")
++    hf_endpoint = configure_runtime(args)
++    if hf_endpoint:
++        os.environ["HF_ENDPOINT"] = hf_endpoint
++    if args.retrieval_setting in ("auto", "random"):
++        ensure_dataset(args.task)
+ 
+     # Late imports so env is ready
+     from agents.planner_agent import PlannerAgent
+@@ -275,18 +330,11 @@
+     from utils import config
+     from utils.paperviz_processor import PaperVizProcessor
+ 
+-    # Read content from file if --content-file is given
+-    content = args.content
+-    if args.content_file:
+-        content = Path(args.content_file).read_text(encoding="utf-8")
+-    if not content:
+-        print("ERROR: --content or --content-file is required.", file=sys.stderr)
+-        sys.exit(1)
+-
+     exp_mode = args.exp_mode
+     exp_config = config.ExpConfig(
+         dataset_name="Demo",
+         split_name="demo",
++        task_name=args.task,
+         exp_mode=exp_mode,
+         retrieval_setting=args.retrieval_setting,
+         planner_metaphor=args.planner_metaphor,
+@@ -339,15 +387,20 @@
+ 
+     saved_paths = []
+     for idx, result in enumerate(results):
+-        b64 = extract_final_image_b64(result, exp_mode)
++        b64 = extract_final_image_b64(result, exp_mode, args.task)
+         if not b64:
+             print(f"WARNING: No image produced for candidate {idx}.", file=sys.stderr)
+             continue
+ 
+         if "," in b64:
+             b64 = b64.split(",")[1]
+-        image_data = base64.b64decode(b64)
+-        img = Image.open(BytesIO(image_data))
++        try:
++            image_data = base64.b64decode(b64)
++            img = Image.open(BytesIO(image_data))
++            img.load()
++        except (ValueError, OSError, Image.DecompressionBombError):
++            print(f"Invalid image for candidate {idx}.", file=sys.stderr)
++            continue
+ 
+         if num_candidates == 1:
+             save_path = output_path
+@@ -358,6 +411,10 @@
+ 
+         img.save(str(save_path), format="PNG")
+         saved_paths.append(str(save_path))
++
++    if not saved_paths:
++        print("ERROR: No candidate produced an image.", file=sys.stderr)
++        sys.exit(1)
+ 
+     for p in saved_paths:
+         print(p)
+@@ -372,8 +429,11 @@
+                         help="Method section text to visualize")
+     parser.add_argument("--content-file", type=str, default="",
+                         help="Path to a file containing the method section text")
+-    parser.add_argument("--caption", type=str, required=True,
+-                        help="Figure caption / visual intent")
++    caption = parser.add_mutually_exclusive_group(required=True)
++    caption.add_argument("--caption", type=str, help="Figure caption / visual intent")
++    caption.add_argument("--caption-file", type=str, help="UTF-8 file containing the caption")
++    parser.add_argument("--allow-plot-code", action="store_true",
++                        help="Allow local execution of generated plot code without a sandbox")
+     parser.add_argument("--task", type=str, default="diagram",
+                         choices=["diagram", "plot"],
+                         help="Task type: diagram or plot")
+@@ -397,9 +457,9 @@
+     parser.add_argument("--planner-metaphor", action="store_true",
+                         help="Enable diagram-only Planner visual-metaphor discovery before detailed description output")
+     parser.add_argument("--main-model-name", type=str, default="",
+-                        help="Main model name for VLM agents (default: from config, currently gemini-3.1-pro-preview)")
++                        help="Main model name for VLM agents (default: from config)")
+     parser.add_argument("--image-gen-model-name", type=str, default="",
+-                        help="Model name for image generation (default: from config, currently gemini-3.1-flash-image-preview)")
++                        help="Model name for image generation (default: from config)")
+     parser.add_argument("--exp-mode", type=str, default="demo_full",
+                         choices=["demo_full", "demo_planner_critic"],
+                         help="Pipeline mode: demo_full (Retriever+Planner+Stylist+Visualizer+Critic) or demo_planner_critic (Retriever+Planner+Visualizer+Critic, no Stylist) (default: demo_full)")
+@@ -408,8 +468,14 @@
+ 
+ 
+ def main():
++    for stream in (sys.stdout, sys.stderr):
++        stream.reconfigure(encoding="utf-8", errors="replace")
+     args = build_parser().parse_args()
+-    asyncio.run(run(args))
++    try:
++        asyncio.run(run(args))
++    except Exception as exc:
++        # SDK and YAML exceptions can include request data, signed URLs or tokens.
++        raise SystemExit(f"PaperBanana failed ({type(exc).__name__}).") from None
+ 
+ 
+ if __name__ == "__main__":
+--- a/utils/generation_utils.py
++++ b/utils/generation_utils.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to adapt gateway routes, retries and diagnostics.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -46,9 +47,9 @@
+         model_config = yaml.safe_load(f) or {}
+ 
+ def get_config_val(section, key, env_var, default=""):
+-    val = os.getenv(env_var)
+-    if not val and section in model_config:
+-        val = model_config[section].get(key)
++    val = model_config.get(section, {}).get(key)
++    if section == "api_keys" and isinstance(val, str) and val.strip().startswith("<"):
++        return default
+     return val or default
+ 
+ # Initialize clients lazily or with robust defaults
+@@ -238,7 +239,11 @@
+ 
+     api_key = get_config_val("api_keys", "google_api_key", "GOOGLE_API_KEY", "")
+     if api_key:
+-        gemini_client = genai.Client(api_key=api_key)
++        base_url = get_config_val("base_urls", "gemini_base_url", "GEMINI_BASE_URL", "")
++        gemini_client = genai.Client(
++            api_key=api_key,
++            http_options=types.HttpOptions(base_url=base_url) if base_url else None,
++        )
+         print("Initialized Gemini Client with API Key")
+         initialized.append("Gemini")
+     else:
+@@ -254,7 +259,8 @@
+ 
+     key = get_config_val("api_keys", "openai_api_key", "OPENAI_API_KEY", "")
+     if key:
+-        openai_client = AsyncOpenAI(api_key=key)
++        base_url = get_config_val("base_urls", "openai_base_url", "OPENAI_BASE_URL", "")
++        openai_client = AsyncOpenAI(api_key=key, base_url=base_url or None)
+         print("Initialized OpenAI Client with API Key")
+         initialized.append("OpenAI")
+     else:
+@@ -476,7 +482,7 @@
+             current_delay = min(retry_delay * (2 ** attempt), 30)
+             
+             print(
+-                f"Attempt {attempt + 1} for model {model_name} failed{context_msg}: {e}. Retrying in {current_delay} seconds..."
++                f"Attempt {attempt + 1} for model {model_name} failed{context_msg}: {type(e).__name__}. Retrying in {current_delay} seconds..."
+             )
+ 
+             if attempt < max_attempts - 1:
+@@ -586,7 +592,7 @@
+             break
+ 
+         except Exception as e:
+-            error_str = str(e).lower()
++            error_str = type(e).__name__
+             context_msg = f" for {error_context}" if error_context else ""
+             print(
+                 f"Validation attempt {attempt + 1} failed{context_msg}: {error_str}. Retrying in {retry_delay} seconds..."
+@@ -624,7 +630,7 @@
+         results = await asyncio.gather(*tasks, return_exceptions=True)
+         for res in results:
+             if isinstance(res, Exception):
+-                print(f"Error generating a subsequent candidate: {res}")
++                print(f"Error generating a subsequent candidate: {type(res).__name__}")
+                 response_text_list.append("Error")
+             else:
+                 response_text_list.append(res.content[0].text)
+@@ -682,7 +688,7 @@
+             break
+ 
+         except Exception as e:
+-            error_str = str(e).lower()
++            error_str = type(e).__name__
+             context_msg = f" for {error_context}" if error_context else ""
+             if log_style == "provider":
+                 current_delay = min(retry_delay * (2 ** attempt), 60)
+@@ -700,16 +706,7 @@
+                     await asyncio.sleep(retry_delay)
+ 
+     if not is_input_valid:
+-        if log_style == "provider":
+-            context_msg = f" for {error_context}" if error_context else ""
+-            print(f"Error: All {max_attempts} {provider_name} attempts failed{context_msg}.")
+-        else:
+-            # context_msg is set only on the exception path, matching the
+-            # previous OpenAI function when every attempt failed that way.
+-            print(
+-                f"Error: All {max_attempts} attempts failed to validate the input{context_msg}. Returning errors."
+-            )
+-        return ["Error"] * candidate_num
++        raise RuntimeError("Text provider did not return a usable result")
+ 
+     remaining_candidates = candidate_num - 1
+     if remaining_candidates > 0:
+@@ -735,9 +732,9 @@
+         for res in results:
+             if isinstance(res, Exception):
+                 if log_style == "provider":
+-                    print(f"Error generating a subsequent {provider_name} candidate: {res}")
++                    print(f"Error generating a subsequent {provider_name} candidate: {type(res).__name__}")
+                 else:
+-                    print(f"Error generating a subsequent candidate: {res}")
++                    print(f"Error generating a subsequent candidate: {type(res).__name__}")
+                 response_text_list.append("Error")
+             else:
+                 response_text_list.append(res.choices[0].message.content or "Error")
+@@ -789,33 +786,18 @@
+     """
+     ASYNC: Call OpenAI Image Generation API (GPT-Image) with asynchronous retry logic.
+     """
+-    size = config.get("size", "1536x1024")
+-    quality = config.get("quality", "high")
+-    background = config.get("background", "opaque")
+-    output_format = config.get("output_format", "png")
+-    
+-    # Base parameters for all models
+-    gen_params = {
+-        "model": model_name,
+-        "prompt": prompt,
+-        "n": 1,
+-        "size": size,
+-    }
+-    
+-    # Add GPT-Image specific parameters
+-    gen_params.update({
+-        "quality": quality,
+-        "background": background,
+-        "output_format": output_format,
+-    })
++    gen_params = {"model": model_name, "prompt": prompt, "n": 1, **config}
+ 
+     for attempt in range(max_attempts):
+         try:
+             response = await openai_client.images.generate(**gen_params)
+             
+             # OpenAI images.generate returns a list of images in response.data
+-            if response.data and response.data[0].b64_json:
+-                return [response.data[0].b64_json]
++            item = response.data[0] if response.data else None
++            if item and item.b64_json:
++                return [item.b64_json]
++            if item and item.url:
++                break  # Retry only the download once the paid generation has succeeded.
+             else:
+                 print(f"[Warning]: Failed to generate image via OpenAI, no data returned.")
+                 if attempt < max_attempts - 1:
+@@ -825,7 +807,7 @@
+         except Exception as e:
+             context_msg = f" for {error_context}" if error_context else ""
+             print(
+-                f"Attempt {attempt + 1} for OpenAI image generation model {model_name} failed{context_msg}: {e}. Retrying in {retry_delay} seconds..."
++                f"Attempt {attempt + 1} for OpenAI image generation model {model_name} failed{context_msg}: {type(e).__name__}. Retrying in {retry_delay} seconds..."
+             )
+ 
+             if attempt < max_attempts - 1:
+@@ -833,6 +815,20 @@
+             else:
+                 print(f"Error: All {max_attempts} attempts failed{context_msg}")
+                 return ["Error"]
++
++    else:
++        return ["Error"]
++
++    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as http:
++        for attempt in range(max_attempts):
++            try:
++                image = await http.get(item.url)
++                image.raise_for_status()
++                return [base64.b64encode(image.content).decode("utf-8")]
++            except httpx.HTTPError as exc:
++                print(f"Image download failed ({type(exc).__name__}).")
++                if attempt < max_attempts - 1:
++                    await asyncio.sleep(retry_delay)
+ 
+     return ["Error"]
+ 
+@@ -1069,7 +1065,7 @@
+             context_msg = f" for {error_context}" if error_context else ""
+             current_delay = min(retry_delay * (2 ** attempt), 60)
+             print(
+-                f"{provider_name} image gen attempt {attempt + 1} failed{context_msg}: {e}. "
++                f"{provider_name} image gen attempt {attempt + 1} failed{context_msg}: {type(e).__name__}. "
+                 f"Retrying in {current_delay}s..."
+             )
+             if attempt < max_attempts - 1:
+@@ -1248,11 +1244,11 @@
+ 
+         except Exception as e:
+             if type(e).__name__ in _LITELLM_NON_RETRYABLE_ERRORS:
+-                print(f"LiteLLM image generation failed{context_msg}: {e}. Not retrying.")
++                print(f"LiteLLM image generation failed{context_msg}: {type(e).__name__}. Not retrying.")
+                 return ["Error"]
+             current_delay = min(retry_delay * (2 ** attempt), 60)
+             print(
+-                f"LiteLLM image gen attempt {attempt + 1} failed{context_msg}: {e}. "
++                f"LiteLLM image gen attempt {attempt + 1} failed{context_msg}: {type(e).__name__}. "
+                 f"Retrying in {current_delay}s..."
+             )
+             if attempt < max_attempts - 1:
+@@ -1326,19 +1322,20 @@
+             retry_delay=retry_delay,
+         )
+ 
+-    if include_gpt_image and "gpt-image" in model_name:
++    images_model = model_name.removeprefix("images/")
++    if include_gpt_image and (images_model != model_name or "gpt-image" in model_name):
+         image_prompt = prompt
+         if gpt_image_prompt_limit is not None:
+             image_prompt = prompt[:gpt_image_prompt_limit]
++        images_config = {"size": _openai_image_size_for_ratio(aspect_ratio)}
++        if images_model == "nano-banana-3":
++            images_config["size"] = str(image_size or "1k").lower()
++        if "gpt-image" in images_model:
++            images_config.update(quality="high", background="opaque", output_format="png")
+         return await call_openai_image_generation_with_retry_async(
+-            model_name=model_name,
++            model_name=images_model,
+             prompt=image_prompt,
+-            config={
+-                "size": "1536x1024",
+-                "quality": "high",
+-                "background": "opaque",
+-                "output_format": "png",
+-            },
++            config=images_config,
+             max_attempts=max_attempts,
+             retry_delay=retry_delay,
+         )
+@@ -1369,7 +1366,7 @@
+     gemini_config_args["response_modalities"] = ["IMAGE"]
+     gemini_config_args["image_config"] = types.ImageConfig(
+         aspect_ratio=aspect_ratio,
+-        image_size=image_size,
++        image_size=image_size.upper() if image_size else None,
+     )
+     return await call_gemini_with_retry_async(
+         model_name=model_name,
+--- a/utils/image_utils.py
++++ b/utils/image_utils.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to omit payloads from image errors.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -33,7 +34,7 @@
+     """
+     try:
+         if not png_b64_str or len(png_b64_str) < 10:
+-            print(f"⚠️  Invalid base64 string (too short): {png_b64_str[:50] if png_b64_str else 'None'}")
++            print("Invalid or missing image data.")
+             return None
+             
+         img = Image.open(io.BytesIO(base64.b64decode(png_b64_str))).convert("RGB")
+@@ -41,8 +42,7 @@
+         img.save(out_io, format="JPEG", quality=95)
+         return base64.b64encode(out_io.getvalue()).decode("utf-8")
+     except Exception as e:
+-        print(f"❌ Error converting image: {e}")
+-        print(f"   Input preview: {png_b64_str[:100] if png_b64_str else 'None'}")
++        print(f"Error converting image ({type(e).__name__}).")
+         return None
+ 
+ 
+--- a/utils/paperviz_processor.py
++++ b/utils/paperviz_processor.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to isolate candidate failures.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -513,9 +514,8 @@
+         exp_mode = self.exp_config.exp_mode
+         retrieval_setting = self.exp_config.retrieval_setting
+         needs_retrieval = exp_mode not in ("vanilla", "dev_polish", "dev_retriever")
+-        # Stage lists follow each candidate's own max_critic_rounds. A failure
+-        # in one candidate still propagates to the caller and does not cancel
+-        # the other tasks.
++        # Stage lists follow each candidate's own max_critic_rounds. Candidate
++        # exceptions are reported independently so completed images survive.
+         tracker = None
+         if progress_callback is not None:
+             tracker = ProgressTracker.from_batch(
+@@ -545,12 +545,17 @@
+         semaphore = asyncio.Semaphore(max_concurrent)
+         async def process_with_semaphore(index, doc):
+             async with semaphore:
+-                return await self.process_single_query(
+-                    doc,
+-                    do_eval=do_eval,
+-                    progress_tracker=tracker,
+-                    progress_candidate_id=index,
+-                )
++                try:
++                    return await self.process_single_query(
++                        doc,
++                        do_eval=do_eval,
++                        progress_tracker=tracker,
++                        progress_candidate_id=index,
++                    )
++                except Exception as exc:
++                    import sys
++                    print(f"Candidate {index} failed ({type(exc).__name__}).", file=sys.stderr)
++                    return {"filename": doc.get("filename"), "candidate_error": type(exc).__name__}
+ 
+         # Create all tasks
+         tasks = []
+--- a/utils/plot_execution.py
++++ b/utils/plot_execution.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to limit plot worker diagnostics.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -45,8 +46,11 @@
+     plt.rcdefaults()
+ 
+     try:
+-        exec_globals = {}
+-        exec(code_clean, exec_globals)
++        # Never forward generated code's stdout/stderr to the conversation.
++        import contextlib
++        import os
++        with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
++            exec(code_clean, {})
+ 
+         if not plt.get_fignums():
+             return None
+@@ -57,7 +61,7 @@
+         return base64.b64encode(buf.read()).decode("utf-8")
+ 
+     except Exception as exc:
+-        print(f"Error executing plot code: {exc}")
++        print(f"Error executing plot code ({type(exc).__name__}).")
+         return None
+ 
+     finally:

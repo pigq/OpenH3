@@ -320,6 +320,20 @@ mod tests {
     }
 
     #[test]
+    fn paper_figures_assistant_ships_rules_and_skill_binding() {
+        let reg = BuiltinAssistantRegistry::load_embedded();
+        let assistant = reg.get("paper-figures").expect("paper-figures should be embedded");
+        assert_eq!(assistant.enabled_skills, vec!["paperbanana".to_owned()]);
+        for locale in ["en-US", "zh-CN", "ru-RU"] {
+            let bytes = reg
+                .rule_bytes("paper-figures", locale)
+                .unwrap_or_else(|| panic!("paper-figures {locale} rule should be embedded"));
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.contains("paperbanana"), "{locale} rule must name the bound skill");
+        }
+    }
+
+    #[test]
     fn load_embedded_rule_bytes_available_for_shipped_preset() {
         let reg = BuiltinAssistantRegistry::load_embedded();
         let bytes = reg

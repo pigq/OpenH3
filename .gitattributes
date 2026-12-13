@@ -30,3 +30,10 @@ resources/third-party-licenses/runtime/LICENSE* -text -whitespace
 resources/third-party-licenses/workflows/LICENSE* -text -whitespace
 resources/third-party-licenses/workflows/NOTICE -text -whitespace
 resources/third-party-licenses/THIRD-PARTY-NOTICES.txt -whitespace
+
+# Keep upstream PaperBanana prompts and guides byte-reproducible.
+resources/skills/paperbanana/README.md -whitespace
+resources/skills/paperbanana/agents/*.py -whitespace
+resources/skills/paperbanana/prompts/*.py -whitespace
+resources/skills/paperbanana/style_guides/** -whitespace
+resources/skills/paperbanana/utils/*.py -whitespace
