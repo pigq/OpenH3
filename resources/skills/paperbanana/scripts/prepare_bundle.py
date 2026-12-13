@@ -29,6 +29,11 @@ def prepare(upstream, verify):
         selected = [p for p in paths if (p in FILES or p.startswith(DIRECTORIES)) and p not in EXCLUDED]
         for name in selected:
             content = subprocess.check_output(["git", "-C", str(upstream), "show", f"{COMMIT}:{name}"])
+            if name == "README.md":
+                # OpenH3 removes only this section at the project owner's request.
+                start = content.index(b"\n## Disclaimer\n") + 1
+                end = content.index(b"\n## Star History\n", start) + 1
+                content = content[:start] + content[end:]
             target = stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
