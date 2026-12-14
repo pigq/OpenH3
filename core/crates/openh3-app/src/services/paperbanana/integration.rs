@@ -32,6 +32,7 @@ async fn setup(root: &Path) -> (Desktop, MockServer) {
         .bind(OWNER).execute(db.pool()).await.unwrap();
     let desktop = Desktop {
         root: root.into(),
+        approval: Arc::new(approval::Approval::Fixture(false)),
         account,
         conversations: repo.clone(),
         limiter: Arc::new(RateLimiter::authenticated_action()),
@@ -159,11 +160,36 @@ async fn assistant_scope_login_account_replacement_and_one_shot_quotes() {
 }
 
 #[tokio::test]
+async fn model_arguments_cannot_approve_billing_or_local_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let (desktop, server) = setup(temp.path()).await;
+    login(&desktop).await;
+    let session = desktop.bind(OWNER, "paper", temp.path()).await.unwrap();
+    std::fs::write(temp.path().join("input"), "sample").unwrap();
+    for task in ["plot", "diagram"] {
+        let view = session.invoke(json!({"action":"quote","task":task})).await.unwrap();
+        let run = json!({"action":"run","quote_id":view["quote_id"],"allow_plot_code":true,
+            "content_file":"input","caption_file":"input"});
+        assert_eq!(session.invoke(run.clone()).await, Err("PAPERBANANA_NOT_APPROVED"));
+        assert_eq!(session.invoke(run).await, Err(REQUOTE));
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| !r.url.path().starts_with("/v1/"))
+    );
+}
+
+#[tokio::test]
 #[ignore = "set PAPERBANANA_TEST_ROOT to a disposable prepared engine + venv"]
 async fn run_real_worker_against_synthetic_account() {
     let root = PathBuf::from(std::env::var_os("PAPERBANANA_TEST_ROOT").unwrap());
     let workspace = tempfile::tempdir().unwrap();
-    let (desktop, server) = setup(&root).await;
+    let (mut desktop, server) = setup(&root).await;
+    desktop.approval = Arc::new(approval::Approval::Fixture(true));
     login(&desktop).await;
     let session = desktop.bind(OWNER, "paper", workspace.path()).await.unwrap();
     let view = session.invoke(json!({"action":"quote"})).await.unwrap();

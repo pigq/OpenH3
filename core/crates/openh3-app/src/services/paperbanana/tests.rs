@@ -11,6 +11,7 @@ fn input_is_strict_and_plot_execution_requires_consent() {
     );
     let job = Job::new(Task::Plot, false, true);
     assert_eq!(job.budget(), (8, 0));
+    assert_eq!(Job::new(Task::Plot, true, true).budget(), (91, 0));
     assert_eq!(job.consent(false), Err("PLOT_CONSENT_REQUIRED"));
     assert_eq!(Job::new(Task::Diagram, false, true).budget(), (5, 3));
     assert_eq!(Job::new(Task::Diagram, true, true).budget(), (51, 40));

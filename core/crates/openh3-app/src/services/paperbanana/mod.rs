@@ -16,6 +16,7 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+mod approval;
 mod worker;
 use worker::read_input;
 #[cfg(test)]
@@ -37,6 +38,7 @@ const LOGIN: &str = "CLOUD_AUTH_REQUIRED";
 #[derive(Clone)]
 struct Desktop {
     root: PathBuf,
+    approval: Arc<approval::Approval>,
     account: Arc<CloudAccountService>,
     conversations: Arc<dyn IConversationRepository>,
     limiter: Arc<RateLimiter>,
@@ -44,14 +46,17 @@ struct Desktop {
 
 pub(super) fn desktop_factory(
     local: bool,
+    capability: Option<Arc<str>>,
     account: Arc<CloudAccountService>,
     conversations: Arc<dyn IConversationRepository>,
     limiter: Arc<RateLimiter>,
 ) -> Option<Arc<dyn PaperBananaFactory>> {
     let root = PathBuf::from(std::env::var_os("OPENH3_PAPERBANANA_ROOT")?);
+    let key = capability?;
     (local && root.is_absolute()).then(|| {
         Arc::new(Desktop {
             root,
+            approval: Arc::new(approval::Approval::desktop(key)),
             account,
             conversations,
             limiter,
@@ -237,6 +242,19 @@ impl PaperBananaSession for Session {
                 self.check_binding(&quote.binding).await?;
                 let content = read_input(&self.workspace, &content_file, 96 * 1024).await?;
                 let caption = read_input(&self.workspace, &caption_file, 8192).await?;
+                // The general agent approval policy (including auto-approve) cannot grant
+                // this permission. Inputs, account and budget are fixed before asking.
+                self.desktop
+                    .approval
+                    .confirm(&quote, content.len() + caption.len())
+                    .await?;
+                if quote.created.elapsed() >= Duration::from_secs(1800) {
+                    return Err(REQUOTE);
+                }
+                self.check_binding(&quote.binding).await?;
+                if !self.desktop.permits(&self.conversation).await {
+                    return Err(SCOPE);
+                }
                 self.run(quote, content, caption).await
             }
         }

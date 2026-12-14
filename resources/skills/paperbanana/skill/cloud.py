@@ -17,9 +17,10 @@ def active():
     return _channel is not None
 
 
-def start():
+def start(output):
     global _channel, _limits
     _limits = json.loads(sys.stdin.readline())
+    _limits["output"] = output
     _channel = sys.stdout
     # Reserve stdout for frames. Progress and third-party notices are not protocol.
     sys.stdout = sys.stderr
@@ -37,6 +38,27 @@ def _request(**frame):
     if not isinstance(reply, str) or not reply.strip():
         raise ValueError("Empty cloud response")
     return reply
+
+
+def checkpoint(data, encoded):
+    """Publish each complete paid draft before the next call can fail."""
+    from pathlib import Path
+    from tempfile import NamedTemporaryFile
+    from PIL import Image
+
+    index = int(data["filename"].removeprefix("skill_candidate_"))
+    target = Path(_limits["output"]).resolve().with_name(f"draft_{index}.png")
+    with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as image:
+        image.load()
+        with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            pending = Path(tmp.name)
+            try:
+                image.save(tmp, format="PNG")
+                tmp.close()
+                pending.replace(target)
+            finally:
+                tmp.close()
+                pending.unlink(missing_ok=True)
 
 
 def finish(saved):

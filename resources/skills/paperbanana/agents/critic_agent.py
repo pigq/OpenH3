@@ -147,6 +147,11 @@ class CriticAgent(BaseAgent):
         critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
         revised_description = eval_result.get("revised_description", "No changes needed.")
         
+        if cloud.active() and critic_suggestions.strip() != "No changes needed.":
+            if (not critic_suggestions.strip() or not isinstance(revised_description, str)
+                    or revised_description.strip() in ("", "No changes needed.", detailed_description.strip())):
+                raise ValueError("Missing cloud revision")
+
         data[f"target_{task_name}_critic_suggestions{round_idx}"] = critic_suggestions
         data[f"target_{task_name}_critic_desc{round_idx}"] = revised_description
 

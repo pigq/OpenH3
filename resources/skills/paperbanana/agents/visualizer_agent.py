@@ -115,6 +115,11 @@ class VisualizerAgent(BaseAgent):
                 
                 desc_keys_to_process.append(key)
         
+        if cloud.active() and "current_critic_round" in data:
+            # A failed plot has no image. Never regenerate the failed specification.
+            current = f"target_{task_name}_critic_desc{data['current_critic_round']}"
+            desc_keys_to_process = [key for key in desc_keys_to_process if key == current]
+
         if not cfg["use_image_generation"]:
             loop = asyncio.get_running_loop()
         
@@ -169,6 +174,8 @@ class VisualizerAgent(BaseAgent):
             
             # Post-process based on task type
             if cfg["use_image_generation"]:
+                if cloud.active():
+                    cloud.checkpoint(data, response_list[0])
                 # Convert PNG to JPG
                 converted_jpg = await asyncio.to_thread(
                     image_utils.convert_png_b64_to_jpg_b64, response_list[0]
@@ -193,6 +200,8 @@ class VisualizerAgent(BaseAgent):
                 data[f"{desc_key}_code"] = raw_code
                 
                 if base64_jpg:
+                    if cloud.active():
+                        cloud.checkpoint(data, base64_jpg)
                     data[f"{desc_key}_base64_jpg"] = base64_jpg
         
         return data

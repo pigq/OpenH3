@@ -43,11 +43,11 @@ Write two new UTF-8 text files inside the current workspace. Never put paper dat
 }
 ```
 
-Add `"allow_plot_code":true` only for an approved plot. Quotes expire in 30 minutes and are single-use. If setup takes longer, get a fresh quote and check the price again **before** starting. A changed account requires a new user decision. Do not run `run.py` directly for cloud use.
+Every run requires the user's one-time confirmation in the desktop dialog. Never click it, simulate consent or bypass it. On `PAPERBANANA_NOT_APPROVED`, stop. Add `"allow_plot_code":true` only for an approved plot. Quotes expire in 30 minutes and are single-use. If setup takes longer, get a fresh quote and check the price again **before** starting. A changed account requires a new user decision. Do not run `run.py` directly for cloud use.
 
 ## Results and failures
 
-Return clickable paths from this run's `paths` after verifying the new PNGs exist and decode. Report partial success and actual call counts. Remind the user to verify numbers, labels and logic. Do not promise editable vectors or slides.
+Return clickable paths from this run's `paths` after verifying the new PNGs exist and decode. When `partial` is true, return the recovered draft paths, explain the error, and stop. Report call counts only when supplied. Remind the user to verify numbers, labels and logic. Do not promise editable vectors or slides.
 
 On failure or cancellation, stop. Report the stage and safe error code. Earlier calls may have been billed. Never automatically repeat a run, reuse an old result, or print requests, configs, environment variables or model responses. If uncertain, check account usage before the user decides to retry. For insufficient balance, report `CLOUD_MEDIA_QUOTA`. For setup or reference failures check the venv and download connectivity.
 

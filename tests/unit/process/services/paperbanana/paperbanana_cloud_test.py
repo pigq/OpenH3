@@ -75,6 +75,26 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(calls[-1]["references"], [])
         self.assertFalse(self.output.exists())
 
+    def test_bad_critique_keeps_paid_draft_and_never_replays(self):
+        for bad in ("invalid", '{"critic_suggestions":"fix labels"}'):
+            with self.subTest(bad=bad):
+                result, calls = self.invoke(["plan", "style", self.png, bad], extra=("--retrieval-setting", "none"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([c["kind"] for c in calls], ["text", "text", "image", "text"])
+                with Image.open(self.output.parent / "draft_0.png") as image:
+                    image.verify()
+                (self.output.parent / "draft_0.png").unlink()
+
+    def test_plot_failed_render_does_not_regenerate_old_description(self):
+        revise = json.dumps({"critic_suggestions": "fix code", "revised_description": "revised specification"})
+        code = "import matplotlib.pyplot as plt\nplt.bar(['A','B'],[2,5])"
+        result, calls = self.invoke(["plan", "initial style", "raise ValueError()", revise, code,
+                                     '{"critic_suggestions":"No changes needed."}'],
+                                    task="plot", extra=("--allow-plot-code", "--retrieval-setting", "none"))
+        self.assertIn("revised specification", calls[4]["prompt"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c["kind"] for c in calls], ["text"] * 6 + ["done"])
+
     def test_plot_needs_consent_then_uses_only_text_and_local_rendering(self):
         blocked, calls = self.invoke([], task="plot")
         self.assertIn("--allow-plot-code", blocked.stderr)

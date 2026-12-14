@@ -188,17 +188,7 @@ impl Session {
                         } else {
                             format!("figure_{index}.png")
                         });
-                        if !path.is_file() || dunce::canonicalize(&path).map_err(|_| OUTPUT)? != path {
-                            return Err(OUTPUT);
-                        }
-                        let mut signature = [0; 8];
-                        fs::File::open(&path)
-                            .await
-                            .map_err(|_| OUTPUT)?
-                            .read_exact(&mut signature)
-                            .await
-                            .map_err(|_| OUTPUT)?;
-                        if &signature != b"\x89PNG\r\n\x1a\n" {
+                        if !valid_png(&path).await {
                             return Err(OUTPUT);
                         }
                         paths.push(path);
@@ -214,9 +204,13 @@ impl Session {
                 send(&mut input, json!({"value":reply})).await?;
             }
         };
-        tokio::time::timeout(Duration::from_secs(3 * 3600), work)
+        let result = tokio::time::timeout(Duration::from_secs(3 * 3600), work)
             .await
-            .map_err(|_| "PAPERBANANA_TIMEOUT")?
+            .unwrap_or(Err("PAPERBANANA_TIMEOUT"));
+        match result {
+            Ok(done) => Ok(done),
+            Err(code) => recover_drafts(&output, quote.job.candidates, code).await,
+        }
     }
 
     async fn dispatch(&self, quote: &Quote, frame: Frame, remaining: &mut (usize, usize)) -> Result<String> {
@@ -266,4 +260,45 @@ impl Session {
             Frame::Done { .. } => Err(PROCESS),
         }
     }
+}
+
+async fn valid_png(path: &Path) -> bool {
+    if !path.is_file() || dunce::canonicalize(path).ok().as_deref() != Some(path) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path).await else {
+        return false;
+    };
+    let mut signature = [0; 8];
+    file.read_exact(&mut signature).await.is_ok() && &signature == b"\x89PNG\r\n\x1a\n"
+}
+
+async fn recover_drafts(output: &Path, candidates: usize, code: &'static str) -> Result<Value> {
+    let mut paths = Vec::new();
+    for index in 0..candidates {
+        let path = output.join(format!("draft_{index}.png"));
+        if valid_png(&path).await {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        Err(code)
+    } else {
+        Ok(json!({"paths":paths,"requested":candidates,"partial":true,"error":code,"retry":false}))
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failure_only_recovers_committed_drafts_from_this_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path();
+    std::fs::write(output.join("draft_0.png"), b"broken").unwrap();
+    std::fs::write(output.join("draft_9.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    assert_eq!(recover_drafts(output, 2, PROCESS).await, Err(PROCESS));
+    std::fs::write(output.join("draft_1.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let partial = recover_drafts(output, 2, PROCESS).await.unwrap();
+    assert_eq!(partial["paths"], json!([output.join("draft_1.png")]));
+    assert_eq!(partial["error"], PROCESS);
+    assert_eq!(partial["retry"], false);
 }

@@ -26,6 +26,7 @@ discord = ["openh3-channel/discord"]
 
 [dependencies]
 base64.workspace = true
+hmac = "0.12"
 openh3-common.workspace = true
 openh3-assets.workspace = true
 openh3-db.workspace = true

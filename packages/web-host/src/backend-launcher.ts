@@ -8,6 +8,7 @@
  * restart window) is byte-for-byte preserved from the original.
  */
 
+import { bindPaperApproval, type PaperApproval } from './paper-approval.js';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -562,6 +563,10 @@ async function probeHealthCheckTcpConnect(port: number, timeoutMs = 1_000): Prom
 }
 
 export class BackendLifecycleManager {
+  private confirmPaperRun?: (request: PaperApproval) => Promise<boolean>;
+  configurePaperApproval(confirm: (request: PaperApproval) => Promise<boolean>): void {
+    this.confirmPaperRun = confirm;
+  }
   private cloudCapability?: string;
   private desktopMedia?: { port: number; publicKey: string };
   configureDesktopMedia(port: number, publicKey: string): void {
@@ -769,7 +774,11 @@ export class BackendLifecycleManager {
       throw makeStartupError('spawn', 'OpenH3 Core process spawn threw before startup', error);
     }
 
-    this.childProcess.stdin?.end();
+    const paperChannel =
+      this.desktopMedia && this.cloudCapability && this.confirmPaperRun && this.childProcess.stdin
+        ? bindPaperApproval(this.childProcess.stdin, this.cloudCapability, this.confirmPaperRun)
+        : undefined;
+    if (!paperChannel) this.childProcess.stdin?.end();
 
     backendPid = this.childProcess.pid;
     const pid = backendPid;
@@ -879,6 +888,10 @@ export class BackendLifecycleManager {
     });
 
     this.childProcess.stdout?.on('data', (data: Buffer) => {
+      if (paperChannel) {
+        data = paperChannel(data);
+        if (!data.length) return;
+      }
       stdoutTail = appendOutputTail(stdoutTail, data);
       for (const line of data.toString().split('\n')) {
         const trimmed = line.trim();

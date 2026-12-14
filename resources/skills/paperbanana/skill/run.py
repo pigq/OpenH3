@@ -318,7 +318,7 @@ async def run(args):
         raise SystemExit("Specify positive candidates and non-negative critic rounds.")
     if args.cloud_pipe:
         from skill import cloud
-        args.content, args.caption = cloud.start()
+        args.content, args.caption = cloud.start(args.output)
         args.main_model_name = args.image_gen_model_name = "openh3-cloud"
     if args.caption_file:
         args.caption = Path(args.caption_file).read_text(encoding="utf-8-sig").strip()
@@ -385,6 +385,8 @@ async def run(args):
     async for result_data in processor.process_queries_batch(
         data_list, max_concurrent=1 if args.cloud_pipe else num_candidates, do_eval=False
     ):
+        if args.cloud_pipe and "candidate_error" in result_data:
+            raise SystemExit("Cloud candidate failed. Do not retry automatically.")
         results.append(result_data)
 
     if not results:

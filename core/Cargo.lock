@@ -3622,6 +3622,7 @@ dependencies = [
  "dunce",
  "futures-util",
  "git2",
+ "hmac 0.12.1",
  "http-body-util",
  "libc",
  "openh3-ai-agent",

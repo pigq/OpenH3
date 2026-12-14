@@ -1,12 +1,10 @@
 --- a/agents/critic_agent.py
 +++ b/agents/critic_agent.py
-@@ -1,3 +1,4 @@
+@@ -1,2 +1,3 @@
 +# Modified by OpenH3 to omit model output from parse errors.
  # Copyright 2026 Google LLC
  #
- # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -92,7 +93,11 @@
-         visual_intent = data["visual_intent"]
+@@ -93,5 +94,9 @@
          content_list = [{"type": "text", "text": cfg["critique_target"]}]
          
 -        if image_base64 and len(image_base64) > 100:
@@ -17,18 +15,14 @@
 +        elif image_base64 and len(image_base64) > 100:
              content_list.append({
                  "type": "image",
-                 "source": {
-@@ -117,7 +122,7 @@
-             model_name=self.model_name,
+@@ -118,5 +123,5 @@
              contents=content_list,
              config=types.GenerateContentConfig(
 -                system_instruction=self.system_prompt,
 +                system_instruction=cloud.critique_prompt(task_name) if cloud.active() else self.system_prompt,
                  temperature=self.exp_config.temperature,
                  candidate_count=1,
-                 max_output_tokens=50000,
-@@ -135,8 +140,10 @@
-                 eval_result = {}
+@@ -136,9 +141,16 @@
          except Exception as e:
              eval_result = {}
 -            print(e, cleaned_response)
@@ -40,6 +34,13 @@
          critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
          revised_description = eval_result.get("revised_description", "No changes needed.")
          
++        if cloud.active() and critic_suggestions.strip() != "No changes needed.":
++            if (not critic_suggestions.strip() or not isinstance(revised_description, str)
++                    or revised_description.strip() in ("", "No changes needed.", detailed_description.strip())):
++                raise ValueError("Missing cloud revision")
++
+         data[f"target_{task_name}_critic_suggestions{round_idx}"] = critic_suggestions
+         data[f"target_{task_name}_critic_desc{round_idx}"] = revised_description
 --- a/agents/planner_agent.py
 +++ b/agents/planner_agent.py
 @@ -1,3 +1,4 @@
@@ -137,31 +138,25 @@
          if isinstance(raw_content, (dict, list)):
 --- a/agents/visualizer_agent.py
 +++ b/agents/visualizer_agent.py
-@@ -1,3 +1,4 @@
+@@ -1,2 +1,3 @@
 +# Modified by OpenH3 for grant-bound cloud rendering and isolated plot workers.
  # Copyright 2026 Google LLC
  #
- # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -17,6 +18,8 @@
- """
+@@ -18,4 +19,6 @@
  
  from concurrent.futures import ProcessPoolExecutor
 +import multiprocessing
 +from skill import cloud
  from typing import Dict, Any
  from google.genai import types
- import asyncio
-@@ -38,7 +41,7 @@
-         if "plot" in self.exp_config.task_name:
+@@ -39,5 +42,5 @@
              self.model_name = self.exp_config.main_model_name
              self.system_prompt = PLOT_VISUALIZER_AGENT_SYSTEM_PROMPT
 -            self.process_executor = ProcessPoolExecutor(max_workers=32)
 +            self.process_executor = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) if cloud.active() else ProcessPoolExecutor(max_workers=32)
              self.task_config = {
                  "task_name": "plot",
-                 "use_image_generation": False,  # Use code generation instead
-@@ -84,6 +87,9 @@
-             f"target_{task_name}_desc0",
+@@ -85,4 +88,7 @@
              f"target_{task_name}_stylist_desc0",
          ]:
 +            if cloud.active() and key == f"target_{task_name}_desc0" and f"target_{task_name}_stylist_desc0" in data:
@@ -169,9 +164,17 @@
 +                continue
              if key in data and f"{key}_base64_jpg" not in data:
                  desc_keys_to_process.append(key)
+@@ -110,4 +116,9 @@
+                 desc_keys_to_process.append(key)
          
-@@ -129,7 +135,9 @@
-                 aspect_ratio = data["additional_info"]["rounded_ratio"]
++        if cloud.active() and "current_critic_round" in data:
++            # A failed plot has no image. Never regenerate the failed specification.
++            current = f"target_{task_name}_critic_desc{data['current_critic_round']}"
++            desc_keys_to_process = [key for key in desc_keys_to_process if key == current]
++
+         if not cfg["use_image_generation"]:
+             loop = asyncio.get_running_loop()
+@@ -130,5 +141,7 @@
              image_size = image_size_from_data(data)
  
 -            if cfg["use_image_generation"]:
@@ -180,8 +183,12 @@
 +            elif cfg["use_image_generation"]:
                  generation_utils.assert_not_local_openai_image_model(
                      self.model_name,
-                     route_name="visualizer image generation",
-@@ -165,6 +173,8 @@
+@@ -162,8 +175,12 @@
+             # Post-process based on task type
+             if cfg["use_image_generation"]:
++                if cloud.active():
++                    cloud.checkpoint(data, response_list[0])
+                 # Convert PNG to JPG
                  converted_jpg = await asyncio.to_thread(
                      image_utils.convert_png_b64_to_jpg_b64, response_list[0]
                  )
@@ -189,7 +196,13 @@
 +                    raise ValueError("Invalid cloud image")
                  if converted_jpg:
                      data[f"{desc_key}_base64_jpg"] = converted_jpg
-                 else:
+@@ -184,4 +201,6 @@
+                 
+                 if base64_jpg:
++                    if cloud.active():
++                        cloud.checkpoint(data, base64_jpg)
+                     data[f"{desc_key}_base64_jpg"] = base64_jpg
+         
 --- a/requirements.txt
 +++ b/requirements.txt
 @@ -1,3 +1,4 @@
@@ -235,29 +248,24 @@
                  json.dump(records, f, ensure_ascii=False, indent=4)
 --- a/skill/run.py
 +++ b/skill/run.py
-@@ -1,3 +1,4 @@
+@@ -1,2 +1,3 @@
 +# Modified by OpenH3 to adapt the desktop CLI, task selection, configuration, downloads and output.
  # Copyright 2026 Google LLC
  #
- # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -21,6 +22,7 @@
- import asyncio
+@@ -22,4 +23,5 @@
  import base64
  import json
 +import os
  import shutil
  import sys
- from io import BytesIO
-@@ -193,14 +195,17 @@
-             else:
+@@ -194,5 +196,5 @@
                  from huggingface_hub import hf_hub_download
                  path = hf_hub_download(
 -                    _PREPARE_REPO_ID, fname, repo_type="dataset", revision=revision
 +                    _PREPARE_REPO_ID, fname, repo_type="dataset", revision=revision, token=False
                  )
              rows = pq.read_table(path).to_pylist()
-             records = []
-             for r in rows:
+@@ -201,5 +203,8 @@
                  img = r.get("image") or {}
                  if img.get("bytes"):
 -                    (task_dir / r["path_to_gt_image"]).write_bytes(img["bytes"])
@@ -267,9 +275,7 @@
 +                    target.write_bytes(img["bytes"])
                  records.append(
                      _vendored_diagram_record(r)
-                     if task == "diagram"
-@@ -238,12 +243,11 @@
-         raise
+@@ -239,10 +244,9 @@
  
  
 -def extract_final_image_b64(result: dict, exp_mode: str) -> str | None:
@@ -281,9 +287,7 @@
 -    task_name = "diagram"
      prefix = f"target_{task_name}"
  
-     # Highest available critic image, including rounds past the old 0–3 cap.
-@@ -260,9 +264,72 @@
-     return result.get(key)
+@@ -261,7 +265,70 @@
  
  
 +def configure_runtime(args):
@@ -342,7 +346,7 @@
 +        raise SystemExit("Specify positive candidates and non-negative critic rounds.")
 +    if args.cloud_pipe:
 +        from skill import cloud
-+        args.content, args.caption = cloud.start()
++        args.content, args.caption = cloud.start(args.output)
 +        args.main_model_name = args.image_gen_model_name = "openh3-cloud"
 +    if args.caption_file:
 +        args.caption = Path(args.caption_file).read_text(encoding="utf-8-sig").strip()
@@ -356,9 +360,7 @@
 +        ensure_dataset(args.task)
  
      # Late imports so env is ready
-     from agents.planner_agent import PlannerAgent
-@@ -275,18 +342,11 @@
-     from utils import config
+@@ -276,16 +343,9 @@
      from utils.paperviz_processor import PaperVizProcessor
  
 -    # Read content from file if --content-file is given
@@ -376,18 +378,17 @@
 +        task_name=args.task,
          exp_mode=exp_mode,
          retrieval_setting=args.retrieval_setting,
-         planner_metaphor=args.planner_metaphor,
-@@ -323,7 +383,7 @@
-     # Process (parallel when multiple candidates)
+@@ -324,6 +384,8 @@
      results = []
      async for result_data in processor.process_queries_batch(
 -        data_list, max_concurrent=num_candidates, do_eval=False
 +        data_list, max_concurrent=1 if args.cloud_pipe else num_candidates, do_eval=False
      ):
++        if args.cloud_pipe and "candidate_error" in result_data:
++            raise SystemExit("Cloud candidate failed. Do not retry automatically.")
          results.append(result_data)
  
-@@ -338,16 +398,22 @@
-     output_path.parent.mkdir(parents=True, exist_ok=True)
+@@ -339,6 +401,7 @@
  
      saved_paths = []
 +    saved_indexes = []
@@ -396,8 +397,7 @@
 +        b64 = extract_final_image_b64(result, exp_mode, args.task)
          if not b64:
              print(f"WARNING: No image produced for candidate {idx}.", file=sys.stderr)
-             continue
- 
+@@ -347,6 +410,11 @@
          if "," in b64:
              b64 = b64.split(",")[1]
 -        image_data = base64.b64decode(b64)
@@ -411,9 +411,7 @@
 +            continue
  
          if num_candidates == 1:
-             save_path = output_path
-@@ -356,9 +422,17 @@
-             suffix = output_path.suffix or ".png"
+@@ -357,7 +425,15 @@
              save_path = output_path.parent / f"{stem}_{idx}{suffix}"
  
 -        img.save(str(save_path), format="PNG")
@@ -430,9 +428,7 @@
 +        cloud.finish(saved_indexes)
      for p in saved_paths:
          print(p)
- 
-@@ -372,8 +446,12 @@
-                         help="Method section text to visualize")
+@@ -373,6 +449,10 @@
      parser.add_argument("--content-file", type=str, default="",
                          help="Path to a file containing the method section text")
 -    parser.add_argument("--caption", type=str, required=True,
@@ -445,9 +441,7 @@
 +                        help="Allow local execution of generated plot code without a sandbox")
      parser.add_argument("--task", type=str, default="diagram",
                          choices=["diagram", "plot"],
-                         help="Task type: diagram or plot")
-@@ -387,19 +465,19 @@
-                         help="Target figure width. Selects the provider image-size "
+@@ -388,8 +468,8 @@
                               "tier (see FIGURE_SIZE_TO_IMAGE_SIZE). Omitted, the "
                               "provider default applies, as before.")
 -    parser.add_argument("--max-critic-rounds", type=int, default=3,
@@ -460,8 +454,7 @@
 +                        help="Number of candidates to generate (default: 1)")
      parser.add_argument("--retrieval-setting", type=str, default="auto",
                          choices=["auto", "manual", "random", "none"],
-                         help="Retrieval mode: auto (VLM selects refs), manual, random, or none (default: auto)")
-     parser.add_argument("--planner-metaphor", action="store_true",
+@@ -398,7 +478,7 @@
                          help="Enable diagram-only Planner visual-metaphor discovery before detailed description output")
      parser.add_argument("--main-model-name", type=str, default="",
 -                        help="Main model name for VLM agents (default: from config, currently gemini-3.1-pro-preview)")
@@ -471,9 +464,7 @@
 +                        help="Model name for image generation (default: from config)")
      parser.add_argument("--exp-mode", type=str, default="demo_full",
                          choices=["demo_full", "demo_planner_critic"],
-                         help="Pipeline mode: demo_full (Retriever+Planner+Stylist+Visualizer+Critic) or demo_planner_critic (Retriever+Planner+Visualizer+Critic, no Stylist) (default: demo_full)")
-@@ -408,8 +486,14 @@
- 
+@@ -409,6 +489,12 @@
  
  def main():
 +    for stream in (sys.stdout, sys.stderr):
@@ -487,7 +478,6 @@
 +        raise SystemExit(f"PaperBanana failed ({type(exc).__name__}).") from None
  
  
- if __name__ == "__main__":
 --- a/utils/generation_utils.py
 +++ b/utils/generation_utils.py
 @@ -1,3 +1,4 @@
@@ -815,13 +805,11 @@
          tasks = []
 --- a/utils/plot_execution.py
 +++ b/utils/plot_execution.py
-@@ -1,3 +1,4 @@
+@@ -1,2 +1,3 @@
 +# Modified by OpenH3 to limit plot worker diagnostics.
  # Copyright 2026 Google LLC
  #
- # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -45,8 +46,11 @@
-     plt.rcdefaults()
+@@ -46,6 +47,9 @@
  
      try:
 -        exec_globals = {}
@@ -833,13 +821,11 @@
 +            exec(code_clean, {})
  
          if not plt.get_fignums():
-             return None
-@@ -57,7 +61,7 @@
-         return base64.b64encode(buf.read()).decode("utf-8")
+@@ -58,5 +62,6 @@
  
      except Exception as exc:
 -        print(f"Error executing plot code: {exc}")
-+        print(f"Error executing plot code ({type(exc).__name__}).")
++        import sys
++        print(f"Error executing plot code ({type(exc).__name__}).", file=sys.stderr)
          return None
  
-     finally:

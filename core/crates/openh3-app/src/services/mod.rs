@@ -415,7 +415,8 @@ impl AppServices {
         );
         let cloud_account_limiter = Arc::new(openh3_auth::RateLimiter::authenticated_action());
         let paperbanana = paperbanana::desktop_factory(
-            local && config.cloud_account.capability.is_some(),
+            local,
+            config.cloud_account.capability.clone(),
             cloud_account.clone(),
             conversation_repo.clone(),
             cloud_account_limiter.clone(),
