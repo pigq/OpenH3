@@ -85,6 +85,14 @@ class CloudTests(unittest.TestCase):
                     image.verify()
                 (self.output.parent / "draft_0.png").unlink()
 
+    def test_batch_failure_stops_before_next_paid_candidate(self):
+        result, calls = self.invoke(["plan", "style", self.png, "invalid", "plan2", "style2", self.png],
+                                    extra=("--retrieval-setting", "none", "--num-candidates", "10"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c["kind"] for c in calls], ["text", "text", "image", "text"])
+        self.assertTrue((self.output.parent / "draft_0.png").is_file())
+        self.assertFalse((self.output.parent / "draft_1.png").exists())
+
     def test_plot_failed_render_does_not_regenerate_old_description(self):
         revise = json.dumps({"critic_suggestions": "fix code", "revised_description": "revised specification"})
         code = "import matplotlib.pyplot as plt\nplt.bar(['A','B'],[2,5])"

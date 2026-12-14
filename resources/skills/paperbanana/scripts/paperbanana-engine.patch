@@ -762,13 +762,11 @@
  
 --- a/utils/paperviz_processor.py
 +++ b/utils/paperviz_processor.py
-@@ -1,3 +1,4 @@
+@@ -1,2 +1,3 @@
 +# Modified by OpenH3 to isolate candidate failures.
  # Copyright 2026 Google LLC
  #
- # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -513,9 +514,8 @@
-         exp_mode = self.exp_config.exp_mode
+@@ -514,7 +515,6 @@
          retrieval_setting = self.exp_config.retrieval_setting
          needs_retrieval = exp_mode not in ("vanilla", "dev_polish", "dev_retriever")
 -        # Stage lists follow each candidate's own max_critic_rounds. A failure
@@ -778,8 +776,19 @@
 +        # exceptions are reported independently so completed images survive.
          tracker = None
          if progress_callback is not None:
-             tracker = ProgressTracker.from_batch(
-@@ -545,12 +545,17 @@
+@@ -543,13 +543,28 @@
+                     tracker.complete_stage(index, "Retriever")
+ 
++        from skill import cloud
++        if cloud.active():
++            # The consumer must accept this result before the next paid job
++            # starts. A semaphore alone wakes a queued task on failure.
++            for index, doc in enumerate(data_list):
++                yield await self.process_single_query(
++                    doc, do_eval=do_eval, progress_tracker=tracker, progress_candidate_id=index,
++                )
++            return
++
          semaphore = asyncio.Semaphore(max_concurrent)
          async def process_with_semaphore(index, doc):
              async with semaphore:
@@ -802,7 +811,6 @@
 +                    return {"filename": doc.get("filename"), "candidate_error": type(exc).__name__}
  
          # Create all tasks
-         tasks = []
 --- a/utils/plot_execution.py
 +++ b/utils/plot_execution.py
 @@ -1,2 +1,3 @@
