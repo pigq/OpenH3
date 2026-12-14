@@ -15,6 +15,24 @@ BUNDLE = Path(__file__).resolve().parent.parent
 DIRECTORIES = ("agents/", "utils/", "prompts/", "style_guides/", "skill/")
 FILES = ("scripts/prepare_bench.py", "requirements.txt", "LICENSE", "NOTICE", "README.md")
 EXCLUDED = ("skill/SKILL.md", "skill/clawhub.json")
+# Removed from README.md at the project owner's request: the disclaimer and acknowledgments.
+README_SECTIONS = (("\n## Community Supports\n", "\n## License\n"), ("\n## Disclaimer\n", "\n## Star History\n"))
+README_TEXT = (
+    " Many thanks to the Hugging Face team for their support.",
+    "- **2026-03-11**: Added Contributors section with all-contributors bot support.\n",
+)
+
+
+def owner_readme(content):
+    for heading, following in README_SECTIONS:
+        start = content.index(heading.encode()) + 1
+        end = content.index(following.encode(), start) + 1
+        content = content[:start] + content[end:]
+    for text in README_TEXT:
+        if text.encode() not in content:
+            raise SystemExit(f"README text not found: {text.strip()}")
+        content = content.replace(text.encode(), b"")
+    return content
 
 
 def prepare(upstream, verify):
@@ -30,10 +48,7 @@ def prepare(upstream, verify):
         for name in selected:
             content = subprocess.check_output(["git", "-C", str(upstream), "show", f"{COMMIT}:{name}"])
             if name == "README.md":
-                # OpenH3 removes only this section at the project owner's request.
-                start = content.index(b"\n## Disclaimer\n") + 1
-                end = content.index(b"\n## Star History\n", start) + 1
-                content = content[:start] + content[end:]
+                content = owner_readme(content)
             target = stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)

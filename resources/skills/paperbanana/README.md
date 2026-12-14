@@ -17,11 +17,10 @@ This repository forked the content of that repo and aims to keep evolving toward
 ## Latest News
 - **2026-09-23**: 🎉 Congratulations to [Xueqing Wu](https://x.com/xueqing_w) on releasing **PaperBanana-Interact**, a follow-up to PaperBanana that makes figure generation a multi-turn conversation, so you can iteratively refine figures with feedback. Check out the [paper](https://arxiv.org/abs/2608.30241), [code](https://github.com/shirley-wu/PaperBanana-Interact), [data](https://huggingface.co/datasets/xqwu/MTPaperBananaBench), [demo](https://huggingface.co/spaces/xqwu/pb-interact-demo) and [project page](https://shirley-wu.github.io/PaperBanana-Interact).
 - **2026-04-30**: PaperBanana was accepted to ICML 2026 as a Spotlight.
-- **2026-03-24**: PaperBanana is now [hosted on Hugging Face Spaces](https://huggingface.co/spaces/dwzhu/PaperBanana). Many thanks to the Hugging Face team for their support.
+- **2026-03-24**: PaperBanana is now [hosted on Hugging Face Spaces](https://huggingface.co/spaces/dwzhu/PaperBanana).
 - **2026-03-11**: Published PaperBanana as a [ClawHub skill](https://clawhub.ai/skills/paperbanana) — install with `clawhub install paperbanana`.
 - **2026-03-11**: Added model selection to Streamlit UI — now supports choosing both Main Model (VLM) and Image Generation Model, with preset options and custom input.
 - **2026-03-11**: Added OpenRouter support — use models from OpenAI, Anthropic, and other providers via a unified API.
-- **2026-03-11**: Added Contributors section with all-contributors bot support.
 
 ## TODO List
 - [ ] Add support for using manually selected examples. Provide **a** user-friendly interface.
@@ -244,84 +243,6 @@ streamlit run visualize/show_referenced_eval.py
 - **Evaluation Framework**: Built-in evaluation against ground truth with multiple metrics
 - **Async Processing**: Efficient batch processing with configurable concurrency
 
-
-## Community Supports
-Around the release of this repo, we noticed several community efforts to reproduce this work. These efforts introduce unique perspectives that we find incredibly valuable. We highly recommend checking out these excellent contributions: (welcome to add if we missed something):
-- https://github.com/llmsresearch/paperbanana
-- https://github.com/efradeca/freepaperbanana
-- https://github.com/elpsykongloo/PaperBanana-Pro — PaperBanana-Pro: a continuously updated Chinese-enhanced version with a more stable pipeline & more user-friendly experience
-
-Additionally, alongside the development of this method, many other works have been exploring the same topic of automated academic illustration generation—some even enabling editable generated figures. Their contributions are essential to the ecosystem and are well worth your attention (likewise, welcome to add):
-- https://github.com/ResearAI/AutoFigure-Edit
-- https://github.com/OpenDCAI/Paper2Any
-- https://github.com/BIT-DataLab/Edit-Banana
-
-Overall, we are encouraged that the fundamental capabilities of current models have brought us much closer to solving the problem of automated academic illustration generation. With the community's continued efforts, we believe that in the near future we will have high-quality automated drawing tools to accelerate academic research iteration and visual communication.
-
-We warmly welcome community contributions to make PaperBanana even better!
-
-## Contributors
-
-Thanks to all contributors who helped improve PaperBanana, whether through code, bug reports, ideas, or feedback!
-
-<!-- ALL-CONTRIBUTORS-LIST:START -->
-<!-- prettier-ignore-start -->
-<!-- markdownlint-disable -->
-<table>
-  <tbody>
-    <tr>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/dwzhu-pku"><img src="https://github.com/dwzhu-pku.png?size=100" width="100px" height="100px" alt="Dawei Zhu"/><br /><sub><b>Dawei Zhu</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=dwzhu-pku" title="Code">💻</a> <a href="#ideas-dwzhu-pku" title="Ideas, Planning, & Feedback">🤔</a> <a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=dwzhu-pku" title="Documentation">📖</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/lemon-prog123"><img src="https://github.com/lemon-prog123.png?size=100" width="100px" height="100px" alt="lemon-prog123"/><br /><sub><b>lemon-prog123</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=lemon-prog123" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/memray"><img src="https://github.com/memray.png?size=100" width="100px" height="100px" alt="memray"/><br /><sub><b>memray</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=memray" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/elpsykongloo"><img src="https://github.com/elpsykongloo.png?size=100" width="100px" height="100px" alt="elpsykongloo"/><br /><sub><b>elpsykongloo</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3Aelpsykongloo" title="Bug reports">🐛</a> <a href="#ideas-elpsykongloo" title="Ideas, Planning, & Feedback">🤔</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/weathon"><img src="https://github.com/weathon.png?size=100" width="100px" height="100px" alt="weathon"/><br /><sub><b>weathon</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3Aweathon" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/arashabadi"><img src="https://github.com/arashabadi.png?size=100" width="100px" height="100px" alt="arashabadi"/><br /><sub><b>arashabadi</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=arashabadi" title="Code">💻</a></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/Ludobico"><img src="https://github.com/Ludobico.png?size=100" width="100px" height="100px" alt="Ludobico"/><br /><sub><b>Ludobico</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=Ludobico" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/haosenwang1018"><img src="https://github.com/haosenwang1018.png?size=100" width="100px" height="100px" alt="haosenwang1018"/><br /><sub><b>haosenwang1018</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=haosenwang1018" title="Code">💻</a> <a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3Ahaosenwang1018" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/stuinfla"><img src="https://github.com/stuinfla.png?size=100" width="100px" height="100px" alt="stuinfla"/><br /><sub><b>stuinfla</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=stuinfla" title="Code">💻</a> <a href="#ideas-stuinfla" title="Ideas, Planning, & Feedback">🤔</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/ReturnYG"><img src="https://github.com/ReturnYG.png?size=100" width="100px" height="100px" alt="ReturnYG"/><br /><sub><b>ReturnYG</b></sub></a><br /><a href="#ideas-ReturnYG" title="Ideas, Planning, & Feedback">🤔</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/Mylszd"><img src="https://github.com/Mylszd.png?size=100" width="100px" height="100px" alt="Mylszd"/><br /><sub><b>Mylszd</b></sub></a><br /><a href="#ideas-Mylszd" title="Ideas, Planning, & Feedback">🤔</a> <a href="#tool-Mylszd" title="Tools">🔧</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/NielsRogge"><img src="https://github.com/NielsRogge.png?size=100" width="100px" height="100px" alt="NielsRogge"/><br /><sub><b>NielsRogge</b></sub></a><br /><a href="#ideas-NielsRogge" title="Ideas, Planning, & Feedback">🤔</a></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/MinyuChan-vem"><img src="https://github.com/MinyuChan-vem.png?size=100" width="100px" height="100px" alt="MinyuChan-vem"/><br /><sub><b>MinyuChan-vem</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3AMinyuChan-vem" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/catallactics"><img src="https://avatars.githubusercontent.com/u/223395626?v=4&size=100" width="100px" height="100px" alt="catallactics"/><br /><sub><b>catallactics</b></sub></a><br /><a href="#ideas-catallactics" title="Ideas, Planning, & Feedback">🤔</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/ruiguo-bio"><img src="https://avatars.githubusercontent.com/u/20548903?v=4&size=100" width="100px" height="100px" alt="Rui Guo"/><br /><sub><b>Rui Guo</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3Aruiguo-bio" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/YXDBright"><img src="https://avatars.githubusercontent.com/u/144319486?v=4&size=100" width="100px" height="100px" alt="YXDBright"/><br /><sub><b>YXDBright</b></sub></a><br /><a href="#ideas-YXDBright" title="Ideas, Planning, & Feedback">🤔</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="http://sites.google.com/view/yiming-shen"><img src="https://avatars.githubusercontent.com/u/89332218?v=4&size=100" width="100px" height="100px" alt="Yiming Shen"/><br /><sub><b>Yiming Shen</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=shenyimings" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/blessonism"><img src="https://avatars.githubusercontent.com/u/87158944?v=4&size=100" width="100px" height="100px" alt="Edom"/><br /><sub><b>Edom</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=blessonism" title="Code">💻</a></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/issyuNaN"><img src="https://avatars.githubusercontent.com/u/167730146?v=4&size=100" width="100px" height="100px" alt="issyuNaN"/><br /><sub><b>issyuNaN</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3AissyuNaN" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="http://tsingloong.xyz"><img src="https://avatars.githubusercontent.com/u/78492333?v=4&size=100" width="100px" height="100px" alt="Tsing_loong"/><br /><sub><b>Tsing_loong</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=Tsingloong611" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/onepercentLI"><img src="https://avatars.githubusercontent.com/u/17852986?v=4&size=100" width="100px" height="100px" alt="LiJingfei"/><br /><sub><b>LiJingfei</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3AonepercentLI" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/Konjac-XZ"><img src="https://avatars.githubusercontent.com/u/71483384?v=4&size=100" width="100px" height="100px" alt="Konjac-XZ"/><br /><sub><b>Konjac-XZ</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3AKonjac-XZ" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://www.linkedin.com/in/trent-leslie/"><img src="https://avatars.githubusercontent.com/u/1095657?v=4&size=100" width="100px" height="100px" alt="trentleslie"/><br /><sub><b>trentleslie</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=trentleslie" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/jdotc1"><img src="https://avatars.githubusercontent.com/u/138259519?v=4&size=100" width="100px" height="100px" alt="Jeff"/><br /><sub><b>Jeff</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=jdotc1" title="Code">💻</a></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/XiaoHuo888-hue"><img src="https://avatars.githubusercontent.com/u/315183888?v=4&size=100" width="100px" height="100px" alt="XiaoHuo888-hue"/><br /><sub><b>XiaoHuo888-hue</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=XiaoHuo888-hue" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/binyangzhu000-sudo"><img src="https://avatars.githubusercontent.com/u/224954946?v=4&size=100" width="100px" height="100px" alt="nb213"/><br /><sub><b>nb213</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=binyangzhu000-sudo" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/tjndr"><img src="https://avatars.githubusercontent.com/u/12607177?v=4&size=100" width="100px" height="100px" alt="Tejinder Singh"/><br /><sub><b>Tejinder Singh</b></sub></a><br /><a href="#ideas-tjndr" title="Ideas, Planning, & Feedback">🤔</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://camwolford.github.io/"><img src="https://avatars.githubusercontent.com/u/140654638?v=4&size=100" width="100px" height="100px" alt="Campbell Wolford"/><br /><sub><b>Campbell Wolford</b></sub></a><br /><a href="#ideas-camwolford" title="Ideas, Planning, & Feedback">🤔</a> <a href="https://github.com/dwzhu-pku/PaperBanana/issues?q=author%3Acamwolford" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/serendipityshe"><img src="https://avatars.githubusercontent.com/u/144142961?v=4&size=100" width="100px" height="100px" alt="serendipityshe"/><br /><sub><b>serendipityshe</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=serendipityshe" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/noking-xdj"><img src="https://avatars.githubusercontent.com/u/54163745?v=4&size=100" width="100px" height="100px" alt="NoKing"/><br /><sub><b>NoKing</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=noking-xdj" title="Code">💻</a></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/DennyHo0917"><img src="https://avatars.githubusercontent.com/u/149746199?v=4&size=100" width="100px" height="100px" alt="DennyHo0917"/><br /><sub><b>DennyHo0917</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=DennyHo0917" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/heydryft"><img src="https://avatars.githubusercontent.com/u/48842933?v=4&size=100" width="100px" height="100px" alt="Nirupam Bhowmick"/><br /><sub><b>Nirupam Bhowmick</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=heydryft" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://cloudgpu.app"><img src="https://avatars.githubusercontent.com/u/129925370?v=4&size=100" width="100px" height="100px" alt="CloudGPU"/><br /><sub><b>CloudGPU</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=mrhy7176" title="Code">💻</a></td>
-      <td align="center" valign="top" width="16.66%"><a href="https://github.com/prodmanpd"><img src="https://avatars.githubusercontent.com/u/63293651?v=4&size=100" width="100px" height="100px" alt="Prodman Devokadev"/><br /><sub><b>Prodman Devokadev</b></sub></a><br /><a href="https://github.com/dwzhu-pku/PaperBanana/commits?author=prodmanpd" title="Code">💻</a></td>
-    </tr>
-  </tbody>
-</table>
-
-<!-- markdownlint-restore -->
-<!-- prettier-ignore-end -->
-
-<!-- ALL-CONTRIBUTORS-LIST:END -->
 
 ## License
 Apache-2.0
