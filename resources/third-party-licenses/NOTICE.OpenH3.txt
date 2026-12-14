@@ -16,7 +16,7 @@ Fixed runtime and node evidence shipped beside this file
   https://github.com/dwzhu-pku/PaperBanana/tree/9ceea039be86dd40294361856a4b7bf097d9e2b7
   The installed skills/paperbanana directory contains the upstream LICENSE
   and the engine changes in scripts/paperbanana-engine.patch.
-  README.md modified: Disclaimer section removed at the project owner's request
+  README.md modified: Disclaimer and acknowledgments removed at the project owner's request
   by scripts/prepare_bundle.py. No upstream NOTICE was present.
   The optional PaperBananaBench dataset is not bundled.
 - ComfyUI v0.35.0: LICENSE.ComfyUI-v0.35.0-LICENSE (GPL-3.0).

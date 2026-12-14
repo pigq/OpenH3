@@ -47,6 +47,6 @@ python resources/skills/paperbanana/scripts/prepare_bundle.py --upstream <固定
 
 模型调用失败时云端流程立即停止。候选在本地处理时失败会跳过该候选，全部无图时退出码非零。
 
-取消时需终止运行进程树。引擎附带 Apache-2.0 许可。[上游 README](https://github.com/dwzhu-pku/PaperBanana/blob/9ceea039be86dd40294361856a4b7bf097d9e2b7/README.md#disclaimer) 另有专利和商业使用声明，商业使用或分发前须核查授权。
+取消时需终止运行进程树。引擎附带 Apache-2.0 许可。
 
 回滚时移除资源包、初始化迁移条目与内置助手并重新构建。用户可在客户端移除 `paperbanana` Skill，随后删除用户数据目录中的 `paperbanana`；删除前自行保留配置与需要的结果。
