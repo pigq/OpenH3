@@ -330,6 +330,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("paper-figures {locale} rule should be embedded"));
             let text = std::str::from_utf8(&bytes).unwrap();
             assert!(text.contains("paperbanana"), "{locale} rule must name the bound skill");
+            for required in ["openh3_paperbanana", "gpt-6.1-sol", "nano-banana-2"] {
+                assert!(text.contains(required), "{locale} is missing {required}");
+            }
         }
     }
 

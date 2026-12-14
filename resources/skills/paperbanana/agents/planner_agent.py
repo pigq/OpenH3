@@ -80,6 +80,9 @@ class PlannerAgent(BaseAgent):
                 id_to_item = {item["id"]: item for item in candidate_pool}
                 examples = [id_to_item[ref_id] for ref_id in retrieved_ids if ref_id in id_to_item]
         
+        from skill import cloud
+        if cloud.active():
+            examples = cloud.planner_examples(examples, data)
         user_prompt = ""
         for idx, item in enumerate(examples):
             user_prompt += f"Example {idx+1}:\n"
@@ -97,9 +100,15 @@ class PlannerAgent(BaseAgent):
             image_root = self.exp_config.work_dir / "data" / "PaperBananaBench" / cfg["task_name"] / "images"
             if image_path.resolve().parent != image_root.resolve():
                 raise ValueError("Invalid reference image path")
+            if cloud.active() and (cfg["task_name"] == "plot" or idx >= cloud.max_refs()):
+                user_prompt = ""
+                continue
             with open(image_path, "rb") as f:
                 ref_image_base64 = base64.b64encode(f.read()).decode("utf-8")
-            content_list.append({"type": "image", "image_base64": ref_image_base64})
+            if cloud.active():
+                data.setdefault("style_references", []).append(cloud.reference(ref_image_base64))
+            else:
+                content_list.append({"type": "image", "image_base64": ref_image_base64})
             user_prompt = ""
 
         user_prompt += f"Now, based on the following {cfg['content_label'].lower()} and {cfg['visual_intent_label'].lower()}, provide a detailed description for the figure to be generated.\n"

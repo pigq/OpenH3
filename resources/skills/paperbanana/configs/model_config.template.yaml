@@ -13,15 +13,15 @@
 # limitations under the License.
 
 # Modified by OpenH3 for separate text and image gateway routes.
-# Credentials belong only in the writable user-data copy of model_config.yaml.
+# Optional manual CLI only. The desktop account tool ignores these keys, URLs and model defaults.
 defaults:
   main_model_name: 'local/gpt-6.1-sol'
-  image_gen_model_name: 'images/nano-banana-3'
+  image_gen_model_name: 'images/nano-banana-2'
 
 api_keys:
-  local_openai_api_key: '<文本令牌>' # Text token: default group.
-  openai_api_key: '<生图令牌>' # Image token: 主流生图 group.
-  google_api_key: '<生图令牌>' # Same image token, Gemini native endpoint.
+  local_openai_api_key: '' # Text token: default group.
+  openai_api_key: '' # Image token: 主流生图 group.
+  google_api_key: '' # Same image token, Gemini native endpoint.
   openrouter_api_key: ''
   orcarouter_api_key: ''
 

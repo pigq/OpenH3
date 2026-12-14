@@ -278,6 +278,14 @@ def configure_runtime(args):
         if key.upper() not in keep:
             os.environ.pop(key, None)
 
+    if args.cloud_pipe:
+        # Only the public benchmark mirror preference applies to cloud runs.
+        try:
+            config = yaml.safe_load((PROJECT_ROOT / "configs/model_config.yaml").read_text(encoding="utf-8-sig"))
+            mirror = config.get("data", {}).get("hf_endpoint", "https://hf-mirror.com")
+            return mirror if isinstance(mirror, str) else "https://hf-mirror.com"
+        except (OSError, UnicodeError, AttributeError, yaml.YAMLError):
+            return "https://hf-mirror.com"
     ensure_model_config()
     path = PROJECT_ROOT / "configs" / "model_config.yaml"
     try:
@@ -300,7 +308,7 @@ def configure_runtime(args):
                 raise ValueError
         return cfg.get("data", {}).get("hf_endpoint", "")
     except (OSError, UnicodeError, AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
-        raise SystemExit("Check model_config.yaml, model routes, gateway URLs and required tokens.") from None
+        raise SystemExit("For cloud generation, sign in to OpenH3 and use Paper Figures. Manual CLI only: check model_config.yaml, routes and keys.") from None
 
 
 async def run(args):
@@ -308,10 +316,14 @@ async def run(args):
         raise SystemExit("Plots run generated Python locally without a sandbox. Consent requires --allow-plot-code.")
     if args.num_candidates < 1 or args.max_critic_rounds < 0:
         raise SystemExit("Specify positive candidates and non-negative critic rounds.")
+    if args.cloud_pipe:
+        from skill import cloud
+        args.content, args.caption = cloud.start(args.output)
+        args.main_model_name = args.image_gen_model_name = "openh3-cloud"
     if args.caption_file:
         args.caption = Path(args.caption_file).read_text(encoding="utf-8-sig").strip()
     content = Path(args.content_file).read_text(encoding="utf-8-sig") if args.content_file else args.content
-    if not args.caption.strip() or not content.strip():
+    if not args.caption or not args.caption.strip() or not content.strip():
         raise SystemExit("A caption and content are required.")
     hf_endpoint = configure_runtime(args)
     if hf_endpoint:
@@ -371,8 +383,10 @@ async def run(args):
     # Process (parallel when multiple candidates)
     results = []
     async for result_data in processor.process_queries_batch(
-        data_list, max_concurrent=num_candidates, do_eval=False
+        data_list, max_concurrent=1 if args.cloud_pipe else num_candidates, do_eval=False
     ):
+        if args.cloud_pipe and "candidate_error" in result_data:
+            raise SystemExit("Cloud candidate failed. Do not retry automatically.")
         results.append(result_data)
 
     if not results:
@@ -386,6 +400,7 @@ async def run(args):
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     saved_paths = []
+    saved_indexes = []
     for idx, result in enumerate(results):
         b64 = extract_final_image_b64(result, exp_mode, args.task)
         if not b64:
@@ -409,13 +424,17 @@ async def run(args):
             suffix = output_path.suffix or ".png"
             save_path = output_path.parent / f"{stem}_{idx}{suffix}"
 
-        img.save(str(save_path), format="PNG")
+        with save_path.open("xb" if args.cloud_pipe else "wb") as output:
+            img.save(output, format="PNG")
+        saved_indexes.append(idx)
         saved_paths.append(str(save_path))
 
     if not saved_paths:
         print("ERROR: No candidate produced an image.", file=sys.stderr)
         sys.exit(1)
 
+    if args.cloud_pipe:
+        cloud.finish(saved_indexes)
     for p in saved_paths:
         print(p)
 
@@ -429,7 +448,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Method section text to visualize")
     parser.add_argument("--content-file", type=str, default="",
                         help="Path to a file containing the method section text")
-    caption = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--cloud-pipe", action="store_true", help=argparse.SUPPRESS)
+    caption = parser.add_mutually_exclusive_group()
     caption.add_argument("--caption", type=str, help="Figure caption / visual intent")
     caption.add_argument("--caption-file", type=str, help="UTF-8 file containing the caption")
     parser.add_argument("--allow-plot-code", action="store_true",
@@ -447,10 +467,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Target figure width. Selects the provider image-size "
                              "tier (see FIGURE_SIZE_TO_IMAGE_SIZE). Omitted, the "
                              "provider default applies, as before.")
-    parser.add_argument("--max-critic-rounds", type=int, default=3,
-                        help="Max critic refinement rounds (default: 3)")
-    parser.add_argument("--num-candidates", type=int, default=10,
-                        help="Number of parallel candidates to generate (default: 10)")
+    parser.add_argument("--max-critic-rounds", type=int, default=2,
+                        help="Max critic refinement rounds (default: 2)")
+    parser.add_argument("--num-candidates", type=int, default=1,
+                        help="Number of candidates to generate (default: 1)")
     parser.add_argument("--retrieval-setting", type=str, default="auto",
                         choices=["auto", "manual", "random", "none"],
                         help="Retrieval mode: auto (VLM selects refs), manual, random, or none (default: auto)")

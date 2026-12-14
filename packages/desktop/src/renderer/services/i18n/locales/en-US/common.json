@@ -1,4 +1,15 @@
 {
+  "paperApproval": {
+    "diagram": "Generate a diagram using your cloud balance?",
+    "plot": "Pay for a plot and run generated Python?",
+    "input": "OpenH3 will send your input ({{bytes}} bytes) and reference material to cloud models. Up to {{texts}} text calls to {{text}}.",
+    "images": "Up to {{images}} image calls to {{image}}.",
+    "price": "Estimated USD {{amount}} per image request.",
+    "starting": "Image requests start at USD {{amount}} each.",
+    "code": "Python code written by the model will run on this computer with your permissions and no sandbox. It can access your files and the network.",
+    "billing": "Text is billed separately. Actual usage determines the charge. Cancel if you did not request this run.",
+    "allow": "Allow once"
+  },
   "send": "Send",
   "cancel": "Cancel",
   "save": "Save",

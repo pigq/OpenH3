@@ -61,7 +61,8 @@ def execute_plot_code_worker(code_text: str, dpi: int = 300) -> Optional[str]:
         return base64.b64encode(buf.read()).decode("utf-8")
 
     except Exception as exc:
-        print(f"Error executing plot code ({type(exc).__name__}).")
+        import sys
+        print(f"Error executing plot code ({type(exc).__name__}).", file=sys.stderr)
         return None
 
     finally:

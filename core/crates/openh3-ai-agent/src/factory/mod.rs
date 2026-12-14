@@ -1,4 +1,5 @@
 pub mod acp_assembler;
+pub mod paperbanana;
 
 mod acp;
 mod acp_launch_policy;
@@ -25,6 +26,7 @@ use crate::types::BuildTaskOptions;
 
 /// Dependencies needed by the agent factory to construct agents.
 pub struct AgentFactoryDeps {
+    pub paperbanana: Option<Arc<dyn paperbanana::PaperBananaFactory>>,
     pub approvals: Option<Arc<crate::approval::UserApprovalService>>,
     /// Trusted account-domain adapter assembled by AppServices. None fails closed for managed rows.
     pub managed_credentials: Option<Arc<dyn crate::services::managed::ManagedCredentialResolver>>,

@@ -542,6 +542,16 @@ class PaperVizProcessor:
                 for index in range(len(data_list)):
                     tracker.complete_stage(index, "Retriever")
 
+        from skill import cloud
+        if cloud.active():
+            # The consumer must accept this result before the next paid job
+            # starts. A semaphore alone wakes a queued task on failure.
+            for index, doc in enumerate(data_list):
+                yield await self.process_single_query(
+                    doc, do_eval=do_eval, progress_tracker=tracker, progress_candidate_id=index,
+                )
+            return
+
         semaphore = asyncio.Semaphore(max_concurrent)
         async def process_with_semaphore(index, doc):
             async with semaphore:

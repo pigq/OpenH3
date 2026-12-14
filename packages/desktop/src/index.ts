@@ -16,7 +16,7 @@ import { captureBackendStartupFailure, initSentry, scheduleStartupLogReport, set
 initSentry();
 
 import './process/utils/configureConsoleLog';
-import { app, BrowserWindow, ipcMain, nativeImage, powerMonitor, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, powerMonitor, session, shell } from 'electron';
 import fixPath from 'fix-path';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -43,7 +43,7 @@ import { resolveBinaryPath } from '@process/backend';
 import './process/bridge/feedbackBridge';
 import { wasLaunchedAtLogin } from '@process/bridge/applicationBridge';
 import { onLanguageChanged } from './process/bridge/systemSettingsBridge';
-import { setInitialLanguage } from '@process/services/i18n';
+import i18n, { setInitialLanguage } from '@process/services/i18n';
 import { setupApplicationMenu, setupContentContextMenus } from './process/utils/appMenu';
 
 setupContentContextMenus();
@@ -254,6 +254,29 @@ if (!isWebUIMode && !isRemoteMode)
     mediaIdentity.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
   );
 backendManager.configureCloudAccount(cloudCapability);
+backendManager.configurePaperApproval(async ({ plot, text, texts, image, images, bytes, price }) => {
+  const details = [i18n.t('common.paperApproval.input', { bytes, text, texts })];
+  if (plot) {
+    details.push(i18n.t('common.paperApproval.code'));
+  } else {
+    details.push(i18n.t('common.paperApproval.images', { image, images }));
+    if (price && price.unit !== 'second') {
+      const amount = price.usd.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+      details.push(i18n.t(price.from ? 'common.paperApproval.starting' : 'common.paperApproval.price', { amount }));
+    }
+  }
+  details.push(i18n.t('common.paperApproval.billing'));
+  const result = await dialog.showMessageBox({
+    type: 'warning',
+    message: i18n.t(plot ? 'common.paperApproval.plot' : 'common.paperApproval.diagram'),
+    detail: details.join('\n\n'),
+    buttons: [i18n.t('common.cancel'), i18n.t('common.paperApproval.allow')],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return result.response === 1;
+});
 const cloudClient = createCloudAccountClient(
   () => (backendManager.status === 'running' ? backendManager.port : 0),
   cloudCapability,

@@ -42,7 +42,8 @@ from pathlib import Path
 # Load config
 config_path = Path(__file__).parent.parent / "configs" / "model_config.yaml"
 model_config = {}
-if config_path.exists():
+from skill import cloud
+if not cloud.active() and config_path.exists():
     with open(config_path, "r", encoding="utf-8-sig") as f:
         model_config = yaml.safe_load(f) or {}
 
@@ -1393,6 +1394,8 @@ async def call_model_with_retry_async(
       2. No prefix: auto-detect based on which API key is configured.
          Priority: OpenRouter > OrcaRouter > Gemini > Anthropic > OpenAI
     """
+    if cloud.active():
+        return [cloud.text(contents, config.system_instruction)]
     # Explicit provider prefix overrides auto-detection
     local_text = _split_local_text_prefix(model_name)
     local_text_client = None

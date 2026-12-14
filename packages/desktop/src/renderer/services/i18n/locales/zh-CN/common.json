@@ -1,4 +1,15 @@
 {
+  "paperApproval": {
+    "diagram": "使用云账号余额生成方法图？",
+    "plot": "付费生成统计图并运行模型生成的 Python 代码？",
+    "input": "OpenH3 会将输入内容（{{bytes}} 字节）和参考资料发送给云端模型。文字模型 {{text}} 最多调用 {{texts}} 次。",
+    "images": "生图模型 {{image}} 最多调用 {{images}} 次。",
+    "price": "每次生图预估 {{amount}} 美元。",
+    "starting": "每次生图 {{amount}} 美元起。",
+    "code": "模型生成的 Python 代码将在本机以你的权限运行，没有沙箱保护，可以访问文件和网络。",
+    "billing": "文字费用单独计算，最终按实际用量结算。如果不是你发起的任务，请取消。",
+    "allow": "仅允许本次"
+  },
   "send": "发送",
   "cancel": "取消",
   "save": "保存",

@@ -427,6 +427,16 @@ describe('native account transport', () => {
     expect(JSON.stringify(logs.flatMap((spy) => spy.mock.calls))).not.toContain('SENTINEL');
   });
 
+  it('only passes the desktop-owned PaperBanana root into a local Core', () => {
+    vi.stubEnv('OPENH3_PAPERBANANA_ROOT', 'inherited');
+    expect(buildSpawnEnv()).not.toHaveProperty('OPENH3_PAPERBANANA_ROOT');
+    const descriptor = { port: 1234, publicKey: 'public', defaultsFile: 'markers' };
+    expect(buildSpawnEnv(undefined, undefined, undefined, descriptor, '/owned')).not.toHaveProperty(
+      'OPENH3_PAPERBANANA_ROOT'
+    );
+    expect(buildSpawnEnv(undefined, undefined, 'owned', descriptor, '/owned').OPENH3_PAPERBANANA_ROOT).toBe('/owned');
+  });
+
   it('strips inherited capability and injects only explicitly owned child configuration', () => {
     const previous = process.env.OPENH3_CLOUD_ACCOUNT_CAPABILITY;
     process.env.OPENH3_CLOUD_ACCOUNT_CAPABILITY = 'synthetic-inherited';

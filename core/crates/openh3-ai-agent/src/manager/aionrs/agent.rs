@@ -151,6 +151,15 @@ impl Drop for AionrsAgentManager {
 }
 
 impl AionrsAgentManager {
+    pub(crate) fn with_paperbanana(mut self, tool: Box<dyn aion_tools::Tool>) -> Result<Self, AgentError> {
+        let registry = self.engine.get_mut().registry_mut();
+        if registry.get(tool.name()).is_some() {
+            return Err(AgentError::internal("PaperBanana tool name conflict"));
+        }
+        registry.register(tool);
+        Ok(self)
+    }
+
     pub(crate) fn with_byok_source(mut self, owner: String, provider_id: String, provider: String) -> Self {
         self.byok_source = Some((
             owner,

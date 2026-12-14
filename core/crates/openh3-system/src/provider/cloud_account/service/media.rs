@@ -5,6 +5,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, future::Future, time::Duration};
 
+#[path = "paper_text.rs"]
+mod paper_text;
+
 #[path = "media_v2.rs"]
 mod v2;
 

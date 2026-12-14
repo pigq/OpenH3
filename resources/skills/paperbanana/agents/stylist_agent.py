@@ -1,3 +1,4 @@
+# Modified by OpenH3 to fit the style guide to cloud context limits.
 # Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -65,6 +66,9 @@ class StylistAgent(BaseAgent):
         with open(self.exp_config.work_dir / f"style_guides/neurips2025_{task_name}_style_guide.md", "r", encoding="utf-8") as f:
             style_guide = f.read()
         
+        from skill import cloud
+        if cloud.active():
+            style_guide = cloud.style_excerpt(style_guide, detailed_description, data)
         user_prompt = f"Detailed Description: {detailed_description}\nStyle Guidelines: {style_guide}\n"
         raw_content = data['content']
         if isinstance(raw_content, (dict, list)):

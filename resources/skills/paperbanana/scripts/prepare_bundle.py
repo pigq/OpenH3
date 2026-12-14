@@ -48,7 +48,7 @@ def prepare(upstream, verify):
             else:
                 (BUNDLE / name).parent.mkdir(parents=True, exist_ok=True)
                 (BUNDLE / name).write_bytes(content)
-        allowed_python = set(selected) | {"skill/list_models.py", "scripts/prepare_bundle.py"}
+        allowed_python = set(selected) | {"skill/list_models.py", "skill/cloud.py", "scripts/prepare_bundle.py"}
         unexpected = [str(p.relative_to(BUNDLE)) for p in BUNDLE.rglob("*.py")
                       if p.relative_to(BUNDLE).as_posix() not in allowed_python]
         if unexpected:
