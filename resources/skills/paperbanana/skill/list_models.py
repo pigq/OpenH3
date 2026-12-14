@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List live gateway models and prices without sending API keys."""
+"""Manual CLI only. For account prices use openh3_paperbanana action=quote."""
 import argparse
 import re
 import sys
@@ -57,6 +57,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parent.parent / "configs/model_config.yaml")
     args = parser.parse_args()
+    print("Manual gateway catalog only. Use OpenH3 Paper Figures for cloud-account availability and prices.", file=sys.stderr)
     try:
         config = yaml.safe_load(args.config.read_text(encoding="utf-8-sig"))
         gateway = config["gateway"]

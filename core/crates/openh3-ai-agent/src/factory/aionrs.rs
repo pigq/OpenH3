@@ -94,6 +94,18 @@ pub(super) async fn build(
     model: ProviderWithModel,
     ctx: FactoryContext,
 ) -> Result<AgentInstance, AgentError> {
+    let paperbanana = match &deps.paperbanana {
+        Some(factory)
+            if !build_context.belongs_to_team
+                && build_context.team.is_none()
+                && build_context.config.skills.iter().any(|name| name == "paperbanana") =>
+        {
+            factory
+                .bind(&ctx.user_id, &ctx.conversation_id, Path::new(&ctx.workspace))
+                .await
+        }
+        _ => None,
+    };
     let mut overrides = build_context.config;
     let resolved_skills = overrides.skills.clone();
 
@@ -408,6 +420,11 @@ pub(super) async fn build(
         agent
     } else {
         agent.with_byok_source(source_owner, provider_id.clone(), row.platform)
+    };
+    let agent = if let Some(session) = paperbanana {
+        agent.with_paperbanana(Box::new(super::paperbanana::PaperBananaTool(session)))?
+    } else {
+        agent
     };
     Ok(AgentInstance::Aionrs(Arc::new(agent)))
 }

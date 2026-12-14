@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 mod managed_account;
+mod paperbanana;
 
 use crate::config::{AppConfig, IdentityMode, derive_encryption_key};
 use openh3_ai_agent::{
@@ -412,7 +413,15 @@ impl AppServices {
             .with_events(event_bus.clone())
             .with_mcp_server_repo(mcp_server_repo.clone()),
         );
+        let cloud_account_limiter = Arc::new(openh3_auth::RateLimiter::authenticated_action());
+        let paperbanana = paperbanana::desktop_factory(
+            local && config.cloud_account.capability.is_some(),
+            cloud_account.clone(),
+            conversation_repo.clone(),
+            cloud_account_limiter.clone(),
+        );
         let factory = build_agent_factory(AgentFactoryDeps {
+            paperbanana,
             approvals: Some(approvals.clone()),
             managed_credentials: Some(Arc::new(managed_account::AccountCredentials(cloud_account.clone()))),
             skill_manager: AcpSkillManager::new_with_repo(skill_paths.clone(), skill_repo.clone()),
@@ -485,7 +494,7 @@ impl AppServices {
             approvals,
             cloud_account,
             cloud_account_config: config.cloud_account.clone(),
-            cloud_account_limiter: Arc::new(openh3_auth::RateLimiter::authenticated_action()),
+            cloud_account_limiter,
             content_catalog_proxy: crate::ContentCatalogProxy::from_env(config.effective_identity_mode().is_local())?,
             database,
             jwt_service: Arc::new(JwtService::new(secret.clone())),

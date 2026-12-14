@@ -5,15 +5,41 @@
  # Copyright 2026 Google LLC
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -135,7 +136,7 @@
+@@ -92,7 +93,11 @@
+         visual_intent = data["visual_intent"]
+         content_list = [{"type": "text", "text": cfg["critique_target"]}]
+         
+-        if image_base64 and len(image_base64) > 100:
++        from skill import cloud
++        if cloud.active() and image_base64:
++            content_list.append({"type": "text", "text": "Review the specification and any rendering code only. "
++                                 + data.get(f"{desc_key}_code", "")})
++        elif image_base64 and len(image_base64) > 100:
+             content_list.append({
+                 "type": "image",
+                 "source": {
+@@ -117,7 +122,7 @@
+             model_name=self.model_name,
+             contents=content_list,
+             config=types.GenerateContentConfig(
+-                system_instruction=self.system_prompt,
++                system_instruction=cloud.critique_prompt(task_name) if cloud.active() else self.system_prompt,
+                 temperature=self.exp_config.temperature,
+                 candidate_count=1,
+                 max_output_tokens=50000,
+@@ -135,8 +140,10 @@
                  eval_result = {}
          except Exception as e:
              eval_result = {}
 -            print(e, cleaned_response)
+-
 +            print(f"Invalid critic response ({type(e).__name__}).")
- 
++
++        if cloud.active() and not isinstance(eval_result.get("critic_suggestions"), str):
++            raise ValueError("Invalid cloud critique")
          critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
          revised_description = eval_result.get("revised_description", "No changes needed.")
+         
 --- a/agents/planner_agent.py
 +++ b/agents/planner_agent.py
 @@ -1,3 +1,4 @@
@@ -21,16 +47,36 @@
  # Copyright 2026 Google LLC
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -93,6 +94,9 @@
+@@ -79,6 +80,9 @@
+                 id_to_item = {item["id"]: item for item in candidate_pool}
+                 examples = [id_to_item[ref_id] for ref_id in retrieved_ids if ref_id in id_to_item]
+         
++        from skill import cloud
++        if cloud.active():
++            examples = cloud.planner_examples(examples, data)
+         user_prompt = ""
+         for idx, item in enumerate(examples):
+             user_prompt += f"Example {idx+1}:\n"
+@@ -93,9 +97,18 @@
              
              # Resolve relative path using work_dir
              image_path = self.exp_config.work_dir / f"data/PaperBananaBench/{cfg['task_name']}" / item["path_to_gt_image"]
 +            image_root = self.exp_config.work_dir / "data" / "PaperBananaBench" / cfg["task_name"] / "images"
 +            if image_path.resolve().parent != image_root.resolve():
 +                raise ValueError("Invalid reference image path")
++            if cloud.active() and (cfg["task_name"] == "plot" or idx >= cloud.max_refs()):
++                user_prompt = ""
++                continue
              with open(image_path, "rb") as f:
                  ref_image_base64 = base64.b64encode(f.read()).decode("utf-8")
-             content_list.append({"type": "image", "image_base64": ref_image_base64})
+-            content_list.append({"type": "image", "image_base64": ref_image_base64})
++            if cloud.active():
++                data.setdefault("style_references", []).append(cloud.reference(ref_image_base64))
++            else:
++                content_list.append({"type": "image", "image_base64": ref_image_base64})
+             user_prompt = ""
+ 
+         user_prompt += f"Now, based on the following {cfg['content_label'].lower()} and {cfg['visual_intent_label'].lower()}, provide a detailed description for the figure to be generated.\n"
 --- a/agents/retriever_agent.py
 +++ b/agents/retriever_agent.py
 @@ -1,3 +1,4 @@
@@ -38,7 +84,17 @@
  # Copyright 2026 Google LLC
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -174,7 +175,12 @@
+@@ -150,6 +151,9 @@
+             if cfg["ref_limit"]:
+                 candidate_pool = candidate_pool[:cfg["ref_limit"]]
+         
++        from skill import cloud
++        if cloud.active():
++            candidate_pool = cloud.shortlist(candidate_pool, content, visual_intent)
+         for idx, item in enumerate(candidate_pool):
+             user_prompt += f"Candidate {cfg['candidate_type']} {idx+1}:\n"
+             user_prompt += f"- {cfg['candidate_labels'][0]}: {item['id']}\n"
+@@ -174,7 +178,12 @@
          
          # Parse the retrieval result (migrated from get_references.py)
          raw_response = response_list[0].strip()
@@ -52,7 +108,7 @@
      
      def _parse_retrieval_result(self, raw_response: str, task_name: str) -> list:
          """
-@@ -194,8 +200,7 @@
+@@ -194,8 +203,7 @@
              else:
                  raise ValueError(f"Unknown task_name: {task_name}")
          except Exception as e:
@@ -62,6 +118,78 @@
              return []
  
  
+--- a/agents/stylist_agent.py
++++ b/agents/stylist_agent.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 to fit the style guide to cloud context limits.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -65,6 +66,9 @@
+         with open(self.exp_config.work_dir / f"style_guides/neurips2025_{task_name}_style_guide.md", "r", encoding="utf-8") as f:
+             style_guide = f.read()
+         
++        from skill import cloud
++        if cloud.active():
++            style_guide = cloud.style_excerpt(style_guide, detailed_description, data)
+         user_prompt = f"Detailed Description: {detailed_description}\nStyle Guidelines: {style_guide}\n"
+         raw_content = data['content']
+         if isinstance(raw_content, (dict, list)):
+--- a/agents/visualizer_agent.py
++++ b/agents/visualizer_agent.py
+@@ -1,3 +1,4 @@
++# Modified by OpenH3 for grant-bound cloud rendering and isolated plot workers.
+ # Copyright 2026 Google LLC
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -17,6 +18,8 @@
+ """
+ 
+ from concurrent.futures import ProcessPoolExecutor
++import multiprocessing
++from skill import cloud
+ from typing import Dict, Any
+ from google.genai import types
+ import asyncio
+@@ -38,7 +41,7 @@
+         if "plot" in self.exp_config.task_name:
+             self.model_name = self.exp_config.main_model_name
+             self.system_prompt = PLOT_VISUALIZER_AGENT_SYSTEM_PROMPT
+-            self.process_executor = ProcessPoolExecutor(max_workers=32)
++            self.process_executor = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) if cloud.active() else ProcessPoolExecutor(max_workers=32)
+             self.task_config = {
+                 "task_name": "plot",
+                 "use_image_generation": False,  # Use code generation instead
+@@ -84,6 +87,9 @@
+             f"target_{task_name}_desc0",
+             f"target_{task_name}_stylist_desc0",
+         ]:
++            if cloud.active() and key == f"target_{task_name}_desc0" and f"target_{task_name}_stylist_desc0" in data:
++                # Only the styled description is evaluated or delivered.
++                continue
+             if key in data and f"{key}_base64_jpg" not in data:
+                 desc_keys_to_process.append(key)
+         
+@@ -129,7 +135,9 @@
+                 aspect_ratio = data["additional_info"]["rounded_ratio"]
+             image_size = image_size_from_data(data)
+ 
+-            if cfg["use_image_generation"]:
++            if cfg["use_image_generation"] and cloud.active():
++                response_list = [cloud.image(data, prompt_text, aspect_ratio)]
++            elif cfg["use_image_generation"]:
+                 generation_utils.assert_not_local_openai_image_model(
+                     self.model_name,
+                     route_name="visualizer image generation",
+@@ -165,6 +173,8 @@
+                 converted_jpg = await asyncio.to_thread(
+                     image_utils.convert_png_b64_to_jpg_b64, response_list[0]
+                 )
++                if cloud.active() and not converted_jpg:
++                    raise ValueError("Invalid cloud image")
+                 if converted_jpg:
+                     data[f"{desc_key}_base64_jpg"] = converted_jpg
+                 else:
 --- a/requirements.txt
 +++ b/requirements.txt
 @@ -1,3 +1,4 @@
@@ -154,7 +282,7 @@
      prefix = f"target_{task_name}"
  
      # Highest available critic image, including rounds past the old 0–3 cap.
-@@ -260,9 +264,60 @@
+@@ -260,9 +264,72 @@
      return result.get(key)
  
  
@@ -172,6 +300,14 @@
 +        if key.upper() not in keep:
 +            os.environ.pop(key, None)
 +
++    if args.cloud_pipe:
++        # Only the public benchmark mirror preference applies to cloud runs.
++        try:
++            config = yaml.safe_load((PROJECT_ROOT / "configs/model_config.yaml").read_text(encoding="utf-8-sig"))
++            mirror = config.get("data", {}).get("hf_endpoint", "https://hf-mirror.com")
++            return mirror if isinstance(mirror, str) else "https://hf-mirror.com"
++        except (OSError, UnicodeError, AttributeError, yaml.YAMLError):
++            return "https://hf-mirror.com"
 +    ensure_model_config()
 +    path = PROJECT_ROOT / "configs" / "model_config.yaml"
 +    try:
@@ -194,7 +330,7 @@
 +                raise ValueError
 +        return cfg.get("data", {}).get("hf_endpoint", "")
 +    except (OSError, UnicodeError, AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
-+        raise SystemExit("Check model_config.yaml, model routes, gateway URLs and required tokens.") from None
++        raise SystemExit("For cloud generation, sign in to OpenH3 and use Paper Figures. Manual CLI only: check model_config.yaml, routes and keys.") from None
 +
 +
  async def run(args):
@@ -204,10 +340,14 @@
 +        raise SystemExit("Plots run generated Python locally without a sandbox. Consent requires --allow-plot-code.")
 +    if args.num_candidates < 1 or args.max_critic_rounds < 0:
 +        raise SystemExit("Specify positive candidates and non-negative critic rounds.")
++    if args.cloud_pipe:
++        from skill import cloud
++        args.content, args.caption = cloud.start()
++        args.main_model_name = args.image_gen_model_name = "openh3-cloud"
 +    if args.caption_file:
 +        args.caption = Path(args.caption_file).read_text(encoding="utf-8-sig").strip()
 +    content = Path(args.content_file).read_text(encoding="utf-8-sig") if args.content_file else args.content
-+    if not args.caption.strip() or not content.strip():
++    if not args.caption or not args.caption.strip() or not content.strip():
 +        raise SystemExit("A caption and content are required.")
 +    hf_endpoint = configure_runtime(args)
 +    if hf_endpoint:
@@ -217,7 +357,7 @@
  
      # Late imports so env is ready
      from agents.planner_agent import PlannerAgent
-@@ -275,18 +330,11 @@
+@@ -275,18 +342,11 @@
      from utils import config
      from utils.paperviz_processor import PaperVizProcessor
  
@@ -237,9 +377,20 @@
          exp_mode=exp_mode,
          retrieval_setting=args.retrieval_setting,
          planner_metaphor=args.planner_metaphor,
-@@ -339,15 +387,20 @@
+@@ -323,7 +383,7 @@
+     # Process (parallel when multiple candidates)
+     results = []
+     async for result_data in processor.process_queries_batch(
+-        data_list, max_concurrent=num_candidates, do_eval=False
++        data_list, max_concurrent=1 if args.cloud_pipe else num_candidates, do_eval=False
+     ):
+         results.append(result_data)
+ 
+@@ -338,16 +398,22 @@
+     output_path.parent.mkdir(parents=True, exist_ok=True)
  
      saved_paths = []
++    saved_indexes = []
      for idx, result in enumerate(results):
 -        b64 = extract_final_image_b64(result, exp_mode)
 +        b64 = extract_final_image_b64(result, exp_mode, args.task)
@@ -261,24 +412,33 @@
  
          if num_candidates == 1:
              save_path = output_path
-@@ -358,6 +411,10 @@
+@@ -356,9 +422,17 @@
+             suffix = output_path.suffix or ".png"
+             save_path = output_path.parent / f"{stem}_{idx}{suffix}"
  
-         img.save(str(save_path), format="PNG")
+-        img.save(str(save_path), format="PNG")
++        with save_path.open("xb" if args.cloud_pipe else "wb") as output:
++            img.save(output, format="PNG")
++        saved_indexes.append(idx)
          saved_paths.append(str(save_path))
-+
+ 
 +    if not saved_paths:
 +        print("ERROR: No candidate produced an image.", file=sys.stderr)
 +        sys.exit(1)
- 
++
++    if args.cloud_pipe:
++        cloud.finish(saved_indexes)
      for p in saved_paths:
          print(p)
-@@ -372,8 +429,11 @@
+ 
+@@ -372,8 +446,12 @@
                          help="Method section text to visualize")
      parser.add_argument("--content-file", type=str, default="",
                          help="Path to a file containing the method section text")
 -    parser.add_argument("--caption", type=str, required=True,
 -                        help="Figure caption / visual intent")
-+    caption = parser.add_mutually_exclusive_group(required=True)
++    parser.add_argument("--cloud-pipe", action="store_true", help=argparse.SUPPRESS)
++    caption = parser.add_mutually_exclusive_group()
 +    caption.add_argument("--caption", type=str, help="Figure caption / visual intent")
 +    caption.add_argument("--caption-file", type=str, help="UTF-8 file containing the caption")
 +    parser.add_argument("--allow-plot-code", action="store_true",
@@ -286,7 +446,21 @@
      parser.add_argument("--task", type=str, default="diagram",
                          choices=["diagram", "plot"],
                          help="Task type: diagram or plot")
-@@ -397,9 +457,9 @@
+@@ -387,19 +465,19 @@
+                         help="Target figure width. Selects the provider image-size "
+                              "tier (see FIGURE_SIZE_TO_IMAGE_SIZE). Omitted, the "
+                              "provider default applies, as before.")
+-    parser.add_argument("--max-critic-rounds", type=int, default=3,
+-                        help="Max critic refinement rounds (default: 3)")
+-    parser.add_argument("--num-candidates", type=int, default=10,
+-                        help="Number of parallel candidates to generate (default: 10)")
++    parser.add_argument("--max-critic-rounds", type=int, default=2,
++                        help="Max critic refinement rounds (default: 2)")
++    parser.add_argument("--num-candidates", type=int, default=1,
++                        help="Number of candidates to generate (default: 1)")
+     parser.add_argument("--retrieval-setting", type=str, default="auto",
+                         choices=["auto", "manual", "random", "none"],
+                         help="Retrieval mode: auto (VLM selects refs), manual, random, or none (default: auto)")
      parser.add_argument("--planner-metaphor", action="store_true",
                          help="Enable diagram-only Planner visual-metaphor discovery before detailed description output")
      parser.add_argument("--main-model-name", type=str, default="",
@@ -298,7 +472,7 @@
      parser.add_argument("--exp-mode", type=str, default="demo_full",
                          choices=["demo_full", "demo_planner_critic"],
                          help="Pipeline mode: demo_full (Retriever+Planner+Stylist+Visualizer+Critic) or demo_planner_critic (Retriever+Planner+Visualizer+Critic, no Stylist) (default: demo_full)")
-@@ -408,8 +468,14 @@
+@@ -408,8 +486,14 @@
  
  
  def main():
@@ -321,7 +495,14 @@
  # Copyright 2026 Google LLC
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -46,9 +47,9 @@
+@@ -41,14 +42,15 @@
+ # Load config
+ config_path = Path(__file__).parent.parent / "configs" / "model_config.yaml"
+ model_config = {}
+-if config_path.exists():
++from skill import cloud
++if not cloud.active() and config_path.exists():
+     with open(config_path, "r", encoding="utf-8-sig") as f:
          model_config = yaml.safe_load(f) or {}
  
  def get_config_val(section, key, env_var, default=""):
@@ -334,7 +515,7 @@
      return val or default
  
  # Initialize clients lazily or with robust defaults
-@@ -238,7 +239,11 @@
+@@ -238,7 +240,11 @@
  
      api_key = get_config_val("api_keys", "google_api_key", "GOOGLE_API_KEY", "")
      if api_key:
@@ -347,7 +528,7 @@
          print("Initialized Gemini Client with API Key")
          initialized.append("Gemini")
      else:
-@@ -254,7 +259,8 @@
+@@ -254,7 +260,8 @@
  
      key = get_config_val("api_keys", "openai_api_key", "OPENAI_API_KEY", "")
      if key:
@@ -357,7 +538,7 @@
          print("Initialized OpenAI Client with API Key")
          initialized.append("OpenAI")
      else:
-@@ -476,7 +482,7 @@
+@@ -476,7 +483,7 @@
              current_delay = min(retry_delay * (2 ** attempt), 30)
              
              print(
@@ -366,7 +547,7 @@
              )
  
              if attempt < max_attempts - 1:
-@@ -586,7 +592,7 @@
+@@ -586,7 +593,7 @@
              break
  
          except Exception as e:
@@ -375,7 +556,7 @@
              context_msg = f" for {error_context}" if error_context else ""
              print(
                  f"Validation attempt {attempt + 1} failed{context_msg}: {error_str}. Retrying in {retry_delay} seconds..."
-@@ -624,7 +630,7 @@
+@@ -624,7 +631,7 @@
          results = await asyncio.gather(*tasks, return_exceptions=True)
          for res in results:
              if isinstance(res, Exception):
@@ -384,7 +565,7 @@
                  response_text_list.append("Error")
              else:
                  response_text_list.append(res.content[0].text)
-@@ -682,7 +688,7 @@
+@@ -682,7 +689,7 @@
              break
  
          except Exception as e:
@@ -393,7 +574,7 @@
              context_msg = f" for {error_context}" if error_context else ""
              if log_style == "provider":
                  current_delay = min(retry_delay * (2 ** attempt), 60)
-@@ -700,16 +706,7 @@
+@@ -700,16 +707,7 @@
                      await asyncio.sleep(retry_delay)
  
      if not is_input_valid:
@@ -411,7 +592,7 @@
  
      remaining_candidates = candidate_num - 1
      if remaining_candidates > 0:
-@@ -735,9 +732,9 @@
+@@ -735,9 +733,9 @@
          for res in results:
              if isinstance(res, Exception):
                  if log_style == "provider":
@@ -423,7 +604,7 @@
                  response_text_list.append("Error")
              else:
                  response_text_list.append(res.choices[0].message.content or "Error")
-@@ -789,33 +786,18 @@
+@@ -789,33 +787,18 @@
      """
      ASYNC: Call OpenAI Image Generation API (GPT-Image) with asynchronous retry logic.
      """
@@ -463,7 +644,7 @@
              else:
                  print(f"[Warning]: Failed to generate image via OpenAI, no data returned.")
                  if attempt < max_attempts - 1:
-@@ -825,7 +807,7 @@
+@@ -825,7 +808,7 @@
          except Exception as e:
              context_msg = f" for {error_context}" if error_context else ""
              print(
@@ -472,7 +653,7 @@
              )
  
              if attempt < max_attempts - 1:
-@@ -833,6 +815,20 @@
+@@ -833,6 +816,20 @@
              else:
                  print(f"Error: All {max_attempts} attempts failed{context_msg}")
                  return ["Error"]
@@ -493,7 +674,7 @@
  
      return ["Error"]
  
-@@ -1069,7 +1065,7 @@
+@@ -1069,7 +1066,7 @@
              context_msg = f" for {error_context}" if error_context else ""
              current_delay = min(retry_delay * (2 ** attempt), 60)
              print(
@@ -502,7 +683,7 @@
                  f"Retrying in {current_delay}s..."
              )
              if attempt < max_attempts - 1:
-@@ -1248,11 +1244,11 @@
+@@ -1248,11 +1245,11 @@
  
          except Exception as e:
              if type(e).__name__ in _LITELLM_NON_RETRYABLE_ERRORS:
@@ -516,7 +697,7 @@
                  f"Retrying in {current_delay}s..."
              )
              if attempt < max_attempts - 1:
-@@ -1326,19 +1322,20 @@
+@@ -1326,19 +1323,20 @@
              retry_delay=retry_delay,
          )
  
@@ -545,7 +726,7 @@
              max_attempts=max_attempts,
              retry_delay=retry_delay,
          )
-@@ -1369,7 +1366,7 @@
+@@ -1369,7 +1367,7 @@
      gemini_config_args["response_modalities"] = ["IMAGE"]
      gemini_config_args["image_config"] = types.ImageConfig(
          aspect_ratio=aspect_ratio,
@@ -554,6 +735,15 @@
      )
      return await call_gemini_with_retry_async(
          model_name=model_name,
+@@ -1396,6 +1394,8 @@
+       2. No prefix: auto-detect based on which API key is configured.
+          Priority: OpenRouter > OrcaRouter > Gemini > Anthropic > OpenAI
+     """
++    if cloud.active():
++        return [cloud.text(contents, config.system_instruction)]
+     # Explicit provider prefix overrides auto-detection
+     local_text = _split_local_text_prefix(model_name)
+     local_text_client = None
 --- a/utils/image_utils.py
 +++ b/utils/image_utils.py
 @@ -1,3 +1,4 @@

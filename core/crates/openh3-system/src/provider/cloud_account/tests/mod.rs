@@ -2,6 +2,7 @@ use super::*;
 mod billing_tests;
 mod http;
 mod lifetime_tests;
+mod paperbanana;
 #[path = "race_tests.rs"]
 mod race_tests;
 mod refresh_wait_tests;

@@ -77,6 +77,7 @@ fn make_factory(
         acp_agent_service,
         managed_credentials,
         PathBuf::from("/tmp/aionrs-test"),
+        None,
     )
 }
 
@@ -86,6 +87,7 @@ fn make_factory_in_dir(
     acp_agent_service: Arc<AcpSessionSyncService>,
     managed_credentials: Option<Arc<dyn openh3_ai_agent::managed::ManagedCredentialResolver>>,
     data_dir: PathBuf,
+    paperbanana: Option<Arc<dyn openh3_ai_agent::factory::paperbanana::PaperBananaFactory>>,
 ) -> openh3_ai_agent::task_manager::AgentFactory {
     let tmp = tempfile::TempDir::new().unwrap();
     let skill_paths = Arc::new(openh3_extension::resolve_skill_paths(tmp.path(), tmp.path()));
@@ -99,6 +101,7 @@ fn make_factory_in_dir(
         openh3_process::local_machine_id(tmp.path()),
     ));
     build_agent_factory(AgentFactoryDeps {
+        paperbanana,
         approvals: None,
         managed_credentials,
         skill_manager: AcpSkillManager::new(skill_paths),
@@ -274,7 +277,7 @@ async fn aionrs_byok_source_uses_resolved_project_protocol_and_actual_model() {
             "[providers.openai.compat]\nopenai_api_mode = \"responses\"\n",
         )
         .unwrap();
-        let factory = make_factory_in_dir(repo, registry, sessions, None, dir.path().join("data"));
+        let factory = make_factory_in_dir(repo, registry, sessions, None, dir.path().join("data"), None);
         let agent = factory(make_aionrs_options(
             &format!("byok-resolved-{}", uuid::Uuid::now_v7()),
             dir.path().to_str().unwrap(),
@@ -523,6 +526,114 @@ impl openh3_ai_agent::managed::ManagedCredentialResolver for AccountResolver {
             "synthetic-managed-factory".into(),
         ))
     }
+}
+
+struct PaperFixture;
+
+#[async_trait::async_trait]
+impl openh3_ai_agent::factory::paperbanana::PaperBananaFactory for PaperFixture {
+    async fn bind(
+        &self,
+        owner: &str,
+        id: &str,
+        _: &std::path::Path,
+    ) -> Option<Box<dyn openh3_ai_agent::factory::paperbanana::PaperBananaSession>> {
+        assert_eq!(owner, TEST_USER_ID);
+        assert_eq!(id, "with-paper");
+        Some(Box::new(Self))
+    }
+}
+#[async_trait::async_trait]
+impl openh3_ai_agent::factory::paperbanana::PaperBananaSession for PaperFixture {
+    async fn invoke(&self, input: serde_json::Value) -> Result<serde_json::Value, &'static str> {
+        assert_eq!(input, serde_json::json!({"action":"quote"}));
+        Ok(serde_json::json!({"fixture":"paper-quote-result"}))
+    }
+}
+
+#[tokio::test]
+async fn paperbanana_tool_reaches_managed_model_and_returns_quote_only_in_bound_session() {
+    use axum::{Json, Router, routing::post};
+    use serde_json::{Value, json};
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Router::new().route("/v1/chat/completions", post({
+        let requests = requests.clone();
+        move |Json(body): Json<Value>| {
+            let mut seen = requests.lock().unwrap();
+            seen.push(body);
+            let first = seen.len() == 1;
+            async move {
+                let reply = if first {
+                    format!("data: {}\n\ndata: {}\n\n",
+                        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call1","type":"function","function":{"name":"openh3_paperbanana","arguments":"{\"action\":\"quote\"}"}}]},"finish_reason":null}]}),
+                        json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}))
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n".to_string()
+                };
+                ([("content-type","text/event-stream")],reply)
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (repo, registry, sessions, db) = setup().await;
+    insert_test_provider(&*repo, "managed-factory", "new-api").await;
+    sqlx::query("UPDATE providers SET managed_by='cloud_account', model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"chat_completions\"}}' WHERE id='managed-factory'").execute(db.pool()).await.unwrap();
+    let resolver = Arc::new(AccountResolver {
+        endpoint,
+        lifetime: tokio::sync::watch::channel(false).0,
+        mode: aion_config::compat::OpenAiApiMode::ChatCompletions,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let factory = make_factory_in_dir(
+        repo,
+        registry,
+        sessions,
+        Some(resolver),
+        dir.path().join("data"),
+        Some(Arc::new(PaperFixture)),
+    );
+    for (id, skills) in [
+        ("with-paper", vec!["paperbanana".to_owned()]),
+        ("without-paper", vec![]),
+    ] {
+        let options = make_aionrs_options(
+            id,
+            dir.path().to_str().unwrap(),
+            ProviderWithModel {
+                provider_id: "managed-factory".into(),
+                model: "gpt-5.4".into(),
+                use_model: None,
+            },
+            AionrsBuildExtra {
+                skills,
+                session_mode: Some("yolo".into()),
+                ..Default::default()
+            },
+        );
+        let agent = factory(options).await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            agent.send_message(openh3_ai_agent::types::SendMessageData {
+                raw_command_input: None,
+                content: "Get a quote".into(),
+                msg_id: id.into(),
+                turn_id: None,
+                files: vec![],
+                inject_skills: vec![],
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    let calls = requests.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0]["tools"].to_string().contains("openh3_paperbanana"));
+    assert!(calls[1]["messages"].to_string().contains("paper-quote-result"));
+    assert!(!calls[2]["tools"].to_string().contains("openh3_paperbanana"));
+    server.abort();
 }
 
 #[tokio::test]

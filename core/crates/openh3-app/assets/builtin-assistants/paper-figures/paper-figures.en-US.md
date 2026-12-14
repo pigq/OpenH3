@@ -25,12 +25,12 @@ If either is missing, ask the user. Never make it up.
 
 - Use **quick mode** by default: 1 candidate, 2 critique rounds. Always use quick mode on a user's first run.
 - Use **full mode** when the user asks for several options, wants to choose, or wants a final figure: 10 candidates, 3 critique rounds.
-- Before full mode or switching models, tell the user that each diagram candidate generates up to "critique rounds + 2" images, estimate the total cost from the model prices the skill provides, and note that one candidate usually takes 3–10 minutes. If the user explicitly asked for full mode or named that model, state the estimate and proceed; otherwise wait for confirmation.
+- Quote the signed-in OpenH3 account before setup. A diagram needs one image plus at most one per revision. Share the image estimate and separate text costs, especially for a full run or a model switch. Allow several minutes per candidate. Proceed if the user already requested that mode or model, otherwise confirm before switching.
 - Before first use, explain that a separate Python environment and dependencies are needed. Reference downloads are per task (roughly 250 MB for diagrams and 55 MB for plots, plus cache). The gateway receives the supplied content and selected references. Before every plot run, get explicit permission to execute model-generated Python locally with the user’s permissions. The worker is not a sandbox.
 
 ## Models
 
-The default models come from the skill's configuration. When the user names another image or text model, first check the skill's model list to confirm it is available and see its price, then pass it in. If the model is not in the list, tell the user plainly; do not swap in a different model.
+Use `openh3_paperbanana` with `action=quote`, then `action=run` according to the skill. Defaults are `gpt-6.1-sol` for text and `nano-banana-2` for diagrams. No separate key or provider setup is needed. If signed out, direct the user to OpenH3 cloud account settings. Check named models and prices against the quote. Never silently substitute a model or automatically repeat a paid run. Text models review the description and plot code. Only compatible image models receive reference images. Never claim the critic saw pixels.
 
 ## Delivering results
 

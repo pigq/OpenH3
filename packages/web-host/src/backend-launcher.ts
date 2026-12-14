@@ -234,7 +234,8 @@ export function buildSpawnEnv(
   dirs?: BackendDirConfig,
   contentHost?: { port: number; token: string },
   cloudCapability?: string,
-  desktopMedia?: { port: number; publicKey: string; defaultsFile: string }
+  desktopMedia?: { port: number; publicKey: string; defaultsFile: string },
+  paperBananaRoot?: string
 ): NodeJS.ProcessEnv {
   // PREBUILDS_ONLY protects the packaged Electron process's own node-gyp-build
   // natives (see desktop process/index.ts) and must stay scoped to it. Agent
@@ -256,11 +257,16 @@ export function buildSpawnEnv(
   }
   // Windows inherited environment names are case-insensitive; object-rest is not.
   for (const key of Object.keys(parentEnv)) {
-    if (['OPENH3_CLOUD_ACCOUNT_CAPABILITY', 'OPENH3_DESKTOP_MEDIA_CONTEXT'].includes(key.toUpperCase()))
+    if (
+      ['OPENH3_CLOUD_ACCOUNT_CAPABILITY', 'OPENH3_DESKTOP_MEDIA_CONTEXT', 'OPENH3_PAPERBANANA_ROOT'].includes(
+        key.toUpperCase()
+      )
+    )
       delete parentEnv[key];
   }
   if (cloudCapability) parentEnv.OPENH3_CLOUD_ACCOUNT_CAPABILITY = cloudCapability;
   if (desktopMedia && cloudCapability) parentEnv.OPENH3_DESKTOP_MEDIA_CONTEXT = JSON.stringify(desktopMedia);
+  if (desktopMedia && cloudCapability && paperBananaRoot) parentEnv.OPENH3_PAPERBANANA_ROOT = paperBananaRoot;
   if (contentHost) {
     parentEnv.OPENH3_CONTENT_PORT = String(contentHost.port);
     parentEnv.OPENH3_CONTENT_TOKEN = contentHost.token;
@@ -752,7 +758,8 @@ export class BackendLifecycleManager {
           this.desktopMedia && {
             ...this.desktopMedia,
             defaultsFile: join(dbPath, 'cloud-video', 'account-defaults.json'),
-          }
+          },
+          join(this.appMeta.userDataPath, 'paperbanana')
         ),
         cwd: dirs?.workDir ?? dbPath,
         detached: process.platform !== 'win32',

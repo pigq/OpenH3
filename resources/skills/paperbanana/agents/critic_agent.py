@@ -93,7 +93,11 @@ class CriticAgent(BaseAgent):
         visual_intent = data["visual_intent"]
         content_list = [{"type": "text", "text": cfg["critique_target"]}]
         
-        if image_base64 and len(image_base64) > 100:
+        from skill import cloud
+        if cloud.active() and image_base64:
+            content_list.append({"type": "text", "text": "Review the specification and any rendering code only. "
+                                 + data.get(f"{desc_key}_code", "")})
+        elif image_base64 and len(image_base64) > 100:
             content_list.append({
                 "type": "image",
                 "source": {
@@ -118,7 +122,7 @@ class CriticAgent(BaseAgent):
             model_name=self.model_name,
             contents=content_list,
             config=types.GenerateContentConfig(
-                system_instruction=self.system_prompt,
+                system_instruction=cloud.critique_prompt(task_name) if cloud.active() else self.system_prompt,
                 temperature=self.exp_config.temperature,
                 candidate_count=1,
                 max_output_tokens=50000,
@@ -138,6 +142,8 @@ class CriticAgent(BaseAgent):
             eval_result = {}
             print(f"Invalid critic response ({type(e).__name__}).")
 
+        if cloud.active() and not isinstance(eval_result.get("critic_suggestions"), str):
+            raise ValueError("Invalid cloud critique")
         critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
         revised_description = eval_result.get("revised_description", "No changes needed.")
         

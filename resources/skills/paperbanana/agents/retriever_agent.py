@@ -151,6 +151,9 @@ class RetrieverAgent(BaseAgent):
             if cfg["ref_limit"]:
                 candidate_pool = candidate_pool[:cfg["ref_limit"]]
         
+        from skill import cloud
+        if cloud.active():
+            candidate_pool = cloud.shortlist(candidate_pool, content, visual_intent)
         for idx, item in enumerate(candidate_pool):
             user_prompt += f"Candidate {cfg['candidate_type']} {idx+1}:\n"
             user_prompt += f"- {cfg['candidate_labels'][0]}: {item['id']}\n"

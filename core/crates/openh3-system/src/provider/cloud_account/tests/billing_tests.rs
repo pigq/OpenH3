@@ -1,7 +1,7 @@
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-async fn connected() -> (MockServer, openh3_db::Database, Arc<CloudAccountService>, String) {
+pub(super) async fn connected() -> (MockServer, openh3_db::Database, Arc<CloudAccountService>, String) {
     let f = fixture().await;
     Mock::given(method("POST"))
         .and(path("/api/openh3/login"))
