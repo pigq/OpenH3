@@ -720,6 +720,40 @@ async fn storage_failure_keeps_native_prompt_and_execution_waiting() {
 }
 
 #[tokio::test]
+async fn stop_invalidates_persistent_approval_before_the_waiter_is_dropped() {
+    let (sink, _) = make_sink().await;
+    let mut waiter = sink.manager.request_approval("pending", &ToolCategory::Edit);
+    sink.emit(&ProtocolEvent::ToolRequest {
+        msg_id: "m".into(),
+        call_id: "pending".into(),
+        tool: ToolInfo {
+            category: ToolCategory::Edit,
+            name: "Write".into(),
+            args: json!({}),
+            description: "Write".into(),
+        },
+    })
+    .unwrap();
+    let id = sink.confirmations()[0].id.clone();
+    sink.cancel_pending();
+    assert!(sink.confirmations().is_empty());
+    let err = sink
+        .confirm("m", "pending", &json!({"value":"proceed_always", "confirmation_id":id}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AgentError::Conflict(_)));
+    assert!(!sink.approved(&ApprovalScope::Category {
+        category: ApprovalCategory::Edit
+    }));
+    assert!(matches!(
+        waiter.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    sink.clear();
+    assert!(waiter.await.is_err());
+}
+
+#[tokio::test]
 async fn cancelled_native_request_cannot_create_a_grant() {
     let (sink, _) = make_sink().await;
     let waiter = sink.manager.request_approval("cancelled", &ToolCategory::Edit);

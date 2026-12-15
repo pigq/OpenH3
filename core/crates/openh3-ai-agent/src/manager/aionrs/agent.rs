@@ -495,8 +495,9 @@ impl AionrsAgentManager {
         let was_running = self.runtime.status() == Some(ConversationStatus::Running);
 
         if was_running {
-            // The turn drops its approval receiver before clearing pending
-            // cards. Closing it here races the stop and looks like a failure.
+            // Reject late clicks before returning. The turn closes the
+            // approval channel after dropping its receiver so Stop wins.
+            self.permission_sink.cancel_pending();
             self.cancel_notify.notify_waiters();
         } else {
             self.permission_sink.clear();

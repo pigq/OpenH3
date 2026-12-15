@@ -240,6 +240,14 @@ impl BackendProtocolSink {
             .collect()
     }
 
+    /// Invalidate cards synchronously, leaving the approval channel open
+    /// until the turn has observed Stop and dropped the engine future.
+    pub(crate) fn cancel_pending(&self) {
+        for row in self.pending.write().unwrap_or_else(|e| e.into_inner()).values_mut() {
+            row.cancelled = true;
+        }
+    }
+
     pub fn clear(&self) {
         let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
         // Once a validated user selection is claimed, it precedes cancellation. Let
@@ -262,6 +270,9 @@ impl BackendProtocolSink {
             let Some(row) = pending.get_mut(call_id) else {
                 return Ok(());
             }; // A retry after successful delivery.
+            if row.cancelled {
+                return Err(AgentError::conflict("Tool request is no longer pending"));
+            }
             let current_request = match data.get("confirmation_id") {
                 Some(id) => id.as_str() == Some(row.card.id.as_str()),
                 None => msg_id.strip_prefix("confirmation:") == Some(row.card.id.as_str()),

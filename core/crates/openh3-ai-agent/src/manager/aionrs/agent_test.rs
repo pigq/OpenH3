@@ -1019,6 +1019,11 @@ mod approval_integration {
                         let card = request.as_confirmation().unwrap();
                         if card.call_id == "write-1" {
                             agent.cancel().await.unwrap();
+                            // Do not poll work between Stop and a late click.
+                            assert!(agent.get_confirmations().is_empty());
+                            let late = agent.confirm_and_wait("write-pair", &card.call_id,
+                                json!({"value":"proceed_once", "confirmation_id":card.id})).await;
+                            assert!(matches!(late, Err(AgentError::Conflict(_))));
                             break;
                         }
                         assert_eq!(card.call_id, "write-0");
