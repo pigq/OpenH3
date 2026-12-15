@@ -83,6 +83,24 @@ fn classify(error: &ProviderError) -> Failure {
         target,
     };
     match error {
+        ProviderError::Api { status: 422, message } if message == "Managed image input unavailable" => basic(
+            "image_unavailable",
+            "binding",
+            UserLlmProviderUnsupportedModel,
+            "Image input is unavailable for the current managed model.",
+            false,
+            Action::ChangeModel,
+            Some(Target::ProviderSettings),
+        ),
+        ProviderError::Api { status: 422, message } if message == "Managed image attachment invalid" => basic(
+            "image_invalid",
+            "projection",
+            UserLlmProviderInvalidRequest,
+            "The attached image cannot be read within the supported limits.",
+            false,
+            Action::CheckLocalCommand,
+            None,
+        ),
         ProviderError::Api { status: 401, message } if message == "Managed account authentication required" => basic(
             "login_required",
             "binding",

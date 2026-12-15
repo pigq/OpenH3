@@ -42,6 +42,11 @@ const UNSUPPORTED: &str =
 static WORKERS: Semaphore = Semaphore::const_new(2);
 type Extract<T> = Result<T, &'static str>;
 
+#[cfg(windows)]
+pub(crate) fn validate_local_path(path: &Path) -> Extract<()> {
+    platform::validate_path(path)
+}
+
 pub(crate) struct ReadDocument(pub PathBuf);
 
 impl ReadDocument {

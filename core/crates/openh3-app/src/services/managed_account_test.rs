@@ -92,6 +92,7 @@ fn account_adapter_rejects_protocol_and_unrelated_domain_failures_without_claimi
 struct Gateway {
     actor: AtomicUsize,
     catalogs: AtomicUsize,
+    vision: AtomicBool,
     price_version: AtomicUsize,
     partial_error: AtomicBool,
     silent: AtomicBool,
@@ -207,6 +208,10 @@ async fn gateway(State(state): State<Arc<Gateway>>, request: Request) -> Respons
                 ]
             };
             if let Some(model) = models.first_mut() {
+                if state.vision.load(Ordering::SeqCst) {
+                    model["input_capabilities"] = json!(["text", "image"]);
+                    model["context_limit"] = json!(128000);
+                }
                 model["quotes"][0]["per_request"] = json!(state.price_version.load(Ordering::SeqCst).to_string());
             }
             json!({"status":"available","quote_semantics":"observed_rules_not_frozen_final_charge","models":models})
@@ -1099,6 +1104,126 @@ async fn wait(notify: &Notify) {
     tokio::time::timeout(Duration::from_secs(5), notify.notified())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn account_managed_image_grant_controls_pixels_on_both_routes_and_on_revocation() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yhzsAAAAASUVORK5CYII=";
+    let state = Arc::new(Gateway::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let routes = Router::new().route("/{*path}", any(gateway)).with_state(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let db = init_database_memory().await.unwrap();
+    let owner: String = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let service = Arc::new(
+        CloudAccountService::new(
+            Arc::new(SqliteCloudAccountRepository::new(db.pool().clone())),
+            [7; 32],
+            CloudAccountConfig {
+                enabled: true,
+                endpoint: Some(endpoint),
+                allow_insecure_loopback: true,
+            },
+        )
+        .unwrap(),
+    );
+    login(&service, &owner).await;
+    let provider: String = sqlx::query_scalar("SELECT provider_id FROM cloud_accounts WHERE owner=?")
+        .bind(&owner)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let binding = ManagedProvider::bind(
+        Arc::new(AccountCredentials(service.clone())),
+        owner.clone(),
+        provider,
+        "verified-model".into(),
+        OpenAiApiMode::ChatCompletions,
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("图.png");
+    std::fs::write(&path, STANDARD.decode(png).unwrap()).unwrap();
+    let manager = AionrsAgentManager::new_with_managed_provider(
+        "vision-handover".into(),
+        dir.path().to_string_lossy().into(),
+        config(dir.path(), OpenAiApiMode::ChatCompletions),
+        None,
+        vec![],
+        Some(binding),
+    )
+    .await
+    .unwrap();
+    for (index, (responses, vision)) in [(false, false), (true, true), (false, true), (false, false)]
+        .into_iter()
+        .enumerate()
+    {
+        state.vision.store(vision, Ordering::SeqCst);
+        state.responses.store(responses, Ordering::SeqCst);
+        service.models(&owner).await.unwrap();
+        let mut turn = message();
+        turn.content = "Describe the supplied image".into();
+        turn.turn_id = Some(format!("vision-{index}"));
+        turn.msg_id = format!("vision-{index}");
+        if index < 2 {
+            turn.files = vec![path.to_string_lossy().into_owned()];
+        }
+        let result = manager.send_message(turn).await;
+        if index == 3 {
+            let failure = result.unwrap_err();
+            let json: Value = serde_json::from_str(failure.stream_error().detail.as_deref().unwrap()).unwrap();
+            assert_eq!(json["reason"], "image_unavailable");
+            assert_eq!(state.calls.lock().unwrap().len(), 3);
+            println!("PHASE2 prior_images=true grant_revoked=true inference_posts=0");
+            break;
+        }
+        result.unwrap();
+        let calls = state.calls.lock().unwrap();
+        assert_eq!(calls.len(), index + 1);
+        let body = &calls[index].1;
+        let messages = body[if responses { "input" } else { "messages" }].as_array().unwrap();
+        let images = messages
+            .iter()
+            .filter_map(|row| row["content"].as_array())
+            .flatten()
+            .filter(|part| matches!(part["type"].as_str(), Some("input_image" | "image_url")))
+            .collect::<Vec<_>>();
+        assert_eq!(images.len(), usize::from(vision));
+        if vision {
+            let field = if responses {
+                &images[0]["image_url"]
+            } else {
+                &images[0]["image_url"]["url"]
+            };
+            assert_eq!(field, &format!("data:image/png;base64,{png}"));
+        } else {
+            assert!(!body.to_string().contains(png));
+        }
+        assert_eq!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "ViewImage" || tool["function"]["name"] == "ViewImage"),
+            vision
+        );
+        println!(
+            "PHASE2 verified_image_grant={vision} pixel_blocks={} path={} inference_posts=1",
+            images.len(),
+            if responses {
+                "/v1/responses"
+            } else {
+                "/v1/chat/completions"
+            }
+        );
+    }
+    server.abort();
 }
 
 #[tokio::test]
