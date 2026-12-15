@@ -6,7 +6,7 @@ use std::{
 
 use axum::{Json, Router, routing::post};
 use openh3_ai_agent::{
-    IAgentTask,
+    AgentStreamEvent, IAgentTask,
     manager::aionrs::AionrsAgentManager,
     types::{AionrsResolvedConfig, SendMessageData},
 };
@@ -14,9 +14,22 @@ use serde_json::{Value, json};
 
 #[tokio::test]
 async fn native_document_reader_returns_excel_sheets_in_one_read_without_uploading_the_file() {
+    exercise_spreadsheet(false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn transient_document_lock_needs_one_confirmation_and_one_model_tool_call() {
+    exercise_spreadsheet(true).await;
+}
+
+async fn exercise_spreadsheet(simulate_lock: bool) {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
+    if simulate_lock {
+        std::fs::write(workspace.join(".aionrs.toml"), "[tools]\nallow_list = []\n").unwrap();
+    }
     let path = root.path().join("报价.xlsx");
     let mut book = rust_xlsxwriter::Workbook::new();
     let data = book.add_worksheet().set_name("数据").unwrap();
@@ -96,14 +109,54 @@ async fn native_document_reader_returns_excel_sheets_in_one_read_without_uploadi
         files: vec![path.to_string_lossy().into_owned()],
         inject_skills: vec![],
     };
-    tokio::time::timeout(Duration::from_secs(15), agent.send_message(message))
-        .await
-        .unwrap()
-        .unwrap();
+    let mut events = agent.subscribe();
+    let turn = agent.send_message(message);
+    tokio::pin!(turn);
+    let mut approvals = 0;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            tokio::select! {
+                result = &mut turn => {result.unwrap();break;}
+                event = events.recv() => if let AgentStreamEvent::AcpPermission(permission)=event.unwrap() {
+                    approvals+=1;
+                    assert!(simulate_lock && approvals==1, "unexpected or duplicate permission");
+                    let card=permission.as_confirmation().unwrap();
+                    // Hold the file exactly when the native read is approved,
+                    // simulating a short exclusive lock while Office saves it.
+                    #[cfg(windows)]
+                    let lock={
+                        use std::os::windows::fs::OpenOptionsExt;
+                        let handle=std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+                        assert_eq!(std::fs::File::open(&path).unwrap_err().raw_os_error(),Some(32));
+                        handle
+                    };
+                    agent.confirm_and_wait("workbook",&card.call_id,
+                        json!({"value":"proceed_once","confirmation_id":card.id})).await.unwrap();
+                    #[cfg(windows)]
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        drop(lock);
+                    });
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(approvals, usize::from(simulate_lock));
     server.abort();
     assert_eq!(std::fs::read(path).unwrap(), original);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .count(),
+        1
+    );
     assert!(
         requests[0]["tools"]
             .as_array()
