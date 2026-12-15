@@ -146,6 +146,14 @@
         "title": "Protocole du modèle non pris en charge",
         "body": "Cette version d’OpenH3 ne prend pas en charge le protocole du modèle. Vérifiez si une mise à jour est disponible."
       },
+      "image_unavailable": {
+        "title": "La saisie d’images n’est plus disponible",
+        "body": "Ce modèle ne peut plus lire les images précédentes. L’historique de la conversation est conservé. Choisissez un modèle qui accepte les images ou démarrez une nouvelle discussion en texte seul."
+      },
+      "image_invalid": {
+        "title": "Image jointe indisponible",
+        "body": "Vérifiez que chaque image s’ouvre. Supprimez ou remplacez les fichiers illisibles. Utilisez des images PNG, JPEG, WebP ou GIF et limitez leur taille totale à 20 MiB par message."
+      },
       "history_incompatible": {
         "title": "Historique de conversation incompatible",
         "body": "La conversion de l’historique présente un risque. Vérifiez les appels d’outils en attente ou démarrez une autre conversation. Votre historique est conservé."

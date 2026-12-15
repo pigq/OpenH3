@@ -200,6 +200,26 @@ describe('Managed text error diagnostics', () => {
     expect(JSON.stringify(snapshot)).not.toMatch(/private|request_id/);
   });
 
+  it.each([
+    ['image_invalid', 'Image attachment unavailable', /20 MiB/],
+    ['image_unavailable', 'Image input no longer available', /conversation history is preserved/i],
+  ] as const)('shows safe guidance for %s without a resend action', async (reason, title, guidance) => {
+    const user = userEvent.setup();
+    const data = { ...detail, stage: 'binding', reason, request_id: null, status: null };
+    const message = failure(JSON.stringify(data));
+    const onClick = vi.fn();
+    render(
+      <MessageTips message={message} recoveryAction={{ kind: 'resend', onClick, disabled: false, loading: false }} />
+    );
+    expect(screen.getByText(title)).toBeVisible();
+    expect(screen.getByText(guidance)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(JSON.parse(await navigator.clipboard.readText())).toEqual({ ...data, client_version: '3.1.8' });
+    expect(onClick).not.toHaveBeenCalled();
+    expect(document.body).not.toHaveTextContent('private');
+  });
+
   it('keeps unknown metadata empty and offers account recovery on a verified sign-in failure', async () => {
     const user = userEvent.setup();
     const data = {

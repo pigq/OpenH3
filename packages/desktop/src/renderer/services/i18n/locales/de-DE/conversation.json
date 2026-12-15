@@ -146,6 +146,14 @@
         "title": "Modellprotokoll nicht unterstützt",
         "body": "Diese Version von OpenH3 unterstützt das Modellprotokoll nicht. Prüfe, ob ein Update verfügbar ist."
       },
+      "image_unavailable": {
+        "title": "Bildeingabe nicht mehr verfügbar",
+        "body": "Dieses Modell kann frühere Bilder nicht mehr lesen. Ihr Gesprächsverlauf bleibt erhalten. Wählen Sie ein Modell mit Bildeingabe oder starten Sie einen neuen Textchat."
+      },
+      "image_invalid": {
+        "title": "Bildanhang nicht verfügbar",
+        "body": "Prüfen Sie, ob sich die Bilder öffnen lassen. Entfernen oder ersetzen Sie unlesbare Dateien. Verwenden Sie PNG, JPEG, WebP oder GIF mit insgesamt höchstens 20 MiB an Bildern pro Nachricht."
+      },
       "history_incompatible": {
         "title": "Verlauf nicht kompatibel",
         "body": "Der Verlauf konnte nicht sicher konvertiert werden. Prüfe ausstehende Werkzeugaufrufe oder starte eine neue Unterhaltung. Der bisherige Verlauf bleibt erhalten."

@@ -71,6 +71,9 @@ const transientManagedErrorCodes = new Set([
 export const isRetryableManagedTip = (message: IMessageTips): boolean => {
   const error = message.content.error;
   const diagnostic = managedDiagnostic(message);
+  // Retained images require a compatible selection, and invalid attachments
+  // need user edits. Never replay either failure with the original files.
+  if (diagnostic?.reason === 'image_unavailable' || diagnostic?.reason === 'image_invalid') return false;
   // A timeout or broken stream does not establish that a request was rejected.
   // Only preflight failures can offer the existing manual resend action.
   if (diagnostic !== undefined && diagnostic?.stage !== 'catalog' && diagnostic?.stage !== 'binding') return false;

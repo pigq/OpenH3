@@ -129,6 +129,14 @@
         "title": "Model protokolü desteklenmiyor",
         "body": "OpenH3'ün bu sürümü modelin protokolünü kullanamıyor. Uygulama güncellemelerini kontrol edin."
       },
+      "image_unavailable": {
+        "title": "Görüntü girişi artık kullanılamıyor",
+        "body": "Bu model artık önceki görüntüleri okuyamıyor. Sohbet geçmişiniz korunuyor. Görüntü kabul eden bir model seçin veya yalnızca metin içeren yeni bir sohbet başlatın."
+      },
+      "image_invalid": {
+        "title": "Ekli görüntü kullanılamıyor",
+        "body": "Görüntülerin açıldığını kontrol edin. Okunamayan dosyaları kaldırın veya değiştirin. PNG, JPEG, WebP ya da GIF kullanın. Bu mesajdaki görüntülerin toplam boyutu 20 MiB değerini aşmamalıdır."
+      },
       "history_incompatible": {
         "title": "Görüşme geçmişi uyumsuz",
         "body": "Geçmiş güvenli bir şekilde dönüştürülemedi. Bekleyen araç çağrılarını kontrol edin veya yeni bir görüşme başlatın. Geçmişiniz korunuyor."

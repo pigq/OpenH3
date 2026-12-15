@@ -146,6 +146,14 @@
         "title": "Protocolo de modelo no compatible",
         "body": "Esta versión de OpenH3 no admite el protocolo del modelo. Comprueba si hay actualizaciones de la aplicación."
       },
+      "image_unavailable": {
+        "title": "La entrada de imágenes ya no está disponible",
+        "body": "Este modelo ya no puede leer las imágenes anteriores. Se conserva el historial de la conversación. Elige un modelo que admita imágenes o inicia un nuevo chat de solo texto."
+      },
+      "image_invalid": {
+        "title": "Imagen adjunta no disponible",
+        "body": "Comprueba que las imágenes se abran. Elimina o sustituye los archivos ilegibles. Usa PNG, JPEG, WebP o GIF y limita el tamaño total de las imágenes de este mensaje a 20 MiB."
+      },
       "history_incompatible": {
         "title": "Historial de conversación incompatible",
         "body": "No se pudo convertir el historial de forma segura. Revisa las llamadas a herramientas pendientes o inicia otra conversación. El historial se conserva."

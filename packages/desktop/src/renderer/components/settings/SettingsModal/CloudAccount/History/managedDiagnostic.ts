@@ -11,6 +11,8 @@ export const MANAGED_ERROR_KEYS = {
   protocol_unsupported: 'managed.protocol_unsupported',
   capability_unsupported: 'codes.USER_LLM_PROVIDER_UNSUPPORTED_MODEL',
   tools_unavailable: 'codes.USER_LLM_PROVIDER_TOOL_CAPABILITY',
+  image_unavailable: 'managed.image_unavailable',
+  image_invalid: 'managed.image_invalid',
   history_incompatible: 'managed.history_incompatible',
   rate_limited: 'managed.rate_limited',
   gateway: 'managed.gateway',

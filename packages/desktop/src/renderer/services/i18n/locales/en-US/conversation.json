@@ -146,6 +146,14 @@
         "title": "Unsupported model protocol",
         "body": "This version of OpenH3 can’t use the model’s protocol. Check for an app update."
       },
+      "image_unavailable": {
+        "title": "Image input no longer available",
+        "body": "This model can no longer read earlier images. Your conversation history is preserved. Choose a model that accepts images or start a new text-only chat."
+      },
+      "image_invalid": {
+        "title": "Image attachment unavailable",
+        "body": "Check that each image opens. Remove or replace any unreadable files. Use PNG, JPEG, WebP or GIF and keep all images in this message within 20 MiB in total."
+      },
       "history_incompatible": {
         "title": "Conversation history is incompatible",
         "body": "OpenH3 couldn’t safely convert this history. Review pending tool calls or start a new conversation. Your history is preserved."
