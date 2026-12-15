@@ -12,6 +12,12 @@ pub struct SaveCloudAccount<'a> {
     pub state: &'a str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudModelCapabilities {
+    pub supports_tools: bool,
+    pub image_input: bool,
+}
+
 /// Service-owned admission snapshot, bound to the exact authenticated grant.
 pub struct SaveCloudCatalog<'a> {
     pub owner: &'a str,
@@ -20,7 +26,7 @@ pub struct SaveCloudCatalog<'a> {
     pub subject: &'a str,
     pub provider_id: &'a str,
     /// Exact model IDs paired with one verified protocol each. No aliases.
-    pub models: &'a [(String, String, bool)],
+    pub models: &'a [(String, String, CloudModelCapabilities)],
 }
 
 #[async_trait::async_trait]
@@ -39,13 +45,13 @@ pub trait ICloudAccountRepository: Send + Sync {
     /// CAS commit of activation or rotation, including the provider enabled flag.
     async fn save_active(&self, input: SaveCloudAccount<'_>) -> Result<(), DbError>;
     async fn replace_catalog(&self, input: SaveCloudCatalog<'_>) -> Result<(), DbError>;
-    /// None denies selection; Some carries the exact verified tool capability.
-    async fn model_tools(
+    /// Return both permissions from the same protocol- and grant-bound snapshot.
+    async fn model_capabilities(
         &self,
         input: SaveCloudCatalog<'_>,
         model: &str,
         protocol: &str,
-    ) -> Result<Option<bool>, DbError>;
+    ) -> Result<Option<CloudModelCapabilities>, DbError>;
 }
 
 pub struct SqliteCloudAccountRepository {
@@ -105,7 +111,7 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
         // owns capability/pricing validation; this port admits only known modes.
         let mut ids = Vec::new();
         let mut settings = std::collections::BTreeMap::new();
-        for (id, protocol, supports_tools) in p.models {
+        for (id, protocol, capabilities) in p.models {
             if id.is_empty() || id.len() > 255 || ids.contains(id) {
                 return Err(conflict());
             }
@@ -117,7 +123,11 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
             ids.push(id.clone());
             settings.insert(
                 id,
-                serde_json::json!({"image_input":"unsupported","openai_api_mode":mode,"supports_tools":supports_tools}),
+                serde_json::json!({
+                    "image_input":if capabilities.image_input { "supported" } else { "unsupported" },
+                    "openai_api_mode":mode,
+                    "supports_tools":capabilities.supports_tools,
+                }),
             );
         }
         let models = serde_json::to_string(&ids).map_err(|_| conflict())?;
@@ -128,7 +138,12 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
         tx.commit().await?;
         Ok(())
     }
-    async fn model_tools(&self, p: SaveCloudCatalog<'_>, model: &str, protocol: &str) -> Result<Option<bool>, DbError> {
+    async fn model_capabilities(
+        &self,
+        p: SaveCloudCatalog<'_>,
+        model: &str,
+        protocol: &str,
+    ) -> Result<Option<CloudModelCapabilities>, DbError> {
         let row: Option<(String, String)> = sqlx::query_as("SELECT models, model_settings FROM providers WHERE id = ? AND user_id = ? AND managed_by = 'cloud_account' AND enabled = 1 AND EXISTS (SELECT 1 FROM cloud_accounts WHERE owner = ? AND issuer = ? AND generation = ? AND subject = ? AND provider_id = providers.id AND state = 'active')")
             .bind(p.provider_id).bind(p.owner).bind(p.owner).bind(p.issuer).bind(p.generation).bind(p.subject).fetch_optional(&self.pool).await?;
         let Some((models, settings)) = row else {
@@ -145,7 +160,16 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
         Ok(settings
             .get(model)
             .filter(|s| models.iter().any(|id| id == model) && s["openai_api_mode"] == mode)
-            .and_then(|s| s["supports_tools"].as_bool()))
+            .and_then(|s| {
+                Some(CloudModelCapabilities {
+                    supports_tools: s["supports_tools"].as_bool()?,
+                    image_input: match s["image_input"].as_str()? {
+                        "supported" => true,
+                        "unsupported" => false,
+                        _ => return None,
+                    },
+                })
+            }))
     }
     async fn load(&self, owner: &str, issuer: &str) -> Result<Option<CloudAccountRow>, DbError> {
         Ok(

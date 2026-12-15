@@ -132,6 +132,19 @@ fn supported_protocol(protocol: &str) -> bool {
     matches!(protocol, "ChatCompletions" | "Responses")
 }
 
+/// The gateway declares an exact, unordered set. Unknown and duplicate
+/// modalities cannot be silently ignored when authorizing image content.
+fn supports_image_input(model: &CloudAccountModel) -> bool {
+    model.input_capabilities == ["text", "image"] || model.input_capabilities == ["image", "text"]
+}
+
+pub(super) fn model_capabilities(model: &CloudAccountModel) -> openh3_db::CloudModelCapabilities {
+    openh3_db::CloudModelCapabilities {
+        supports_tools: model.supports_tools,
+        image_input: supports_image_input(model),
+    }
+}
+
 /// Resolve only the selected model. Missing or ambiguous entries cannot
 /// silently switch the user to a different billable model.
 pub(super) fn verified_model<'a>(catalog: &'a CloudAccountModelsResponse, id: &str) -> Result<&'a CloudAccountModel> {
@@ -241,7 +254,7 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
         m.selection_unavailable_reason = if counts[&m.model_id] > 1 {
             Some("ambiguous_model_protocol")
         } else if m.purpose != "text"
-            || m.input_capabilities != ["text"]
+            || (m.input_capabilities != ["text"] && !supports_image_input(m))
             || !supported_protocol(&m.protocol)
             || m.context_limit <= 0
             || m.max_output_tokens == 0

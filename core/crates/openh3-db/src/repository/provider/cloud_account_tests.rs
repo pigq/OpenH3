@@ -27,9 +27,17 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
     })
     .await
     .unwrap();
+    let multimodal = CloudModelCapabilities {
+        supports_tools: true,
+        image_input: true,
+    };
+    let text_only = CloudModelCapabilities {
+        supports_tools: false,
+        image_input: false,
+    };
     let models = vec![
-        ("actual-id".into(), "Responses".into(), true),
-        ("gpt-4o".into(), "ChatCompletions".into(), false),
+        ("actual-id".into(), "Responses".into(), multimodal),
+        ("gpt-4o".into(), "ChatCompletions".into(), text_only),
     ];
     let input = || SaveCloudCatalog {
         owner: &owner,
@@ -46,6 +54,7 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         .unwrap();
     let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
     assert_eq!(settings["actual-id"]["supports_tools"], true);
+    assert_eq!(settings["actual-id"]["image_input"], "supported");
     assert_eq!(settings["gpt-4o"]["supports_tools"], false);
     assert_eq!(settings["gpt-4o"]["image_input"], "unsupported");
     for wrong in [
@@ -76,8 +85,8 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         ));
     }
     let duplicates = vec![
-        ("same".into(), "Responses".into(), true),
-        ("same".into(), "ChatCompletions".into(), false),
+        ("same".into(), "Responses".into(), multimodal),
+        ("same".into(), "ChatCompletions".into(), text_only),
     ];
     assert!(matches!(
         repo.replace_catalog(SaveCloudCatalog {
@@ -88,15 +97,21 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         Err(crate::DbError::Conflict(_))
     ));
     assert_eq!(
-        repo.model_tools(input(), "actual-id", "Responses").await.unwrap(),
-        Some(true)
+        repo.model_capabilities(input(), "actual-id", "Responses")
+            .await
+            .unwrap(),
+        Some(multimodal)
     );
     assert_eq!(
-        repo.model_tools(input(), "gpt-4o", "ChatCompletions").await.unwrap(),
-        Some(false)
+        repo.model_capabilities(input(), "gpt-4o", "ChatCompletions")
+            .await
+            .unwrap(),
+        Some(text_only)
     );
     assert_eq!(
-        repo.model_tools(input(), "actual-id", "ChatCompletions").await.unwrap(),
+        repo.model_capabilities(input(), "actual-id", "ChatCompletions")
+            .await
+            .unwrap(),
         None
     );
     repo.disconnect(&owner, "https://issuer.test").await.unwrap();
@@ -104,7 +119,12 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         repo.replace_catalog(input()).await,
         Err(crate::DbError::Conflict(_))
     ));
-    assert_eq!(repo.model_tools(input(), "actual-id", "Responses").await.unwrap(), None);
+    assert_eq!(
+        repo.model_capabilities(input(), "actual-id", "Responses")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

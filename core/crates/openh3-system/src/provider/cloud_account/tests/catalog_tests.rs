@@ -15,6 +15,145 @@ async fn serve_catalog(server: &MockServer, response: ResponseTemplate) {
 }
 
 #[tokio::test]
+async fn image_admission_follows_verified_grant_without_transport_or_model_name_inference() {
+    let (server, db, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    let id = "vision-by-name-only";
+    serve_catalog(&server, ok(catalog(vec![model(id, "ChatCompletions")]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(svc.authorize_image_input(&owner, &provider, id, None).await, Ok(false));
+    let mut multimodal = model(id, "Responses");
+    multimodal["input_capabilities"] = json!(["image", "text"]);
+    multimodal["supports_tools"] = json!(false);
+    serve_catalog(&server, ok(catalog(vec![multimodal.clone()]))).await;
+    svc.models(&owner).await.unwrap();
+    let granted = svc
+        .authorize_model_capabilities(&owner, &provider, id, Some("Responses"))
+        .await
+        .unwrap();
+    assert!(granted.image_input);
+    assert!(!granted.supports_tools);
+    assert_eq!(
+        svc.authorize_image_input(&owner, &provider, id, Some("ChatCompletions"))
+            .await,
+        Err(CloudAccountError::ModelUnsupported)
+    );
+    assert_eq!(svc.authorize_image_input(&owner, &provider, id, None).await, Ok(true));
+    let cold = service_for(&db, &server);
+    assert_eq!(
+        cold.authorize_image_input(&owner, &provider, id, None).await,
+        Err(CloudAccountError::CatalogUnavailable)
+    );
+    let mut old = model(id, "Responses");
+    old["supports_tools"] = json!(false);
+    serve_catalog(&server, ok(catalog(vec![old]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(
+        svc.authorize_image_input(&owner, &provider, id, Some("Responses"))
+            .await,
+        Ok(false)
+    );
+    let settings: String = sqlx::query_scalar("SELECT model_settings FROM providers WHERE id=?")
+        .bind(&provider)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(settings[id]["image_input"], "unsupported");
+    serve_catalog(&server, ok(catalog(vec![multimodal]))).await;
+    svc.models(&owner).await.unwrap();
+    sqlx::query("UPDATE providers SET model_settings=? WHERE id=?")
+        .bind(settings.to_string())
+        .bind(&provider)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.authorize_image_input(&owner, &provider, id, None).await,
+        Err(CloudAccountError::Policy)
+    );
+    serve_catalog(&server, ok(catalog(vec![]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(
+        svc.authorize_image_input(&owner, &provider, id, None).await,
+        Err(CloudAccountError::ModelUnavailable)
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/models"))
+            .count(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn verified_image_text_catalog_requires_exact_input_capabilities_and_persists_settings() {
+    let (server, db, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    let mut entries = vec![model("vision-by-name-only", "Responses")];
+    for (id, protocol, capabilities) in [
+        ("opaque-a", "Responses", json!(["text", "image"])),
+        ("opaque-b", "ChatCompletions", json!(["image", "text"])),
+        ("no-text", "Responses", json!(["image"])),
+        ("duplicate-image", "Responses", json!(["text", "image", "image"])),
+        ("duplicate-text", "Responses", json!(["text", "text"])),
+        ("unknown", "Responses", json!(["image", "text", "audio"])),
+        ("case", "Responses", json!(["text", "Image"])),
+        ("empty", "Responses", json!([])),
+        ("future", "Unverified", json!(["text", "image"])),
+    ] {
+        let mut entry = model(id, protocol);
+        entry["input_capabilities"] = capabilities;
+        entries.push(entry);
+    }
+    let mut non_text = model("wrong-purpose", "Responses");
+    non_text["purpose"] = json!("image");
+    non_text["input_capabilities"] = json!(["image", "text"]);
+    entries.push(non_text);
+    serve_catalog(&server, ok(catalog(entries))).await;
+    let snapshot = svc.models(&owner).await.unwrap();
+    let selectable = snapshot
+        .models
+        .iter()
+        .filter(|m| m.selection_unavailable_reason.is_none())
+        .map(|m| m.model_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(selectable, ["vision-by-name-only", "opaque-a", "opaque-b"]);
+    let settings: String = sqlx::query_scalar("SELECT model_settings FROM providers WHERE id=?")
+        .bind(&provider)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(settings.as_object().unwrap().len(), 3);
+    assert_eq!(settings["opaque-a"]["image_input"], "supported");
+    assert_eq!(settings["opaque-a"]["openai_api_mode"], "responses");
+    assert_eq!(settings["opaque-b"]["image_input"], "supported");
+    assert_eq!(settings["opaque-b"]["openai_api_mode"], "chat_completions");
+    assert_eq!(settings["vision-by-name-only"]["image_input"], "unsupported");
+    for entry in &snapshot.models[3..] {
+        assert_eq!(
+            entry.selection_unavailable_reason.as_deref(),
+            Some("unsupported_verification")
+        );
+        let error = if entry.model_id == "future" {
+            CloudAccountError::ModelUnsupported
+        } else {
+            CloudAccountError::ModelCapabilityUnsupported
+        };
+        assert_eq!(
+            svc.authorize_image_input(&owner, &provider, &entry.model_id, None)
+                .await,
+            Err(error)
+        );
+    }
+}
+
+#[tokio::test]
 async fn reservation_excludes_refresh_until_dispatch_then_coalesces_pending_reads() {
     let (server, _, svc, owner) = connected().await;
     let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;

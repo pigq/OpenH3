@@ -1,6 +1,6 @@
 use super::validation::*;
 use super::*;
-use openh3_db::SaveCloudCatalog;
+use openh3_db::{CloudModelCapabilities, SaveCloudCatalog};
 use std::{sync::atomic::Ordering, time::Duration};
 use tokio::time::Instant;
 
@@ -47,7 +47,7 @@ impl CatalogObservation {
 }
 
 impl Stored {
-    fn catalog<'a>(&'a self, models: &'a [(String, String, bool)]) -> SaveCloudCatalog<'a> {
+    fn catalog<'a>(&'a self, models: &'a [(String, String, CloudModelCapabilities)]) -> SaveCloudCatalog<'a> {
         SaveCloudCatalog {
             owner: &self.owner,
             issuer: &self.issuer,
@@ -217,7 +217,7 @@ impl CloudAccountService {
             .models
             .iter()
             .filter(|m| m.selection_unavailable_reason.is_none())
-            .map(|m| (m.model_id.clone(), m.protocol.clone(), m.supports_tools))
+            .map(|m| (m.model_id.clone(), m.protocol.clone(), model_capabilities(m)))
             .collect();
         self.repo.replace_catalog(s.catalog(&selections)).await?;
         self.check_catalog_lifetime(s).await?;
@@ -236,12 +236,12 @@ impl CloudAccountService {
     }
 
     async fn text_model_admitted(&self, s: &Stored, model: &CloudAccountModel) -> Result<bool> {
-        let tools = self
+        let capabilities = self
             .repo
-            .model_tools(s.catalog(&[]), &model.model_id, &model.protocol)
+            .model_capabilities(s.catalog(&[]), &model.model_id, &model.protocol)
             .await?;
         self.check_catalog_lifetime(s).await?;
-        Ok(tools == Some(model.supports_tools))
+        Ok(capabilities == Some(model_capabilities(model)))
     }
 
     /// At a turn boundary, resolve the latest verified metadata under the
@@ -283,7 +283,9 @@ impl CloudAccountService {
     /// Recheck permission after a pending approval without changing the
     /// running turn's protocol or performing any authenticated network IO.
     pub async fn authorize_current_tools(&self, owner: &str, provider: &str, model: &str) -> Result<bool> {
-        self.local_admission(owner, provider, model, None).await
+        self.authorize_model_capabilities(owner, provider, model, None)
+            .await
+            .map(|caps| caps.supports_tools)
     }
 
     /// Preserve the generic denial used by existing non-interactive callers.
@@ -305,10 +307,32 @@ impl CloudAccountService {
         model: &str,
         protocol: &str,
     ) -> Result<bool> {
-        self.local_admission(owner, provider, model, Some(protocol)).await
+        self.authorize_model_capabilities(owner, provider, model, Some(protocol))
+            .await
+            .map(|caps| caps.supports_tools)
     }
 
-    async fn local_admission(&self, owner: &str, provider: &str, model: &str, protocol: Option<&str>) -> Result<bool> {
+    /// Check image permission without polling the gateway or changing the selected model.
+    pub async fn authorize_image_input(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        protocol: Option<&str>,
+    ) -> Result<bool> {
+        self.authorize_model_capabilities(owner, provider, model, protocol)
+            .await
+            .map(|caps| caps.image_input)
+    }
+
+    /// Recheck both capabilities against one local observation and its persisted admission.
+    pub async fn authorize_model_capabilities(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        protocol: Option<&str>,
+    ) -> Result<CloudModelCapabilities> {
         let s = self.model_grant(owner, provider, model).await?;
         let flight = self.catalog_flight(owner).await;
         let slot = flight.lock().await;
@@ -327,6 +351,6 @@ impl CloudAccountService {
         if !self.text_model_admitted(&s, entry).await? {
             return Err(Error::Policy);
         }
-        Ok(entry.supports_tools)
+        Ok(model_capabilities(entry))
     }
 }
