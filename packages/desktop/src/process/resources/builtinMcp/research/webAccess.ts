@@ -52,12 +52,12 @@ export function validatePublicUrl(value: string): URL {
 export type WebPage = { url: string; text: string; contentType: string; status: number };
 
 /** Bounded public HTTP reads with DNS pinned per request and every redirect validated. */
-export async function readPublicPage(value: string): Promise<WebPage> {
-  const signal = AbortSignal.timeout(20_000);
+export async function readPublicPage(value: string, signal = AbortSignal.timeout(20_000)): Promise<WebPage> {
   let url = validatePublicUrl(value);
+  const proxy = resolveH3DownloadProxy();
   for (let redirects = 0; redirects <= 4; redirects++) {
+    signal.throwIfAborted();
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
-    const proxy = resolveH3DownloadProxy();
     const addresses = await Promise.race([
       dns.lookup(hostname, { all: true }),
       new Promise<never>((_, reject) =>
@@ -79,6 +79,7 @@ export async function readPublicPage(value: string): Promise<WebPage> {
             : {}),
           headers: {
             'user-agent': 'OpenH3/1.0 (public-page-reader)',
+            ...(['cn.bing.com', 'www.so.com'].includes(hostname) ? { 'accept-language': 'zh-CN,zh;q=0.9' } : {}),
             accept: 'text/html,application/json,text/plain,application/xml;q=0.9',
             'accept-encoding': 'identity',
           },

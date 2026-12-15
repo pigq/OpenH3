@@ -405,6 +405,174 @@ async fn managed_prefix_preserves_base_path_for_both_protocols() {
 }
 
 #[tokio::test]
+async fn managed_400_diagnostic_retains_only_the_gateway_correlation_id() {
+    let request_id = "20261214093354123000000aabbccddAb12Cd34";
+    for (header, valid) in [(request_id, true), (SENTINEL, false)] {
+        let server = server(
+            ResponseTemplate::new(400)
+                .insert_header("x-oneapi-request-id", header)
+                .insert_header("x-request-id", SENTINEL)
+                .set_body_json(json!({"error":{"code":"native_request_failed","message":SENTINEL}})),
+        )
+        .await;
+        let error = collect(&provider(&server.uri(), OpenAiApiMode::Responses))
+            .await
+            .unwrap_err();
+        assert_safe(&format!("{error:?} {error}"));
+        assert_eq!(error.to_string().contains(request_id), valid);
+        assert_one(&server).await;
+    }
+}
+
+#[tokio::test]
+async fn managed_responses_replay_only_gateway_accepted_fields() {
+    use aion_types::message::{ContentBlock, Message, Role};
+    let mut req = request();
+    req.messages = vec![
+        Message::new(Role::User, vec![ContentBlock::Text { text: "file".into() }]),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ProviderItem {
+                    provider: "openai_responses".into(),
+                    item: json!({
+                        "type":"reasoning","id":"rs_1","content":[],"encrypted_content":"private",
+                        "summary":[{"type":"summary_text","text":"summary","extension":1}]
+                    }),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_x".into(),
+                    name: "Read".into(),
+                    input: json!({}),
+                    extra: Some(json!({
+                        "openai_responses":{"function_call":{"type":"function_call","id":"fc_x","status":"completed",
+                        "name":"Read","namespace":"tools","arguments":"{}","call_id":"call_x"}}
+                    })),
+                },
+            ],
+        ),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call_x".into(),
+                content: "file result".into(),
+                is_error: false,
+            }],
+        ),
+    ];
+    let mode = OpenAiApiMode::Responses;
+    let server = server(successful_stream(mode)).await;
+    provider(&server.uri(), mode).stream(&req).await.unwrap();
+    let calls = server.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 1);
+    let body: Value = calls[0].body_json().unwrap();
+    assert_eq!(
+        body["input"][1],
+        json!({"type":"reasoning","id":"rs_1","encrypted_content":"private",
+        "summary":[{"type":"summary_text","text":"summary"}]})
+    );
+    assert_eq!(
+        body["input"][2],
+        json!({"type":"function_call","name":"Read","id":"fc_x","status":"completed",
+        "arguments":"{}","call_id":"call_x"})
+    );
+    assert_eq!(body["input"][3]["output"], "file result");
+
+    // A different channel may not recognize the previous channel's item id.
+    // Rebuild the wire history only, preserving the tool call_id and output.
+    req.messages[1].content.remove(0);
+    let gateway = scripted_server(vec![
+        ResponseTemplate::new(400).set_body_json(json!({"error":{"code":"native_request_failed"}})),
+        successful_stream(mode),
+    ])
+    .await;
+    let mut stream = provider(&gateway.uri(), mode).stream(&req).await.unwrap();
+    while stream.recv().await.is_some() {}
+    let calls = gateway.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 2);
+    let mut original: Value = calls[0].body_json().unwrap();
+    assert_eq!(original["input"][1]["call_id"], "call_x");
+    original["input"][1].as_object_mut().unwrap().remove("id");
+    original["input"][1].as_object_mut().unwrap().remove("status");
+    assert_eq!(calls[1].body_json::<Value>().unwrap(), original);
+}
+
+#[tokio::test]
+async fn managed_400_rebuilds_only_rejected_responses_history_once() {
+    use aion_types::message::{ContentBlock, Message, Role};
+    let mut req = request();
+    req.messages = vec![
+        Message::new(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "read the document".into(),
+            }],
+        ),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ProviderItem {
+                    provider: "openai_responses".into(),
+                    item: json!({
+                        "type":"reasoning","id":"rs_1","encrypted_content":"encrypted","summary":[]
+                    }),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    input: json!({"path":"file.docx"}),
+                    extra: None,
+                },
+            ],
+        ),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: "processed-once".into(),
+                is_error: false,
+            }],
+        ),
+    ];
+    for (code, should_repair, succeeds) in [
+        ("invalid_encrypted_content", true, true),
+        ("native_request_failed", true, true),
+        ("native_request_failed", true, false),
+        ("content_policy_violation", false, false),
+        ("bad_model", false, false),
+        ("native_invalid_request", false, false),
+    ] {
+        let error = || ResponseTemplate::new(400).set_body_json(json!({"error":{"code":code,"message":SENTINEL}}));
+        let server = scripted_server(vec![
+            error(),
+            if succeeds {
+                successful_stream(OpenAiApiMode::Responses)
+            } else {
+                error()
+            },
+        ])
+        .await;
+        let provider = provider(&server.uri(), OpenAiApiMode::Responses);
+        let response = provider.stream(&req).await;
+        assert_eq!(response.is_ok(), succeeds, "{code}");
+        if let Err(error) = response {
+            assert_safe(&format!("{error:?} {error}"));
+        }
+        let calls = server.received_requests().await.unwrap();
+        assert_eq!(calls.len(), if should_repair { 2 } else { 1 }, "{code}");
+        if should_repair {
+            let mut original: Value = calls[0].body_json().unwrap();
+            let retry: Value = calls[1].body_json().unwrap();
+            let input = original["input"].as_array_mut().unwrap();
+            assert_eq!(input.remove(1)["type"], "reasoning");
+            assert_eq!(input[1]["call_id"], "call_1");
+            assert_eq!(input[2]["output"], "processed-once");
+            assert_eq!(retry, original);
+        }
+    }
+}
+
+#[tokio::test]
 async fn managed_permanent_http_errors_are_not_replayed_or_retained() {
     for status in [400, 401, 402, 403, 404, 409, 413, 422] {
         let server = server(ResponseTemplate::new(status).set_body_string(SENTINEL)).await;

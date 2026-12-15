@@ -203,8 +203,13 @@ const GuidPage: React.FC = () => {
         .catch((_error: unknown): AssistantDetail | null => null)
   );
   const resolvedAssistantDefaults = useMemo(
-    () => resolveGuidAssistantDefaults(selectedAssistantDetail, availableMcpServers),
-    [selectedAssistantDetail, availableMcpServers]
+    () =>
+      resolveGuidAssistantDefaults(
+        selectedAssistantDetail,
+        availableMcpServers,
+        agentSelection.currentAgentModeOptions
+      ),
+    [selectedAssistantDetail, availableMcpServers, agentSelection.currentAgentModeOptions]
   );
   const selectedSkillNames = useMemo(() => {
     const disabledBuiltinSkillSet = new Set(
@@ -453,12 +458,14 @@ const GuidPage: React.FC = () => {
   const [appliedAssistantDefaultsKey, setAppliedAssistantDefaultsKey] = useState<string | null>(null);
   const appliedAssistantDefaultsKeyRef = useRef<string | null>(null);
   const manualModelSelectionAssistantRef = useRef<string | null>(null);
+  const manualModeSelectionAssistantRef = useRef<string | null>(null);
   const manualThoughtLevelSelectionAssistantRef = useRef<string | null>(null);
   useEffect(() => {
     if (!selectedAssistantId || !selectedAssistantDetail) {
       appliedAssistantDefaultsKeyRef.current = null;
       setAppliedAssistantDefaultsKey(null);
       manualModelSelectionAssistantRef.current = null;
+      manualModeSelectionAssistantRef.current = null;
       manualThoughtLevelSelectionAssistantRef.current = null;
       return;
     }
@@ -470,10 +477,21 @@ const GuidPage: React.FC = () => {
     appliedAssistantDefaultsKeyRef.current = signature;
 
     const applyAssistantDefaults = async () => {
-      const resolvedDefaults = resolveGuidAssistantDefaults(selectedAssistantDetail, availableMcpServers);
+      const resolvedDefaults = resolvedAssistantDefaults;
       const effectiveBackend = agentSelection.selectedAssistantBackend;
       const shouldApplyDefaultModel = manualModelSelectionAssistantRef.current !== selectedAssistantId;
       const shouldApplyDefaultThoughtLevel = manualThoughtLevelSelectionAssistantRef.current !== selectedAssistantId;
+
+      // Apply the permission before any async model selection. Refreshing providers
+      // or MCP entries must not undo a manual choice made on this composer.
+      if (resolvedDefaults.permissionMode && manualModeSelectionAssistantRef.current !== selectedAssistantId) {
+        const modes = agentSelection.currentAgentModeOptions;
+        const selected =
+          modes.length === 0 || modes.some((mode) => mode.value === resolvedDefaults.permissionMode)
+            ? resolvedDefaults.permissionMode
+            : modes[0].value;
+        agentSelection.setSelectedMode(selected, { persistPreference: false });
+      }
 
       if (shouldApplyDefaultModel && effectiveBackend === 'aionrs') {
         if (resolvedDefaults.modelId) {
@@ -508,17 +526,7 @@ const GuidPage: React.FC = () => {
         agentSelection.setSelectedAcpModel(null, { persistPreference: false });
       }
 
-      if (resolvedDefaults.permissionMode) {
-        const availableModeIds = new Set(agentSelection.currentAgentModeOptions.map((mode) => mode.value));
-        if (availableModeIds.size === 0 || availableModeIds.has(resolvedDefaults.permissionMode)) {
-          agentSelection.setSelectedMode(resolvedDefaults.permissionMode, { persistPreference: false });
-        } else {
-          const fallbackMode = agentSelection.currentAgentModeOptions[0]?.value;
-          if (fallbackMode) {
-            agentSelection.setSelectedMode(fallbackMode, { persistPreference: false });
-          }
-        }
-      }
+      if (appliedAssistantDefaultsKeyRef.current !== signature) return;
       if (shouldApplyDefaultThoughtLevel && agentSelection.currentThoughtLevelOption) {
         const availableThoughtLevelValues = new Set(
           agentSelection.currentThoughtLevelOption.options.map((option) => option.value)
@@ -543,7 +551,7 @@ const GuidPage: React.FC = () => {
     });
   }, [
     assistantDefaultsSignature,
-    availableMcpServers,
+    resolvedAssistantDefaults,
     agentSelection.currentAcpCachedModelInfo?.available_models,
     agentSelection.currentAgentModeOptions,
     agentSelection.currentThoughtLevelOption,
@@ -560,9 +568,10 @@ const GuidPage: React.FC = () => {
 
   const setGuidSelectedMode = useCallback(
     (mode: React.SetStateAction<string>) => {
+      manualModeSelectionAssistantRef.current = selectedAssistantId;
       agentSelection.setSelectedMode(mode, { persistPreference: !hasSelectedAssistant });
     },
-    [agentSelection, hasSelectedAssistant]
+    [agentSelection, hasSelectedAssistant, selectedAssistantId]
   );
   const setGuidSelectedAcpModel = useCallback(
     (model: React.SetStateAction<string | null>) => {

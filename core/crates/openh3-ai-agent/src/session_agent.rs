@@ -7408,30 +7408,14 @@ mod pump_tests {
                 stop_reason: openh3_session::StopReason::EndTurn,
             },
         };
-        let backend: Arc<dyn SessionBackend> =
-            Arc::new(ScriptBackend(vec![env(detached), env(foreground), env(clean_end)]));
-        let task = SessionAgentTask::new(
-            AgentType::Acp,
-            "conv-1".into(),
-            "user-1".into(),
-            "/w".into(),
-            backend,
-            None,
-        );
-        let mut rx = crate::agent_task::IAgentTask::subscribe(task.as_ref());
-        let _ = task;
-
-        let mut canceled: Vec<String> = Vec::new();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
-        while tokio::time::Instant::now() < deadline {
-            match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
-                Ok(Ok(AgentStreamEvent::ToolCall(data))) if data.status == ToolCallStatus::Canceled => {
-                    canceled.push(data.call_id);
-                }
-                Ok(Ok(_)) => {}
-                _ => break,
-            }
-        }
+        let canceled: Vec<_> = drain_script(vec![env(detached), env(foreground), env(clean_end)])
+            .await
+            .into_iter()
+            .filter_map(|frame| match frame {
+                AgentStreamEvent::ToolCall(data) if data.status == ToolCallStatus::Canceled => Some(data.call_id),
+                _ => None,
+            })
+            .collect();
         assert!(
             !canceled.iter().any(|id| id == "call-detached"),
             "detached exec card must survive a clean turn end, got cancels: {canceled:?}"
@@ -7569,32 +7553,18 @@ mod pump_tests {
             content: vec![],
             parent_tool_use_id: None,
         };
-        let backend: Arc<dyn SessionBackend> =
-            Arc::new(ScriptBackend(vec![env(detached), env(clean_end), env(late_result)]));
-        let task = SessionAgentTask::new(
-            AgentType::Acp,
-            "conv-1".into(),
-            "user-1".into(),
-            "/w".into(),
-            backend,
-            None,
-        );
-        let mut rx = crate::agent_task::IAgentTask::subscribe(task.as_ref());
-        let _ = task;
-
-        let mut terminal_names: Vec<String> = Vec::new();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
-        while tokio::time::Instant::now() < deadline {
-            match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
-                Ok(Ok(AgentStreamEvent::ToolCall(data)))
+        let terminal_names: Vec<_> = drain_script(vec![env(detached), env(clean_end), env(late_result)])
+            .await
+            .into_iter()
+            .filter_map(|frame| match frame {
+                AgentStreamEvent::ToolCall(data)
                     if data.call_id == "call-detached" && data.status == ToolCallStatus::Completed =>
                 {
-                    terminal_names.push(data.name.clone());
+                    Some(data.name)
                 }
-                Ok(Ok(_)) => {}
-                _ => break,
-            }
-        }
+                _ => None,
+            })
+            .collect();
         assert!(
             terminal_names.iter().any(|n| n == "commandExecution"),
             "late terminal must keep the tool name, got: {terminal_names:?}"

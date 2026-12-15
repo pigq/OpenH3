@@ -15,6 +15,108 @@ use crate::protocol::events::FinishEventData;
 
 static NEXT_TEST_SESSION_DIR: AtomicU64 = AtomicU64::new(0);
 
+/// Opt-in desktop smoke test. A local provider drives the real MCP process
+/// and checks the next request, without sending any prompt to a model service.
+#[tokio::test]
+#[ignore = "requires the bundled desktop video MCP and public internet"]
+async fn desktop_research_round_trip() {
+    use axum::{Json, Router, routing::post};
+    use serde_json::json;
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route("/v1/chat/completions", post({
+        let recorded = recorded.clone();
+        move |Json(body): Json<Value>| {
+            let mut calls = recorded.lock().unwrap();
+            let next = match calls.len() {
+                0 => Some(("openh3_web_search", json!({"query":"\"班度科技\" 公司 官网 主营业务","limit":5}))),
+                1 => {
+                    let text = body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
+                    let hits: Value = serde_json::from_str(text).unwrap_or_default();
+                    if hits.get("results").is_none() {
+                        eprintln!("Public search fixture returned non-results: {}", text.chars().take(145).collect::<String>());
+                    }
+                    hits["results"].as_array().and_then(|items| items.iter().find(|item|
+                        item["url"].as_str().is_some_and(|url| url.starts_with("https://www.pendu3d.com/"))
+                    )).map(|item| ("openh3_web_fetch", json!({"url":item["url"],"maxChars":3000})))
+                }
+                _ => None
+            };
+            calls.push(body);
+            let id = calls.len();
+            let (delta, finish) = match next {
+                Some((name,args)) => (json!({"tool_calls":[{"index":0,"id":format!("tool-{id}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),"tool_calls"),
+                None => (json!({"content":"done"}),"stop")
+            };
+            async move {
+                ([("content-type","text/event-stream")], format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices":[{"delta":delta,"finish_reason":null}]}),
+                    json!({"choices":[{"delta":{},"finish_reason":finish}]})))
+            }
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = make_test_config();
+    config.provider = "openai".into();
+    config.model = "fixture".into();
+    config.base_url = Some(format!("http://{addr}/v1"));
+    config.session_mode = Some("yolo".into());
+    config.compat_overrides.openai_api_mode = Some(aion_config::compat::OpenAiApiMode::ChatCompletions);
+    config.session_directory = temp.path().join("sessions");
+    config.extra_mcp_servers.insert(
+        "openh3-video-media".into(),
+        McpServerConfig {
+            transport: TransportType::Stdio,
+            command: Some(env::var("OPENH3_TEST_NODE").unwrap()),
+            args: Some(vec![env::var("OPENH3_TEST_MCP").unwrap()]),
+            env: Some(HashMap::from([("ELECTRON_RUN_AS_NODE".into(), "1".into())])),
+            url: None,
+            headers: None,
+            deferred: Some(false),
+            startup_timeout_ms: Some(15000),
+        },
+    );
+    let manager = AionrsAgentManager::new(
+        "web-smoke".into(),
+        temp.path().to_string_lossy().into_owned(),
+        config,
+        None,
+    )
+    .await
+    .unwrap();
+    println!("MCP startup: {:?}", manager.mcp_statuses());
+    timeout(
+        Duration::from_secs(50),
+        manager.engine.lock().await.run("介绍一下班度科技这个企业", "research"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.abort();
+    let calls = recorded.lock().unwrap();
+    let tools = calls[0]["tools"].as_array().unwrap();
+    let names = tools
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    println!(
+        "model calls={} advertised={} canonical={} legacy={}",
+        calls.len(),
+        names.len(),
+        names.iter().filter(|n| n.starts_with("openh3_")).count(),
+        names.iter().filter(|n| n.starts_with("aionui_")).count()
+    );
+    assert!(names.contains(&"openh3_web_search") && names.contains(&"openh3_web_fetch"));
+    assert!(!names.contains(&"aionui_web_search") && !names.contains(&"aionui_web_fetch"));
+    assert_eq!(calls.len(), 3);
+    let fetched = calls[2]["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(fetched.contains("班度科技") && fetched.contains("裸眼3D"));
+}
+
 #[tokio::test]
 async fn capability_query_matches_tools_available_to_current_model() {
     use aion_types::message::ImageInputCapability;
@@ -763,7 +865,18 @@ mod approval_integration {
         // Two real calls deliberately carry identical provider IDs and arguments.
         // Drive the provider by round, independently of deduplicated wire history.
         let send_tool=if msg=="reused" { repeated_rounds.fetch_add(1,Ordering::SeqCst)<2 } else { last["role"]=="user" };
-        let (delta,finish)=if send_tool {
+        let (delta,finish)=if send_tool && msg.starts_with("shell-") {
+            let args = if cfg!(windows) {
+                json!({"cmd": r#"& "$pwd\check.ps1""#, "shell":"powershell"})
+            } else {
+                json!({"cmd":"sh ./check.sh","shell":"sh"})
+            };
+            let calls = (0..2).map(|index| json!({
+                "index":index, "id":format!("exec-{msg}-{index}"), "type":"function",
+                "function":{"name":"ExecCommand","arguments":args.to_string()}
+            })).collect::<Vec<_>>();
+            (json!({"tool_calls":calls}),"tool_calls")
+        } else if send_tool {
             let file=PathBuf::from(&workspace_for_server).join(format!("{msg}.txt"));
             (json!({"tool_calls":[{"index":0,"id":format!("write-{msg}"),"type":"function","function":{"name":"Write","arguments":json!({"file_path":file,"content":msg}).to_string()}}]}),"tool_calls")
         } else { (json!({"content":"done"}),"stop") };
@@ -836,6 +949,38 @@ mod approval_integration {
         assert!(temp.path().join("once.txt").exists());
         assert!(!temp.path().join("denied.txt").exists());
         write_turn(&another, "reused", &["proceed_once", "cancel"]).await;
+        // Exercise a real engine started in automatic mode, then change its live policy.
+        let mut automatic = config.clone();
+        automatic.session_mode = Some("yolo".into());
+        let manager = AionrsAgentManager::new("mode-switch".into(), workspace, automatic, None)
+            .await
+            .unwrap();
+        write_turn(&manager, "automatic", &[]).await;
+        assert!(temp.path().join("automatic.txt").exists());
+        manager.set_config_option("mode", "default").await.unwrap();
+        write_turn(&manager, "manual", &["cancel"]).await;
+        assert!(!temp.path().join("manual.txt").exists());
+        manager.set_config_option("mode", "auto_edit").await.unwrap();
+        write_turn(&manager, "auto-edit", &[]).await;
+        assert!(temp.path().join("auto-edit.txt").exists());
+        manager.set_config_option("mode", "yolo").await.unwrap();
+        write_turn(&manager, "automatic-again", &[]).await;
+        assert!(temp.path().join("automatic-again.txt").exists());
+        // Match the repeated dynamic invocation reported on Windows. Use only
+        // this test's own script and count both the prompts and actual side effects.
+        let marker = temp.path().join("runs.txt");
+        if cfg!(windows) {
+            fs::write(temp.path().join("check.ps1"), "Add-Content -Path runs.txt -Value run").unwrap();
+        } else {
+            fs::write(temp.path().join("check.sh"), "echo run >> runs.txt\n").unwrap();
+        }
+        write_turn(&manager, "shell-automatic", &[]).await;
+        assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 2);
+        for mode in ["auto_edit", "default"] {
+            manager.set_config_option("mode", mode).await.unwrap();
+            write_turn(&manager, &format!("shell-{mode}"), &["cancel", "cancel"]).await;
+        }
+        assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 2);
         server.abort();
     }
 }

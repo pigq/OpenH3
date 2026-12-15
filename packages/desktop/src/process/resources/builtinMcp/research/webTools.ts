@@ -71,7 +71,7 @@ export function parseBingSearchResults(html: string) {
     try {
       const target = new URL(decode(href(anchor[1]) ?? ''), 'https://www.bing.com');
       let destination = target.href;
-      if (target.hostname === 'www.bing.com' && target.pathname === '/ck/a') {
+      if (['www.bing.com', 'cn.bing.com', 'bing.com'].includes(target.hostname) && target.pathname === '/ck/a') {
         const encoded = target.searchParams.get('u') ?? '';
         if (!encoded.startsWith('a1')) continue;
         destination = Buffer.from(encoded.slice(2), 'base64url').toString('utf8');
@@ -80,7 +80,11 @@ export function parseBingSearchResults(html: string) {
       if (results.some((item) => item.url === url)) continue;
       const caption =
         /<div\b[^>]*class=["'][^"']*b_caption[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(entry[1])?.[1] ?? '';
-      results.push({ title: plain(anchor[2]), url, snippet: plain(caption) });
+      results.push({
+        title: plain(anchor[2].replace(/<\/?(?:strong|em|b)\b[^>]*>/gi, '')),
+        url,
+        snippet: plain(caption),
+      });
     } catch {
       /* Ignore malformed or wrapped non-public search hits. */
     }
@@ -88,30 +92,107 @@ export function parseBingSearchResults(html: string) {
   }
   return results;
 }
+function parseSoResults(html: string) {
+  const results: ReturnType<typeof parseSearchResults> = [];
+  for (const entry of html.matchAll(/<li\b[^>]*class=["']res-list(?:\s[^"']*)?["'][^>]*>([\s\S]*?)<\/li>/gi)) {
+    const anchor = /<h3\b[^>]*>\s*<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(entry[1]);
+    if (!anchor) continue;
+    // Use the published destination, never an opaque tracking redirect.
+    const destination = /\bdata-mdurl="([^"]+)"/i.exec(anchor[1])?.[1] ?? href(anchor[1]);
+    if (!destination) continue;
+    try {
+      const target = validatePublicUrl(decode(destination));
+      if (target.hostname === 'www.so.com' || results.some((item) => item.url === target.href)) continue;
+      const caption = /<span\b[^>]*data-result-summary[^>]*>([\s\S]*?)<\/span>/i.exec(entry[1])?.[1] ?? '';
+      results.push({ title: plain(anchor[2].replace(/<\/?em>/gi, '')), url: target.href, snippet: plain(caption) });
+    } catch {
+      // Ignore an invalid destination without losing the other results.
+    }
+    if (results.length >= 10) break;
+  }
+  return results;
+}
+
+const providers = {
+  'so-html': { base: 'https://www.so.com/s?q=', parse: parseSoResults },
+  'bing-cn': { base: 'https://cn.bing.com/search?q=', parse: parseBingSearchResults },
+  'duckduckgo-html': { base: 'https://html.duckduckgo.com/html/?q=', parse: parseSearchResults },
+  'bing-html': { base: 'https://www.bing.com/search?q=', parse: parseBingSearchResults },
+};
+
 export async function searchWeb(
   query: string,
-  options: { read?: (url: string) => Promise<WebPage>; limit?: number } = {}
+  options: { read?: typeof readPublicPage; limit?: number; signal?: AbortSignal } = {}
 ) {
-  try {
-    const page = await (options.read ?? readPublicPage)(
-      'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query)
-    );
-    if (!/challenge-form|anomaly-modal|verify (?:you are |you're )?human/i.test(page.text)) {
-      const results = parseSearchResults(page.text);
-      if (results.length || /no results|result--no-result/i.test(page.text))
-        return {
-          query,
-          provider: 'duckduckgo-html',
-          results: results.slice(0, options.limit ?? 8),
-          retrievedAt: new Date().toISOString(),
-          untrustedContent: true,
-        };
+  const chinese =
+    /\p{Script=Han}/u.test(query) && !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query);
+  const site = /(?:^|\s)site:([\w.-]+)(?=\s|$)/i.exec(query)?.[1].toLowerCase();
+  const quoted = /["“]([^"”]+)["”]/u.exec(query)?.[1];
+  const subject =
+    /^(?:请)?(?:介绍一下|介绍|查一下|查询|了解一下)\s*(.{2,40}?)\s*(?:这(?:家|个)(?:企业|公司)|的(?:资料|简介))?[。？?]?$/u.exec(
+      query
+    )?.[1];
+  const focus =
+    quoted ??
+    subject ??
+    query
+      .replace(/(?:^|\s)site:\S+/gi, ' ')
+      .trim()
+      .split(/\s+/)[0];
+  const compact = (value: string) => value.toLowerCase().replace(/[\s·()（）]/gu, '');
+  const phrase = compact(focus);
+  // A long query may collapse to one character on a regional index. Keep
+  // explicit operators intact when narrowing a quoted subject for a second index.
+  const focused = !/\b[a-z]+:|(?:^|\s)-\S|["”].*["“].*["”]/i.test(query) ? (quoted ?? subject ?? query) : query;
+  const characters = Array.from(phrase);
+  const attempts: Array<[keyof typeof providers, string]> = chinese
+    ? [
+        ['so-html', query],
+        ['bing-cn', focused],
+      ]
+    : [
+        ['duckduckgo-html', query],
+        ['bing-html', query],
+      ];
+  let unrelated = false;
+  for (const [provider, terms] of attempts) {
+    options.signal?.throwIfAborted();
+    const { base, parse } = providers[provider];
+    const timeout = AbortSignal.timeout(4500);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    let page: WebPage;
+    try {
+      page = await (options.read ?? readPublicPage)(base + encodeURIComponent(terms), signal);
+    } catch {
+      options.signal?.throwIfAborted();
+      continue;
     }
-  } catch {
-    // A provider outage is a reason to try the alternate public search endpoint.
+    options.signal?.throwIfAborted();
+    if (/challenge-form|anomaly-modal|verify (?:you are |you're )?human/i.test(page.text)) continue;
+    const hits = parse(page.text);
+    const results = hits.filter(({ title, url, snippet }) => {
+      if (site) {
+        const host = new URL(url).hostname;
+        if (host !== site && !host.endsWith('.' + site)) return false;
+      }
+      if (!chinese || phrase.length < 2) return true;
+      const text = compact(title + ' ' + snippet);
+      if (text.includes(phrase)) return true;
+      if (quoted) return false;
+      // Allow tokenized questions and paraphrases, but require more than a single ideograph.
+      return characters.some((char, i) => i > 0 && text.includes(characters[i - 1] + char));
+    });
+    if (results.length) {
+      return {
+        query,
+        provider,
+        ...(terms !== query ? { searchedQuery: terms } : {}),
+        results: results.slice(0, options.limit ?? 8),
+        retrievedAt: new Date().toISOString(),
+        untrustedContent: true,
+      };
+    }
+    unrelated ||= hits.length > 0 || /no results|result--no-result/i.test(page.text);
   }
-  const fallback = await (options.read ?? readPublicPage)('https://www.bing.com/search?q=' + encodeURIComponent(query));
-  const results = parseBingSearchResults(fallback.text).slice(0, options.limit ?? 8);
-  if (!results.length) throw new Error('WEB_SEARCH_UNAVAILABLE_OR_UNRECOGNIZED');
-  return { query, provider: 'bing-html', results, retrievedAt: new Date().toISOString(), untrustedContent: true };
+  throw new Error(unrelated ? 'WEB_SEARCH_NO_RELEVANT_RESULTS' : 'WEB_SEARCH_UNAVAILABLE_OR_UNRECOGNIZED');
 }

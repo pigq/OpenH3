@@ -12,6 +12,34 @@ use crate::projector::{ProjectionError, ResolvedToolWireShape, WireProvider, pre
 pub(crate) struct OpenAiResponsesProjector;
 
 impl OpenAiResponsesProjector {
+    /// Native OpenH3 validates replay items before channel selection. Do not
+    /// forward provider extensions or mutate the saved history used by BYOK.
+    pub(crate) fn normalize_managed_input(body: &mut Value) {
+        let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
+            return;
+        };
+        for item in items {
+            let Some(fields) = item.as_object_mut() else { continue };
+            match fields.get("type").and_then(Value::as_str) {
+                Some("function_call") => fields
+                    .retain(|k, _| matches!(k.as_str(), "type" | "id" | "status" | "call_id" | "name" | "arguments")),
+                Some("reasoning") => {
+                    fields.retain(|k, _| {
+                        matches!(k.as_str(), "type" | "id" | "status" | "encrypted_content" | "summary")
+                    });
+                    if let Some(summary) = fields.get_mut("summary").and_then(Value::as_array_mut) {
+                        for entry in summary {
+                            if let Some(part) = entry.as_object_mut() {
+                                part.retain(|k, _| matches!(k.as_str(), "type" | "text"));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
         let max_tokens = request
             .max_tokens

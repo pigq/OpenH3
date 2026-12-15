@@ -179,7 +179,7 @@ impl AgentBootstrap {
 
         let has_mcp = mcp.has_mcp();
         let mcp_managers = mcp.managers;
-        let engine = self.into_engine(
+        let mut engine = self.into_engine(
             provider.clone(),
             registry,
             plan_active_flag,
@@ -187,6 +187,7 @@ impl AgentBootstrap {
             prompt_usage,
         );
 
+        engine.set_mcp_origins(&mcp.origins);
         Ok(BootstrapResult {
             engine,
             provider,

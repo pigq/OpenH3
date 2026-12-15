@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
@@ -12,7 +12,7 @@ use crate::protocol::{JsonRpcRequest, JsonRpcResponse};
 /// Stdio transport: communicates with MCP server via child process stdin/stdout
 pub struct StdioTransport {
     stdin: Mutex<BufWriter<ChildStdin>>,
-    stdout: Mutex<BufReader<ChildStdout>>,
+    stdout: Mutex<Lines<BufReader<ChildStdout>>>,
     child: Mutex<Child>,
     next_id: AtomicU64,
 }
@@ -43,7 +43,7 @@ impl StdioTransport {
 
         Ok(Self {
             stdin: Mutex::new(BufWriter::new(stdin)),
-            stdout: Mutex::new(BufReader::new(stdout)),
+            stdout: Mutex::new(BufReader::new(stdout).lines()),
             child: Mutex::new(child),
             next_id: AtomicU64::new(1),
         })
@@ -74,40 +74,36 @@ impl StdioTransport {
             .map_err(|e| McpError::Transport(format!("Flush stdin failed: {}", e)))?;
         Ok(())
     }
+}
 
-    /// Read a single JSON-RPC response from stdout
-    async fn read_response(&self) -> Result<JsonRpcResponse, McpError> {
-        let mut stdout = self.stdout.lock().await;
-        let mut line = String::new();
-
-        // Read lines until we get a non-empty one (skip blank lines)
-        loop {
-            line.clear();
-            let bytes_read = stdout
-                .read_line(&mut line)
-                .await
-                .map_err(|e| McpError::Transport(format!("Read from stdout failed: {}", e)))?;
-
-            if bytes_read == 0 {
-                return Err(McpError::Transport("Child process stdout closed".into()));
-            }
-
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                let response: JsonRpcResponse = serde_json::from_str(trimmed).map_err(|e| {
-                    McpError::Transport(format!("Failed to parse JSON-RPC response: {} — raw: {}", e, trimmed))
-                })?;
-                return Ok(response);
-            }
+// Lines::next_line retains partial frames across cancellation. A notification or
+// a late reply from a cancelled call must not satisfy the next request.
+async fn read_response(
+    stdout: &mut Lines<impl AsyncBufRead + Unpin>,
+    expected: u64,
+) -> Result<JsonRpcResponse, McpError> {
+    while let Some(line) = stdout.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response: JsonRpcResponse =
+            serde_json::from_str(&line).map_err(|_| McpError::Transport("Invalid JSON-RPC frame".into()))?;
+        if response.id == Some(expected) && (response.result.is_some() || response.error.is_some()) {
+            return Ok(response);
         }
     }
+    Err(McpError::Transport("Child process stdout closed".into()))
 }
 
 #[async_trait]
 impl McpTransport for StdioTransport {
     async fn request(&self, req: &JsonRpcRequest) -> Result<JsonRpcResponse, McpError> {
+        let id = req.id.ok_or_else(|| McpError::Transport("Missing request id".into()))?;
+        // Serialize the write with its read on this child only. Other MCP servers
+        // have separate transports and can still work concurrently.
+        let mut stdout = self.stdout.lock().await;
         self.send(req).await?;
-        let response = self.read_response().await?;
+        let response = read_response(&mut stdout, id).await?;
 
         // Check for JSON-RPC error in response
         if let Some(err) = &response.error {
@@ -130,5 +126,37 @@ impl McpTransport for StdioTransport {
         // kill the child process gracefully
         let _ = child.kill().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn notifications_and_late_replies_cannot_replace_the_expected_response() {
+        let wire = concat!(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":{\"cancelled\":true}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"completed\":true}}\n",
+        );
+        let mut reader = BufReader::new(wire.as_bytes()).lines();
+        for (id, key) in [(1, "protocolVersion"), (2, "tools"), (11, "completed")] {
+            let response = read_response(&mut reader, id).await.unwrap();
+            assert_eq!(response.id, Some(id));
+            assert!(response.result.unwrap().get(key).is_some());
+        }
+        assert!(read_response(&mut reader, 12).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_frames_without_logging_the_payload() {
+        let mut reader = BufReader::new(&b"private contents\n"[..]).lines();
+        let error = read_response(&mut reader, 1).await.unwrap_err();
+        assert!(!error.to_string().contains("private contents"));
     }
 }

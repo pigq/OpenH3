@@ -70,6 +70,7 @@ mod tests_set_config {
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -449,6 +450,7 @@ mod tests_phase6 {
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -737,6 +739,7 @@ mod tests_compact {
             output,
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
             protocol_writer: None,
             compact_config,
             compact_state,
@@ -1494,6 +1497,7 @@ mod tests_plan_mode {
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -1717,6 +1721,7 @@ mod tests_handle_command {
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
             protocol_writer: None,
             compact_config: CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -2745,6 +2750,7 @@ mod tests_tool_policy_enforcement {
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
             protocol_writer: None,
             compact_config: Default::default(),
             compact_state: CompactState::new(),
@@ -2776,6 +2782,47 @@ mod tests_tool_policy_enforcement {
         let tool_names: Vec<_> = request.tools.iter().map(|tool| tool.name.as_str()).collect();
 
         assert_eq!(tool_names, vec!["Read"]);
+    }
+
+    #[test]
+    fn built_in_legacy_aliases_stay_executable_but_only_one_schema_is_advertised() {
+        let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        engine.tool_policy = ToolPolicy::Unrestricted;
+        let mut origins = std::collections::HashMap::new();
+        for (name, server) in [
+            ("aionui_web_search", "openh3-video-media"),
+            ("openh3_web_search", "openh3-video-media"),
+            ("aionui_only", "openh3-video-media"),
+            ("aionui_other", "third-party"),
+            ("openh3_other", "third-party"),
+            ("aionui_split", "openh3-video-media"),
+            ("openh3_split", "third-party"),
+        ] {
+            engine.tools.register(Box::new(CountingTool {
+                name,
+                executions: Arc::new(AtomicUsize::new(0)),
+                requires_image_input: false,
+            }));
+            origins.insert(name.to_owned(), (server.to_owned(), name.to_owned()));
+        }
+        engine.set_mcp_origins(&origins);
+        let request = engine.build_request(TurnKind::Normal);
+        assert!(engine.tools.get("aionui_web_search").is_some());
+        assert!(!request.tools.iter().any(|t| t.name == "aionui_web_search"));
+        for name in [
+            "openh3_web_search",
+            "aionui_other",
+            "openh3_other",
+            "aionui_split",
+            "openh3_split",
+            "aionui_only",
+        ] {
+            assert!(request.tools.iter().any(|t| t.name == name), "{name}");
+        }
+        engine.tool_policy = ToolPolicy::allow_only(["aionui_web_search"]);
+        let legacy = engine.build_request(TurnKind::Normal);
+        assert_eq!(legacy.tools.len(), 1);
+        assert_eq!(legacy.tools[0].name, "aionui_web_search");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
 use crate::bedrock::BedrockTransportState;
-use crate::error::{ProviderError, provider_error_from_json_body};
+use crate::error::{MANAGED_REJECTION, ProviderError, gateway_request_id, provider_error_from_json_body};
 use crate::openai_responses_projector::OpenAiResponsesProjector;
 use crate::projector::{
     AnthropicWireProjector, OpenAiProjector, ResolvedToolWireShape, WireParams, WireProvider,
@@ -254,8 +254,11 @@ impl ProviderTransport {
                     Ok((body, OpenAiProjector::resolved_tool_wire_shape(compat)))
                 }
                 OpenAiApiMode::Responses => {
-                    let body =
+                    let mut body =
                         OpenAiResponsesProjector::project(request, compat).map_err(projection_to_provider_error)?;
+                    if self.is_managed() {
+                        OpenAiResponsesProjector::normalize_managed_input(&mut body);
+                    }
                     Ok((body, ResolvedToolWireShape::OpenAiFunction))
                 }
             },
@@ -393,12 +396,54 @@ async fn send_managed_request(
     .unwrap_or_else(|_| Err(map_common_status(408, String::new(), tool_wire_shape)))
 }
 
+/// Rebuild only a rejected, stateless continuation. Parse the retained bytes on
+/// the error path, so successful calls never need another copy of the history.
+async fn repair_continuation(
+    next: reqwest::RequestBuilder,
+    response: reqwest::Response,
+) -> Option<reqwest::RequestBuilder> {
+    let (client, request) = next.build_split();
+    let request = request.ok()?;
+    if !request.url().path().ends_with("/v1/responses") || !is_json_response(&response) {
+        return None;
+    }
+    let mut body: Value = serde_json::from_slice(request.body()?.as_bytes()?).ok()?;
+    if body.get("store") != Some(&Value::Bool(false)) {
+        return None;
+    }
+    let items = body.get_mut("input")?.as_array_mut()?;
+    if !items.iter().any(|v| v["type"] == "function_call_output") {
+        return None;
+    }
+    let error = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
+        .await
+        .ok()??;
+    match error.pointer("/error/code")?.as_str()? {
+        "invalid_encrypted_content" | "native_request_failed" => {}
+        _ => return None,
+    }
+    let original_len = items.len();
+    items.retain(|v| !(v["type"] == "reasoning" && v["encrypted_content"].as_str().is_some_and(|s| !s.is_empty())));
+    let mut changed = original_len != items.len();
+    for item in items {
+        if item["type"] == "function_call"
+            && let Some(call) = item.as_object_mut()
+        {
+            // The provider item ID is opaque. The call_id binds the actual result.
+            changed |= call.remove("id").is_some();
+            changed |= call.remove("status").is_some();
+        }
+    }
+    changed.then(|| reqwest::RequestBuilder::from_parts(client, request).json(&body))
+}
+
 async fn send_managed_request_with_retry(
     mut builder: reqwest::RequestBuilder,
     tool_wire_shape: ResolvedToolWireShape,
     mut retries: ManagedInitialRetry,
 ) -> Result<reqwest::Response, ProviderError> {
     let mut retried_gateway_exhaustion = false;
+    let mut repaired = false;
     loop {
         let next_builder = builder.try_clone();
         let (mut failure, retry_after, gateway_exhausted) = match builder.send().await {
@@ -421,6 +466,42 @@ async fn send_managed_request_with_retry(
                             .headers()
                             .get("x-openh3-failover")
                             .is_some_and(|value| value == "exhausted");
+                    if status == 400 {
+                        let request_id = response
+                            .headers()
+                            .get("x-oneapi-request-id")
+                            .and_then(|v| v.to_str().ok())
+                            .filter(|id| gateway_request_id(id))
+                            .map(str::to_owned);
+                        // This is a rejected model POST, before any output. Rebuild once
+                        // in the original retry budget. Never rerun the tool or the turn.
+                        if !repaired
+                            && !retried_gateway_exhaustion
+                            && let Some(next) = next_builder
+                            && let Some(rebuilt) = repair_continuation(next, response).await
+                            && let Some(delay) = retries.next_delay(retry_after)
+                        {
+                            tracing::info!(
+                                attempt = retries.attempts(),
+                                gateway_request_id = request_id.as_deref(),
+                                "retrying rejected managed continuation without provider-specific history metadata"
+                            );
+                            tokio::time::sleep(delay).await;
+                            repaired = true;
+                            builder = rebuilt;
+                            continue;
+                        }
+                        tracing::warn!(
+                            gateway_request_id = request_id.as_deref(),
+                            "managed model request rejected (HTTP 400)"
+                        );
+                        return Err(ProviderError::Api {
+                            status,
+                            message: request_id
+                                .map(|id| format!("{MANAGED_REJECTION}{id}"))
+                                .unwrap_or_default(),
+                        });
+                    }
                     if status == 402 {
                         // Only this exact HTTP/code pair is native account evidence.
                         let body = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))

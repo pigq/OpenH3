@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::mem::replace;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,6 +110,9 @@ pub struct AgentEngine {
     tools: ToolRegistry,
     /// Runtime authorization applied to tool advertisement and execution.
     tool_policy: ToolPolicy,
+    /// Compatibility names remain callable by old histories, but do not consume
+    /// a second full schema on every request when their replacement is available.
+    legacy_aliases: HashMap<String, String>,
     /// Shared tool confirmer used for approval policy decisions.
     confirmer: Arc<Mutex<ToolConfirmer>>,
     /// Tool names currently allowed without additional approval.
@@ -220,6 +224,7 @@ impl AgentEngine {
                 .unwrap_or(DEFAULT_MAX_TOOL_CALL_FAILURE),
             tools,
             tool_policy: ToolPolicy::default(),
+            legacy_aliases: HashMap::new(),
             confirmer: Arc::new(Mutex::new(confirmer)),
             allow_list,
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd.clone(), runtime_env)),
@@ -318,6 +323,7 @@ impl AgentEngine {
                 .unwrap_or(DEFAULT_MAX_TOOL_CALL_FAILURE),
             tools,
             tool_policy: ToolPolicy::default(),
+            legacy_aliases: HashMap::new(),
             confirmer: Arc::new(Mutex::new(confirmer)),
             allow_list,
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd, runtime_env)),
@@ -364,6 +370,36 @@ impl AgentEngine {
 
     pub fn registry_mut(&mut self) -> &mut ToolRegistry {
         &mut self.tools
+    }
+
+    pub(crate) fn set_mcp_origins(&mut self, origins: &HashMap<String, (String, String)>) {
+        for (display, (server, original)) in origins {
+            if !matches!(
+                server.as_str(),
+                "openh3-video-media"
+                    | "aionui-video-media"
+                    | "openh3-image-generation"
+                    | "aionui-image-generation"
+                    | "openh3-browser"
+                    | "aionui-browser"
+            ) || display != original
+            {
+                continue;
+            }
+            let Some(suffix) = original.strip_prefix("aionui_") else {
+                continue;
+            };
+            let canonical = format!("openh3_{suffix}");
+            if origins
+                .get(&canonical)
+                .is_some_and(|(source, name)| source == server && name == &canonical)
+                && let (Some(old), Some(new)) = (self.tools.get(display), self.tools.get(&canonical))
+                && old.input_schema() == new.input_schema()
+                && old.description() == new.description()
+            {
+                self.legacy_aliases.insert(display.clone(), canonical);
+            }
+        }
     }
 
     /// Replace the runtime authorization policy for registered tools.
@@ -720,6 +756,10 @@ impl AgentEngine {
                 self.tool_policy.allows(tool.name())
                     && (!tool.requires_image_input() || image_input.supports_images())
                     && tool.name() != "ExitPlanMode"
+                    && !self
+                        .legacy_aliases
+                        .get(tool.name())
+                        .is_some_and(|name| self.tool_policy.allows(name))
             })
         }
     }
@@ -780,7 +820,9 @@ impl AgentEngine {
                 .protocol_writer
                 .as_ref()
                 .expect("protocol writer required for approval");
-            let auto_approve = self.confirmer.lock().unwrap().is_auto_approve();
+            // An embedded host with live approvals owns the mode for every call.
+            // The terminal confirmer still holds the launch-time value after a mode switch.
+            let auto_approve = self.approval_lookup.is_none() && self.confirmer.lock().unwrap().is_auto_approve();
             // Persisted assistant timestamp and turn ID identify this saved round, even
             // if a later run reuses the user message ID and provider tool call ID.
             let assistant_time = self

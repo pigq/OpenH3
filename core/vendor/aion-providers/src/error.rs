@@ -1,5 +1,15 @@
 use serde_json::Value;
 
+// New API common.NewRequestId: UTC timestamp (14+9 digits), build prefix and random suffix.
+// Keep only this fixed format across both managed redaction boundaries.
+pub(crate) fn gateway_request_id(value: &str) -> bool {
+    value.len() == 39
+        && value.bytes().take(23).all(|b| b.is_ascii_digit())
+        && value.bytes().skip(23).all(|b| b.is_ascii_alphanumeric())
+}
+
+pub(crate) const MANAGED_REJECTION: &str = "Managed provider request failed, request ID ";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     #[error("HTTP error: {0}")]
@@ -32,10 +42,14 @@ impl ProviderError {
             Self::Api {
                 status: 400,
                 ref message,
-            } if message == "Managed transport configuration invalid" => Self::Api {
-                status: 400,
-                message: message.clone(),
-            },
+            } if message == "Managed transport configuration invalid"
+                || message.strip_prefix(MANAGED_REJECTION).is_some_and(gateway_request_id) =>
+            {
+                Self::Api {
+                    status: 400,
+                    message: message.clone(),
+                }
+            }
             Self::Api { status, .. } => Self::Api {
                 status,
                 message: "Managed provider request failed".into(),

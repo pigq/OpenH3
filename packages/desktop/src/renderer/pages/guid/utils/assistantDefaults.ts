@@ -13,7 +13,8 @@ export type ResolvedGuidAssistantDefaults = {
 
 export const resolveGuidAssistantDefaults = (
   detail: AssistantDetail | null | undefined,
-  servers: IMcpServer[] = []
+  servers: IMcpServer[] = [],
+  modes: ReadonlyArray<{ value: string }> = []
 ): ResolvedGuidAssistantDefaults => {
   if (!detail) {
     return {
@@ -33,12 +34,18 @@ export const resolveGuidAssistantDefaults = (
         ? detail.preferences.last_model_id
         : undefined;
 
-  const permissionMode =
-    detail.defaults.permission.mode === 'fixed'
-      ? detail.defaults.permission.value
-      : detail.defaults.permission.mode === 'auto'
-        ? detail.preferences.last_permission_value
-        : undefined;
+  const permission = detail.defaults.permission;
+  let permissionMode = permission.mode === 'fixed' ? permission.value : undefined;
+  if (permission.mode === 'auto') {
+    permissionMode = detail.preferences.last_permission_value;
+    if (!permissionMode && detail.source === 'generated') {
+      const { agent } = detail.engine;
+      if (isAionrsAssistant(detail.engine)) permissionMode = 'yolo';
+      if (agent?.source === 'builtin' && agent.acp_backend === 'codex') {
+        permissionMode = modes.find(({ value }) => value === 'agent-full-access' || value === 'full-access')?.value;
+      }
+    }
+  }
 
   const thoughtLevelDefault = detail.defaults.thought_level ?? { mode: 'auto' };
   const thoughtLevel =
