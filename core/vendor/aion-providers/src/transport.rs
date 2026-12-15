@@ -401,6 +401,7 @@ async fn send_managed_request(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResponseRepair {
     OmitInclude,
+    RemoveEncryptedReasoning,
     PortableHistory,
 }
 
@@ -420,7 +421,7 @@ async fn repair_response_request(
         .ok()??;
     let repair = match error.pointer("/error/code")?.as_str()? {
         "unsupported_parameter" if error.pointer("/error/param")?.as_str()? == "include" => ResponseRepair::OmitInclude,
-        "invalid_encrypted_content" => ResponseRepair::PortableHistory,
+        "invalid_encrypted_content" => ResponseRepair::RemoveEncryptedReasoning,
         // The native gateway redacts upstream details. Never chain a speculative
         // repair onto a prior correction with only this generic signal.
         "native_request_failed" if prior_repair.is_none() => ResponseRepair::PortableHistory,
@@ -440,19 +441,22 @@ async fn repair_response_request(
         }
         body.as_object_mut()?.remove("include");
     } else {
-        portable_tool_history(&mut body)?;
+        repair_history(&mut body, repair)?;
     }
     Some((reqwest::RequestBuilder::from_parts(client, request).json(&body), repair))
 }
 
-fn portable_tool_history(body: &mut Value) -> Option<()> {
+fn repair_history(body: &mut Value, repair: ResponseRepair) -> Option<()> {
     let items = body.get_mut("input")?.as_array_mut()?;
-    if !items.iter().any(|v| v["type"] == "function_call_output") {
+    if repair == ResponseRepair::PortableHistory && !items.iter().any(|v| v["type"] == "function_call_output") {
         return None;
     }
     let original_len = items.len();
     items.retain(|v| !(v["type"] == "reasoning" && v["encrypted_content"].as_str().is_some_and(|s| !s.is_empty())));
     let mut changed = original_len != items.len();
+    if repair == ResponseRepair::RemoveEncryptedReasoning {
+        return changed.then_some(());
+    }
     for item in items {
         if item["type"] == "function_call"
             && let Some(call) = item.as_object_mut()
@@ -515,6 +519,9 @@ async fn send_managed_request_with_retry(
                                 "retrying corrected managed Responses request"
                             );
                             tokio::time::sleep(delay).await;
+                            if !retries.can_start_retry() {
+                                return Err(map_common_status(408, String::new(), tool_wire_shape));
+                            }
                             prior_repair = Some(repair);
                             builder = rebuilt;
                             continue;
