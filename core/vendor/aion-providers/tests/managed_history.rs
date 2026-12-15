@@ -3,7 +3,7 @@ use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 use aion_providers::openai::OpenAIProvider;
 use aion_providers::{LlmProvider, ProviderError, validate_managed_history};
 use aion_types::llm::LlmRequest;
-use aion_types::message::{ContentBlock, Message, Role};
+use aion_types::message::{ContentBlock, ImageInputCapability, ImageUrl, Message, Role};
 use aion_types::tool::ToolDef;
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -71,9 +71,14 @@ fn provider(server: &MockServer, mode: OpenAiApiMode) -> OpenAIProvider {
 }
 
 async fn sent(req: &LlmRequest, mode: OpenAiApiMode) -> Value {
+    sent_with_compat(req, mode, ProviderCompat::openai_defaults()).await
+}
+
+async fn sent_with_compat(req: &LlmRequest, mode: OpenAiApiMode, compat: ProviderCompat) -> Value {
     let server = gateway(mode).await;
     let before = serde_json::to_value(&req.messages).unwrap();
-    let mut stream = provider(&server, mode).stream(req).await.unwrap();
+    let provider = OpenAIProvider::new_managed("fixture", &server.uri(), mode, compat).unwrap();
+    let mut stream = provider.stream(req).await.unwrap();
     while stream.recv().await.is_some() {}
     assert_eq!(serde_json::to_value(&req.messages).unwrap(), before);
     let calls = server.received_requests().await.unwrap();
@@ -84,6 +89,176 @@ async fn sent(req: &LlmRequest, mode: OpenAiApiMode) -> Value {
     };
     assert_eq!(calls[0].url.path(), path);
     calls[0].body_json().unwrap()
+}
+
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+fn image(uri: &str) -> ContentBlock {
+    ContentBlock::Image {
+        image_url: ImageUrl { url: uri.into() },
+    }
+}
+
+fn with_images(capability: Option<ImageInputCapability>) -> ProviderCompat {
+    ProviderCompat {
+        image_input: capability,
+        ..ProviderCompat::openai_defaults()
+    }
+}
+
+#[tokio::test]
+async fn managed_image_grant_preserves_order_and_exact_payload_through_both_protocols() {
+    let req = request(vec![
+        Message::new(
+            Role::User,
+            vec![text("before"), image(PNG), text("between"), image(GIF)],
+        ),
+        Message::new(Role::Assistant, vec![call("A")]),
+        Message::new(Role::User, vec![output("A", "saved", false), image(GIF), text("after")]),
+    ]);
+    let compat = with_images(Some(ImageInputCapability::Supported));
+    for mode in [ChatCompletions, Responses] {
+        validate_managed_history(&req.messages, mode).expect("valid image history passes structural preflight");
+    }
+    let chat = sent_with_compat(&req, ChatCompletions, compat.clone()).await;
+    assert_eq!(
+        chat["messages"][1],
+        json!({"role":"user","content":[
+            {"type":"text","text":"before"},{"type":"image_url","image_url":{"url":PNG}},
+            {"type":"text","text":"between"},{"type":"image_url","image_url":{"url":GIF}}
+        ]})
+    );
+    assert_eq!(
+        chat["messages"][3],
+        json!({"role":"tool","tool_call_id":"A","content":"saved"})
+    );
+    assert_eq!(
+        chat["messages"][4],
+        json!({"role":"user","content":[
+            {"type":"image_url","image_url":{"url":GIF}},{"type":"text","text":"after"}
+        ]})
+    );
+    let responses = sent_with_compat(&req, Responses, compat).await;
+    assert_eq!(
+        responses["input"][0],
+        json!({"role":"user","content":[
+            {"type":"input_text","text":"before"},{"type":"input_image","image_url":PNG},
+            {"type":"input_text","text":"between"},{"type":"input_image","image_url":GIF}
+        ]})
+    );
+    assert_eq!(
+        responses["input"][2],
+        json!({"type":"function_call_output","call_id":"A","output":"saved"})
+    );
+    assert_eq!(
+        responses["input"][3],
+        json!({"role":"user","content":[
+            {"type":"input_image","image_url":GIF},{"type":"input_text","text":"after"}
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn managed_image_missing_or_denied_grant_stops_current_and_historical_images_before_http() {
+    for mode in [ChatCompletions, Responses] {
+        let server = gateway(mode).await;
+        for grant in [
+            None,
+            Some(ImageInputCapability::Unknown),
+            Some(ImageInputCapability::Unsupported),
+        ] {
+            let provider = OpenAIProvider::new_managed("fixture", &server.uri(), mode, with_images(grant)).unwrap();
+            let mut req = request(vec![Message::new(Role::User, vec![image(PNG), text("PRIVATE-PROMPT")])]);
+            req.model = "explicit-vision-in-model-name-is-not-a-grant".into();
+            for historical in [false, true] {
+                if historical {
+                    req.messages.push(Message::new(Role::Assistant, vec![text("answer")]));
+                    req.messages.push(Message::new(Role::User, vec![text("follow-up")]));
+                }
+                let before = serde_json::to_value(&req.messages).unwrap();
+                let result = provider.stream(&req).await;
+                assert!(
+                    server.received_requests().await.unwrap().is_empty(),
+                    "{mode:?} {grant:?} {historical}"
+                );
+                let err = result.unwrap_err();
+                assert!(matches!(err, ProviderError::ManagedHistoryIncompatible));
+                assert!(!err.is_retryable());
+                let message = format!("{err:?} {err}");
+                assert!(!message.contains("PRIVATE-") && !message.contains("base64"));
+                assert_eq!(serde_json::to_value(&req.messages).unwrap(), before);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_image_grant_rejects_empty_or_invalid_images_without_text_only_retry() {
+    for mode in [ChatCompletions, Responses] {
+        let server = gateway(mode).await;
+        let provider = OpenAIProvider::new_managed(
+            "fixture",
+            &server.uri(),
+            mode,
+            with_images(Some(ImageInputCapability::Supported)),
+        )
+        .unwrap();
+        for invalid in [
+            "data:image/png;base64,",
+            "data:image/png;base64,PRIVATE-INVALID",
+            "data:image/svg+xml;base64,YQ==",
+            "https://invalid.example/PRIVATE-URL",
+        ] {
+            let req = request(vec![Message::new(
+                Role::User,
+                vec![image(PNG), text("PRIVATE-PROMPT"), image(invalid)],
+            )]);
+            assert!(matches!(
+                validate_managed_history(&req.messages, mode),
+                Err(ProviderError::ManagedHistoryIncompatible)
+            ));
+            let err = provider.stream(&req).await.unwrap_err();
+            assert!(matches!(err, ProviderError::ManagedHistoryIncompatible));
+            assert!(!format!("{err:?} {err}").contains("PRIVATE-"));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn byok_image_compatibility_does_not_require_a_managed_grant() {
+    for mode in [ChatCompletions, Responses] {
+        let server = gateway(mode).await;
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.transport.openai_api_mode = Some(mode);
+        let provider = OpenAIProvider::new("fixture", &server.uri(), compat);
+        let req = request(vec![Message::new(Role::User, vec![text("before"), image(PNG)])]);
+        let mut stream = provider.stream(&req).await.unwrap();
+        while stream.recv().await.is_some() {}
+        let calls = server.received_requests().await.unwrap();
+        assert_eq!(calls.len(), 1);
+        let body: Value = calls[0].body_json().unwrap();
+        match mode {
+            ChatCompletions => assert_eq!(body["messages"][1]["content"][1]["image_url"]["url"], PNG),
+            Responses => assert_eq!(body["input"][0]["content"][1]["image_url"], PNG),
+        }
+    }
+}
+
+#[tokio::test]
+async fn image_policy_tracks_transport_ownership_without_inference_from_the_model_or_endpoint() {
+    let server = gateway(Responses).await;
+    assert!(provider(&server, Responses).is_managed());
+    assert!(
+        !OpenAIProvider::new(
+            "fixture",
+            &server.uri(),
+            with_images(Some(ImageInputCapability::Supported))
+        )
+        .is_managed()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 fn transcript() -> LlmRequest {

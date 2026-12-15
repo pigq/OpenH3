@@ -24,8 +24,11 @@ impl OpenAIProvider {
     ///
     /// `issuer_root` must be a trusted, validated issuer origin supplied by the
     /// caller. The explicit catalog mode selects the fixed `/v1` endpoint;
-    /// compatibility overrides cannot redirect it. This does not constrain
-    /// gateway retries or the caller's higher-level agent retry policy.
+    /// compatibility overrides cannot redirect it. Set `compat.image_input`
+    /// to `Supported` only for a verified image-input grant on this request.
+    /// All other values reject image blocks, including prior turns.
+    ///
+    /// This does not constrain gateway retries or the caller's agent retry policy.
     /// A gateway may opt into byte-exact stream reattachment. Dropping the stream
     /// receiver cancels even a silent upstream response.
     /// Neither a lost initial response nor an interrupted event stream triggers
@@ -60,6 +63,10 @@ impl OpenAIProvider {
 
 #[async_trait]
 impl LlmProvider for OpenAIProvider {
+    fn is_managed(&self) -> bool {
+        self.inner.is_managed()
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
         self.inner.stream(request).await
     }

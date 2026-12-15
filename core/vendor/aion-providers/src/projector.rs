@@ -228,9 +228,14 @@ impl OpenAiProjector {
     }
 }
 
-/// Check a saved managed conversation before changing its binding or appending
-/// another user turn. No tool execution, ID generation or history repair occurs.
+/// Check the structure of a saved managed conversation before changing its
+/// binding or appending another turn. The caller checks the new grant, which
+/// is also enforced on the actual request, including images from earlier turns.
 pub fn validate_managed_history(messages: &[Message], mode: OpenAiApiMode) -> Result<(), ProviderError> {
+    validate_managed_input(messages, mode, true)
+}
+
+fn validate_managed_input(messages: &[Message], mode: OpenAiApiMode, allow_images: bool) -> Result<(), ProviderError> {
     use ProviderError::ManagedHistoryIncompatible as Incompatible;
     let mut pending = HashSet::new();
     let mut turn = None;
@@ -287,7 +292,10 @@ pub fn validate_managed_history(messages: &[Message], mode: OpenAiApiMode) -> Re
                     if pending.is_empty() || mode == OpenAiApiMode::Responses => {}
                 (Role::User | Role::System, ContentBlock::Text { .. }) if pending.is_empty() || mixed_reply => {}
                 (Role::User, ContentBlock::Image { image_url })
-                    if (pending.is_empty() || mixed_reply) && image_url.validate().is_ok() => {}
+                    if allow_images
+                        && (pending.is_empty() || mixed_reply)
+                        && image_url.decoded_byte_size().is_some_and(|size| size > 0)
+                        && image_url.validate().is_ok() => {}
                 // Chat cannot represent text between calls and their tool replies.
                 // A missing result must never be borrowed from a subsequent round.
                 _ => return Err(Incompatible),
@@ -348,7 +356,7 @@ pub(crate) fn project_managed(
     compat: &ProviderCompat,
 ) -> Result<(Value, ResolvedToolWireShape), ProviderError> {
     let mode = compat.openai_api_mode();
-    validate_managed_history(&request.messages, mode)?;
+    validate_managed_input(&request.messages, mode, compat.image_input().supports_images())?;
     let mut names = HashSet::new();
     if !request.tools.is_empty()
         && (!compat.emit_tools()

@@ -31,8 +31,12 @@ impl ComposedProvider {
 
 #[async_trait]
 impl LlmProvider for ComposedProvider {
+    fn is_managed(&self) -> bool {
+        self.transport.is_managed()
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
-        let managed = self.transport.is_managed();
+        let managed = self.is_managed();
         let project = || self.transport.project_body(request, &self.compat);
         let projected = if managed {
             // Mature projectors can log upstream tool IDs retained in history.
