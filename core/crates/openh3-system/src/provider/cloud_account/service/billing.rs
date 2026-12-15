@@ -325,6 +325,19 @@ impl CloudAccountService {
             .map(|caps| caps.image_input)
     }
 
+    /// Hold the existing local admission through the start of a retry.
+    /// Drop before waiting on HTTP. Never refresh or switch protocol here.
+    pub async fn reserve_pinned_model(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        protocol: &str,
+    ) -> Result<(CloudModelCapabilities, impl Send + Sync + 'static + use<>)> {
+        self.reserve_local_capabilities(owner, provider, model, Some(protocol))
+            .await
+    }
+
     /// Recheck both capabilities against one local observation and its persisted admission.
     pub async fn authorize_model_capabilities(
         &self,
@@ -333,9 +346,22 @@ impl CloudAccountService {
         model: &str,
         protocol: Option<&str>,
     ) -> Result<CloudModelCapabilities> {
+        let (capabilities, _reservation) = self
+            .reserve_local_capabilities(owner, provider, model, protocol)
+            .await?;
+        Ok(capabilities)
+    }
+
+    async fn reserve_local_capabilities(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        protocol: Option<&str>,
+    ) -> Result<(CloudModelCapabilities, impl Send + Sync + 'static + use<>)> {
         let s = self.model_grant(owner, provider, model).await?;
         let flight = self.catalog_flight(owner).await;
-        let slot = flight.lock().await;
+        let slot = flight.lock_owned().await;
         if s.credentials.session_expires_at <= now() {
             return self.invalidate_auth(&s, Err(Error::Authentication)).await;
         }
@@ -351,6 +377,6 @@ impl CloudAccountService {
         if !self.text_model_admitted(&s, entry).await? {
             return Err(Error::Policy);
         }
-        Ok(model_capabilities(entry))
+        Ok((model_capabilities(entry), slot))
     }
 }

@@ -154,6 +154,38 @@ async fn verified_image_text_catalog_requires_exact_input_capabilities_and_persi
 }
 
 #[tokio::test]
+async fn pinned_retry_holds_only_local_admission_and_releases_on_error_or_drop() {
+    let (server, db, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    let mut entry = model("opaque", "Responses");
+    entry["input_capabilities"] = json!(["text", "image"]);
+    entry["supports_tools"] = json!(false);
+    serve_catalog(&server, ok(catalog(vec![entry]))).await;
+    svc.models(&owner).await.unwrap();
+    let requests = server.received_requests().await.unwrap().len();
+    control_expire_access(&svc, &db, &owner).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let flight = svc.catalog_flights.lock().await.get(&owner).unwrap().clone();
+    let (caps, permit) = svc
+        .reserve_pinned_model(&owner, &provider, "opaque", "Responses")
+        .await
+        .unwrap();
+    assert!(caps.image_input && !caps.supports_tools);
+    assert!(flight.try_lock().is_err(), "retry must hold the local admission");
+    drop(permit);
+    assert!(flight.try_lock().is_ok());
+    assert!(matches!(
+        svc.reserve_pinned_model(&owner, &provider, "opaque", "ChatCompletions")
+            .await,
+        Err(CloudAccountError::ModelUnsupported)
+    ));
+    assert!(flight.try_lock().is_ok(), "rejected retry must release the slot");
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+}
+
+#[tokio::test]
 async fn reservation_excludes_refresh_until_dispatch_then_coalesces_pending_reads() {
     let (server, _, svc, owner) = connected().await;
     let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
