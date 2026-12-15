@@ -24,8 +24,8 @@ impl LlmProvider for CapabilityProvider {
         self.inner.is_managed()
     }
 
-    async fn authorize_tool(&self) -> Result<(), ProviderError> {
-        self.inner.authorize_tool().await
+    async fn authorize_tool(&self, requires_images: bool) -> Result<(), ProviderError> {
+        self.inner.authorize_tool(requires_images).await
     }
 
     async fn stream(&self, request: &LlmRequest) -> Result<tokio::sync::mpsc::Receiver<LlmEvent>, ProviderError> {

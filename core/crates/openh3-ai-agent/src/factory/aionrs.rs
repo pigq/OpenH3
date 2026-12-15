@@ -82,6 +82,9 @@ pub(super) async fn build(
         _ => None,
     };
     let mut overrides = build_context.config;
+    // Preserve the reference-only contract even if the media server fails
+    // to resolve locally and is omitted from the final MCP configuration.
+    let creation_references = crate::managed::creation_snapshot(&overrides.session_mcp_servers);
     let resolved_skills = overrides.skills.clone();
 
     // Merge preset assistant rules into system_prompt (used as custom_prompt
@@ -423,6 +426,8 @@ pub(super) async fn build(
         Err(error) => return Err(error),
     };
     let agent = if managed {
+        let mut agent = agent;
+        agent.creation_references |= creation_references;
         agent
     } else {
         agent.with_byok_source(source_owner, provider_id.clone(), row.platform)

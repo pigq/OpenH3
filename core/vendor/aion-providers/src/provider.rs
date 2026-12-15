@@ -24,7 +24,7 @@ pub trait LlmProvider: Send + Sync {
 
     /// Optional local revalidation immediately before executing tools. A
     /// managed host can withdraw access while a request awaits approval.
-    async fn authorize_tool(&self) -> Result<(), ProviderError> {
+    async fn authorize_tool(&self, _requires_images: bool) -> Result<(), ProviderError> {
         Ok(())
     }
 

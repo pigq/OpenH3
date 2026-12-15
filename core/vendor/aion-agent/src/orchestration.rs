@@ -85,7 +85,10 @@ pub(crate) async fn execute_authorized_calls(
             if !approved.is_empty()
                 && let Some(gate) = authorization
             {
-                gate.authorize_tool().await.map_err(ExecutionControl::Unauthorized)?;
+                let requires_images = approved.iter().any(|call| needs_images(registry, call));
+                gate.authorize_tool(requires_images)
+                    .await
+                    .map_err(ExecutionControl::Unauthorized)?;
             }
             // Reborrow as shared for concurrent execution.
             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
@@ -108,7 +111,9 @@ pub(crate) async fn execute_authorized_calls(
                     }
                     None => {
                         if let Some(gate) = authorization {
-                            gate.authorize_tool().await.map_err(ExecutionControl::Unauthorized)?;
+                            gate.authorize_tool(needs_images(registry, call))
+                                .await
+                                .map_err(ExecutionControl::Unauthorized)?;
                         }
                         // Reborrow as shared for execute_single, then reclaim mut for merge.
                         let block;
@@ -137,6 +142,10 @@ pub(crate) async fn execute_authorized_calls(
         modifiers,
         follow_up_blocks,
     })
+}
+
+fn needs_images(registry: &ToolRegistry, call: &ContentBlock) -> bool {
+    matches!(call, ContentBlock::ToolUse { name, .. } if registry.get(name).is_some_and(|tool| tool.requires_image_input()))
 }
 
 /// Stop dispatch before another tool can start.
@@ -454,7 +463,9 @@ pub(crate) async fn execute_tool_calls_with_progress(
         }
 
         if let Some(gate) = authorization {
-            gate.authorize_tool().await.map_err(ExecutionControl::Unauthorized)?;
+            gate.authorize_tool(needs_images(registry, call))
+                .await
+                .map_err(ExecutionControl::Unauthorized)?;
         }
         // Only a dispatched call may have had side effects. Approval waits
         // and calls later in this batch remain explicitly unstarted.

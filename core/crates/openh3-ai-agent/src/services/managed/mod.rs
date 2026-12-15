@@ -3,7 +3,7 @@ use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 pub use aion_providers::ProviderError;
 use aion_providers::{LlmProvider, openai::OpenAIProvider};
 use aion_types::llm::{LlmEvent, LlmRequest};
-use aion_types::message::{ContentBlock, Message, StopReason};
+use aion_types::message::{ContentBlock, ImageInputCapability, Message, StopReason};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -18,6 +18,7 @@ pub struct ManagedCredentials {
     endpoint: String,
     key: String,
     supports_tools: Option<bool>,
+    supports_images: bool,
 }
 impl ManagedCredentials {
     pub fn new(endpoint: String, key: String) -> Self {
@@ -25,12 +26,18 @@ impl ManagedCredentials {
             endpoint,
             key,
             supports_tools: None,
+            supports_images: false,
         }
     }
 
     /// The final local grant check takes place after any token recovery.
     pub fn with_supports_tools(mut self, allowed: bool) -> Self {
         self.supports_tools = Some(allowed);
+        self
+    }
+
+    pub fn with_supports_images(mut self, allowed: bool) -> Self {
+        self.supports_images = allowed;
         self
     }
 }
@@ -54,6 +61,7 @@ pub struct ManagedAccountBinding {
 pub struct ManagedModelSelection {
     pub mode: OpenAiApiMode,
     pub supports_tools: bool,
+    pub supports_images: bool,
     pub context_limit: Option<u64>,
     pub max_output_tokens: Option<u64>,
 }
@@ -119,6 +127,7 @@ pub trait ManagedCredentialResolver: Send + Sync {
         Ok(ManagedModelSelection {
             mode,
             supports_tools: self.supports_tools(owner, provider, model, mode).await?,
+            supports_images: false,
             context_limit: None,
             max_output_tokens: None,
         })
@@ -141,6 +150,10 @@ pub trait ManagedCredentialResolver: Send + Sync {
         mode: OpenAiApiMode,
     ) -> Result<bool, ProviderError> {
         self.supports_tools(owner, provider, model, mode).await
+    }
+    /// Recheck local image permission before an image-reading tool runs.
+    async fn authorize_image(&self, _owner: &str, _provider: &str, _model: &str) -> Result<bool, ProviderError> {
+        Ok(false)
     }
     async fn subscribe(&self, owner: &str, provider: &str) -> Result<watch::Receiver<bool>, ProviderError>;
     /// Legacy/test resolvers without authenticated identity stay unavailable.
@@ -307,6 +320,9 @@ impl ManagedProvider {
         if !next.supports_tools && has_tool_history(history) {
             return Err(reject(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into())));
         }
+        if !next.supports_images && has_images(history) {
+            return Err(reject(image_unavailable()));
+        }
         if self.revoked() {
             return Err(reject(cancelled_error()));
         }
@@ -345,6 +361,14 @@ impl ManagedProvider {
 }
 
 impl ManagedModelSelection {
+    pub(crate) fn image_input(self) -> ImageInputCapability {
+        if self.supports_images {
+            ImageInputCapability::Supported
+        } else {
+            ImageInputCapability::Unsupported
+        }
+    }
+
     fn checked(self) -> Result<Self, ProviderError> {
         // Token arithmetic in the embedded engine uses usize percentages,
         // while the outbound protocol accepts a u32 budget.
@@ -367,6 +391,7 @@ impl ManagedModelSelection {
         engine.bind_openai_turn(
             self.mode,
             self.supports_tools,
+            self.image_input(),
             self.context_limit.and_then(|limit| usize::try_from(limit).ok()),
             self.max_output_tokens.and_then(|limit| u32::try_from(limit).ok()),
         );
@@ -378,6 +403,43 @@ fn has_tool_history(messages: &[Message]) -> bool {
         .iter()
         .flat_map(|message| &message.content)
         .any(|block| matches!(block, ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }))
+}
+
+fn has_images(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
+fn image_unavailable() -> ProviderError {
+    ProviderError::Api {
+        status: 422,
+        message: "Managed image input unavailable".into(),
+    }
+}
+
+/// The explicit media request owns reference uploads. Automatic account
+/// tools in a normal chat have no creation marker.
+pub(crate) fn media_creation(name: &str, env: &std::collections::HashMap<String, String>) -> bool {
+    matches!(
+        name,
+        "openh3-image-generation" | "aionui-image-generation" | "openh3-video-media" | "aionui-video-media"
+    ) && [
+        "OPENH3_CREATION_KIND",
+        "AIONUI_CREATION_KIND",
+        "OPENH3_CREATION_REQUEST_ID",
+        "AIONUI_CREATION_REQUEST_ID",
+    ]
+    .iter()
+    .any(|key| env.get(*key).is_some_and(|value| !value.trim().is_empty()))
+}
+
+pub(crate) fn creation_snapshot(servers: &[openh3_api_types::SessionMcpServer]) -> bool {
+    servers.iter().any(|server| {
+        matches!(&server.transport, openh3_api_types::SessionMcpTransport::Stdio { env, .. }
+            if media_creation(&server.name, env))
+    })
 }
 
 pub(crate) fn protocol_name(mode: OpenAiApiMode) -> &'static str {
@@ -407,7 +469,7 @@ impl LlmProvider for ManagedProvider {
         true
     }
 
-    async fn authorize_tool(&self) -> Result<(), ProviderError> {
+    async fn authorize_tool(&self, requires_images: bool) -> Result<(), ProviderError> {
         let selected = self.selected();
         if self.revoked() {
             return Err(cancelled_error());
@@ -419,6 +481,15 @@ impl LlmProvider for ManagedProvider {
                 .await?
         {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+        }
+        if requires_images
+            && (!selected.supports_images
+                || !self
+                    .resolver
+                    .authorize_image(&self.owner, &self.provider, &self.model)
+                    .await?)
+        {
+            return Err(image_unavailable());
         }
         if self.revoked() {
             return Err(cancelled_error());
@@ -435,6 +506,9 @@ impl LlmProvider for ManagedProvider {
         let selection = self.selected();
         let mode = selection.mode;
         let supports_tools = selection.supports_tools;
+        if !selection.supports_images && has_images(&request.messages) {
+            return Err(image_unavailable());
+        }
         if !supports_tools && (!request.tools.is_empty() || has_tool_history(&request.messages)) {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
@@ -465,12 +539,12 @@ impl LlmProvider for ManagedProvider {
         {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
-        let provider = OpenAIProvider::new_managed(
-            &credentials.key,
-            &credentials.endpoint,
-            mode,
-            ProviderCompat::openai_defaults(),
-        )?;
+        if credentials.supports_images != selection.supports_images {
+            return Err(image_unavailable());
+        }
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.image_input = Some(selection.image_input());
+        let provider = OpenAIProvider::new_managed(&credentials.key, &credentials.endpoint, mode, compat)?;
         drop(credentials);
         // Child agents and compaction can supply their own output budgets.
         let bounded;

@@ -2,6 +2,7 @@ use super::*;
 use axum::{Json, Router, http::Uri, routing::post};
 
 struct Catalog {
+    images: std::sync::atomic::AtomicBool,
     endpoint: String,
     lifetime: watch::Sender<bool>,
     selected: watch::Sender<(OpenAiApiMode, bool)>,
@@ -34,6 +35,7 @@ impl ManagedCredentialResolver for Catalog {
         Ok(ManagedModelSelection {
             mode,
             supports_tools,
+            supports_images: self.images.load(Ordering::SeqCst),
             context_limit: Some(65536),
             max_output_tokens: Some(if mode == OpenAiApiMode::Responses { 1024 } else { 800 }),
         })
@@ -71,6 +73,10 @@ impl ManagedCredentialResolver for Catalog {
         Ok(self.selected.borrow().1)
     }
 
+    async fn authorize_image(&self, _: &str, _: &str, _: &str) -> Result<bool, ProviderError> {
+        Ok(self.images.load(Ordering::SeqCst))
+    }
+
     async fn resolve(
         &self,
         owner: &str,
@@ -79,8 +85,242 @@ impl ManagedCredentialResolver for Catalog {
         mode: OpenAiApiMode,
     ) -> Result<ManagedCredentials, ProviderError> {
         self.supports_tools(owner, provider, model, mode).await?;
-        Ok(ManagedCredentials::new(self.endpoint.clone(), "synthetic".into()))
+        Ok(ManagedCredentials::new(self.endpoint.clone(), "synthetic".into())
+            .with_supports_images(self.images.load(Ordering::SeqCst)))
     }
+}
+
+#[tokio::test]
+async fn managed_vision_rechecks_the_tool_and_child_grant_before_dispatch() {
+    let catalog = Arc::new(Catalog {
+        endpoint: "http://127.0.0.1:1".into(),
+        lifetime: watch::channel(false).0,
+        selected: watch::channel((OpenAiApiMode::Responses, true)).0,
+        images: true.into(),
+        gate: Default::default(),
+    });
+    let provider = ManagedProvider::bind(
+        catalog.clone(),
+        "owner".into(),
+        "provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    provider.authorize_tool(true).await.unwrap();
+    catalog.images.store(false, Ordering::SeqCst);
+    provider.authorize_tool(false).await.unwrap();
+    assert!(
+        matches!(provider.authorize_tool(true).await,Err(ProviderError::Api{status:422, message}) if message=="Managed image input unavailable")
+    );
+    // A child retains its parent's current selection. Fresh credentials must
+    // deny a stale capability even when the child requests no tools.
+    let child = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+    assert!(
+        matches!(provider.stream(&child).await,Err(ProviderError::Api{status:422, message}) if message=="Managed image input unavailable")
+    );
+}
+
+#[test]
+fn managed_vision_only_explicit_media_sessions_preserve_reference_paths() {
+    for name in [
+        "openh3-image-generation",
+        "aionui-image-generation",
+        "openh3-video-media",
+        "aionui-video-media",
+    ] {
+        for key in [
+            "OPENH3_CREATION_KIND",
+            "AIONUI_CREATION_KIND",
+            "OPENH3_CREATION_REQUEST_ID",
+            "AIONUI_CREATION_REQUEST_ID",
+        ] {
+            let env = std::collections::HashMap::from([(key.to_string(), "value".to_owned())]);
+            assert!(media_creation(name, &env));
+            assert!(!media_creation("custom", &env));
+            assert!(!media_creation(
+                name,
+                &std::collections::HashMap::from([(key.into(), "  ".into())])
+            ));
+        }
+        assert!(!media_creation(
+            name,
+            &std::collections::HashMap::from([("OPENH3_MEDIA_ACCOUNT_ONLY".into(), "1".into())])
+        ));
+    }
+}
+
+#[tokio::test]
+async fn managed_vision_follows_grants_across_both_modes_and_blocks_revoked_history() {
+    use OpenAiApiMode::{ChatCompletions, Responses};
+    use base64::Engine;
+    const IMAGE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("test.png");
+    std::fs::write(&path, base64::engine::general_purpose::STANDARD.decode(IMAGE).unwrap()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let catalog = Arc::new(Catalog {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        lifetime: watch::channel(false).0,
+        selected: watch::channel((ChatCompletions, true)).0,
+        gate: Default::default(),
+        images: Default::default(),
+    });
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/{*path}",
+        post({
+            let calls = calls.clone();
+            move |uri: Uri, Json(body): Json<Value>| {
+                let mode = if uri.path() == "/v1/responses" {
+                    Responses
+                } else {
+                    ChatCompletions
+                };
+                calls.lock().unwrap().push(body);
+                async move {
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("{}{}", text(mode, "OK"), done(mode)),
+                    )
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = ManagedProvider::bind(
+        catalog.clone(),
+        "owner".into(),
+        "provider".into(),
+        "test-model".into(),
+        ChatCompletions,
+    )
+    .await
+    .unwrap();
+    let mut cfg = config(root.path(), ChatCompletions);
+    cfg.compat_overrides.image_input = Some(aion_types::message::ImageInputCapability::Supported);
+    let manager = AionrsAgentManager::new_with_managed_provider(
+        "vision".into(),
+        root.path().to_string_lossy().into(),
+        cfg,
+        None,
+        vec![],
+        Some(provider),
+    )
+    .await
+    .unwrap();
+    manager.send_message(message()).await.unwrap();
+    let advertises_view_image = |body: &Value| {
+        body["tools"].as_array().is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|tool| tool["function"]["name"] == "ViewImage" || tool["name"] == "ViewImage")
+        })
+    };
+    assert!(
+        !advertises_view_image(&calls.lock().unwrap()[0]),
+        "stale settings cannot authorize managed tools"
+    );
+    catalog.images.store(true, Ordering::SeqCst);
+    let mut input = message();
+    input.files.push(path.to_string_lossy().into());
+    manager.send_message(input).await.unwrap();
+    catalog.selected.send_replace((Responses, true));
+    manager.send_message(message()).await.unwrap();
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(advertises_view_image(&calls[1]));
+        let chat = calls[1]["messages"].to_string();
+        assert!(chat.contains("image_url") && chat.contains(IMAGE));
+        let responses = calls[2]["input"].to_string();
+        assert!(responses.contains("input_image") && responses.contains(IMAGE));
+    }
+    catalog.images.store(false, Ordering::SeqCst);
+    let err = manager.send_message(message()).await.unwrap_err();
+    assert_eq!(
+        err.code(),
+        Some(openh3_api_types::AgentErrorCode::UserLlmProviderUnsupportedModel)
+    );
+    assert!(
+        err.stream_error()
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("image_unavailable")
+    );
+    assert!(!format!("{err:?}").contains(IMAGE));
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    let saved = aion_agent::session::SessionManager::new(root.path().join("sessions"), 100)
+        .load("vision")
+        .unwrap();
+    assert_eq!(saved.messages.len(), 6);
+    assert_eq!(
+        saved
+            .messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter(|b| matches!(b, ContentBlock::Image { .. }))
+            .count(),
+        1
+    );
+    assert!(catalog.gate.try_lock().is_ok());
+    // Explicit media MCP requests keep reference paths, independent of a
+    // chat model's verified image permission. Use a local unreachable MCP
+    // so the fixture cannot run any media generation.
+    catalog.images.store(true, Ordering::SeqCst);
+    let provider = ManagedProvider::bind(
+        catalog.clone(),
+        "owner".into(),
+        "provider".into(),
+        "test-model".into(),
+        Responses,
+    )
+    .await
+    .unwrap();
+    let mut cfg = config(root.path(), Responses);
+    cfg.extra_mcp_servers.insert(
+        "openh3-image-generation".into(),
+        aion_config::config::McpServerConfig {
+            transport: aion_config::config::TransportType::StreamableHttp,
+            command: None,
+            args: None,
+            env: Some(std::collections::HashMap::from([(
+                "OPENH3_CREATION_KIND".into(),
+                "image".into(),
+            )])),
+            url: Some("http://127.0.0.1:1/mcp".into()),
+            headers: None,
+            deferred: None,
+            startup_timeout_ms: Some(50),
+        },
+    );
+    let creator = AionrsAgentManager::new_with_managed_provider(
+        "references".into(),
+        root.path().to_string_lossy().into(),
+        cfg,
+        None,
+        vec![],
+        Some(provider),
+    )
+    .await
+    .unwrap();
+    let mut input = message();
+    input.files.push(path.to_string_lossy().into());
+    creator.send_message(input).await.unwrap();
+    let reference = calls.lock().unwrap()[3]["input"].to_string();
+    assert!(reference.contains("test.png"));
+    assert!(!reference.contains(IMAGE), "creation references must stay local paths");
+    server.abort();
 }
 
 #[tokio::test]
@@ -94,6 +334,7 @@ async fn managed_dispatch_keeps_provenance_atomic_through_first_post_only() {
         lifetime: watch::channel(false).0,
         selected: watch::channel((ChatCompletions, true)).0,
         gate: Default::default(),
+        images: Default::default(),
     });
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let app = Router::new().route(
@@ -194,6 +435,7 @@ async fn managed_dispatch_stops_after_a_compaction_failure() {
             lifetime: watch::channel(false).0,
             selected: watch::channel((mode, true)).0,
             gate: Default::default(),
+            images: Default::default(),
         });
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let app = Router::new().route(
@@ -385,6 +627,7 @@ async fn managed_warm_text_history_follows_verified_selection_between_turns() {
         lifetime: watch::channel(false).0,
         selected: watch::channel((ChatCompletions, true)).0,
         gate: Default::default(),
+        images: Default::default(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let provider = ManagedProvider::bind(
@@ -457,6 +700,7 @@ async fn managed_relay_reserves_the_real_binding_and_honors_cancel_before_dispat
         lifetime: watch::channel(false).0,
         selected: watch::channel((Responses, true)).0,
         gate: Default::default(),
+        images: Default::default(),
     });
     let provider = ManagedProvider::bind(
         catalog.clone(),
@@ -556,6 +800,7 @@ async fn managed_protocol_change_during_approval_stops_at_a_durable_checkpoint()
         lifetime: watch::channel(false).0,
         selected: watch::channel((ChatCompletions, true)).0,
         gate: Default::default(),
+        images: Default::default(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let bind = || {
@@ -673,6 +918,7 @@ async fn managed_tool_permission_withdrawn_during_approval_preserves_unstarted_c
         lifetime: watch::channel(false).0,
         selected: watch::channel((mode, true)).0,
         gate: Default::default(),
+        images: Default::default(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let provider = ManagedProvider::bind(

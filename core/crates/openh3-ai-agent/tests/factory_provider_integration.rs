@@ -728,6 +728,7 @@ async fn managed_dispatch_cold_factory_crosses_a_concurrent_catalog_change() {
             Ok(ManagedModelSelection {
                 mode,
                 supports_tools: true,
+                supports_images: false,
                 context_limit: None,
                 max_output_tokens: None,
             })

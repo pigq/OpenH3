@@ -140,6 +140,7 @@ impl ManagedTurn {
 
 pub struct AionrsAgentManager {
     managed_provider: Option<Arc<ManagedProvider>>,
+    pub(crate) creation_references: bool,
     byok_source: Option<(String, openh3_common::HistoricalModelSource)>,
     resolved_model: String,
     resolved_protocol: String,
@@ -214,10 +215,12 @@ impl AionrsAgentManager {
             .map(|(_, source)| source.clone())
     }
 
-    pub(crate) fn accepts_selection(&self, model: &openh3_common::ProviderWithModel) -> bool {
-        self.managed_provider
-            .as_ref()
-            .is_none_or(|provider| provider.matches(model) && !provider.revoked())
+    pub(crate) fn accepts_selection(&self, context: &crate::session_context::AgentSessionContext) -> bool {
+        self.managed_provider.as_ref().is_none_or(|provider| {
+            provider.matches(&context.model) && !provider.revoked()
+                && matches!(&context.kind, crate::session_context::AgentSessionKind::Aionrs(native)
+                    if self.creation_references == crate::managed::creation_snapshot(&native.config.session_mcp_servers))
+        })
     }
 
     pub(crate) async fn reserve_turn(&self, owner: &str, turn_id: &str) -> Result<Option<ManagedTurn>, AgentError> {
@@ -307,10 +310,20 @@ impl AionrsAgentManager {
         server_ids: HashMap<String, String>,
     ) -> Result<Self, AgentError> {
         let managed_provider = managed_provider.map(|provider| provider.for_engine());
+        let creation_references = managed_provider.is_some()
+            && config_extra.extra_mcp_servers.iter().any(|(name, server)| {
+                server
+                    .env
+                    .as_ref()
+                    .is_some_and(|env| crate::managed::media_creation(name, env))
+            });
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
         let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
         let runtime_env = config_extra.runtime_env.clone();
-        let image_input_override = config_extra.compat_overrides.image_input;
+        let image_input_override = managed_provider
+            .as_ref()
+            .map(|provider| provider.selected().image_input())
+            .or(config_extra.compat_overrides.image_input);
         let image_input_capability = image_input_override.unwrap_or_else(|| {
             resolve_image_input_capability(
                 &config_extra.provider,
@@ -323,7 +336,7 @@ impl AionrsAgentManager {
             provider = %config_extra.provider,
             model = %config_extra.model,
             image_input_capability = ?image_input_capability,
-            image_input_source = if image_input_override.is_some() { "provider_settings" } else { "catalog" },
+            image_input_source = if managed_provider.is_some() { "managed_catalog" } else if image_input_override.is_some() { "provider_settings" } else { "catalog" },
             "Resolved image input capability for Aionrs model"
         );
         let final_input_dump = config_extra
@@ -529,6 +542,7 @@ impl AionrsAgentManager {
 
         Ok(Self {
             managed_provider,
+            creation_references,
             byok_source: None,
             resolved_model,
             resolved_protocol,
@@ -721,18 +735,6 @@ impl AionrsAgentManager {
         self.runtime.reset_for_new_turn(ConversationStatus::Running);
         self.dump_aionrs_final_input(&data);
 
-        // Keep attachment paths in the provider-independent history. Images
-        // are loaded on demand by aionrs's ViewImage tool.
-        debug!(
-            attachment_count = data.files.len(),
-            "Building structured Aionrs content blocks"
-        );
-        let content_blocks = build_content_blocks(&data.content, &data.files);
-        debug!(
-            block_count = content_blocks.len(),
-            "Built structured Aionrs content blocks"
-        );
-
         // One anchor for both history stores: the conversation-layer turn id
         // is stamped onto this turn's DB message rows (BackendTurnBound →
         // stream persistence, mirroring the codex reader) AND onto the
@@ -757,6 +759,13 @@ impl AionrsAgentManager {
                 }
             } => Err("Managed account invocation cancelled"),
             res = async {
+                let content_blocks = match &self.managed_provider {
+                    Some(provider) if !self.creation_references && !data.files.is_empty() => super::content::build_managed_content_blocks(
+                        &data.content, &data.files, self.runtime.workspace(), provider.selected().supports_images
+                    ).await?,
+                    _ => build_content_blocks(&data.content, &data.files),
+                };
+                debug!(attachment_count = data.files.len(), block_count = content_blocks.len(), "Built structured Aionrs content blocks");
                 let engine = match &mut engine {
                     Some(guard) => guard,
                     None => engine.insert(self.engine.clone().lock_owned().await),

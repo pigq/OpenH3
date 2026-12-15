@@ -404,6 +404,7 @@ impl AgentEngine {
         &mut self,
         mode: OpenAiApiMode,
         tools: bool,
+        image_input: ImageInputCapability,
         context_limit: Option<usize>,
         output: Option<u32>,
     ) {
@@ -411,6 +412,8 @@ impl AgentEngine {
             return;
         };
         self.compat.transport.openai_api_mode = Some(mode);
+        let image_changed = self.compat.image_input() != image_input;
+        self.compat.image_input = Some(image_input);
         self.max_tokens = output;
         self.compact_config = alternate.original_compact.clone();
         if let Some(window) = context_limit {
@@ -425,11 +428,14 @@ impl AgentEngine {
             compact.autocompact_buffer = compact.autocompact_buffer.min(window / 16);
             compact.emergency_buffer = compact.emergency_buffer.min(window / 64);
         }
-        if alternate.enabled == tools {
+        let tools_changed = alternate.enabled == tools;
+        if tools_changed {
             alternate.enabled = !tools;
             std::mem::swap(&mut self.system_prompt, &mut alternate.prompt);
             std::mem::swap(&mut self.prompt_usage, &mut alternate.usage);
             std::mem::swap(&mut self.tool_policy, &mut alternate.policy);
+        }
+        if tools_changed || image_changed {
             self.refresh_discovery();
             self.refresh_local_context_estimate();
         }
@@ -838,7 +844,11 @@ impl AgentEngine {
                 }],
             ));
         }
-        project_image_input(&mut messages, image_input, &self.model);
+        // The managed projector validates actual image blocks against the
+        // grant. Never silently replace them with a placeholder.
+        if !self.provider.is_managed() {
+            project_image_input(&mut messages, image_input, &self.model);
+        }
 
         LlmRequest {
             model: self.model.clone(),
@@ -1420,7 +1430,9 @@ impl AgentEngine {
         if should_compact && !self.compact_state.is_circuit_broken(&self.compact_config) {
             let provider = Arc::clone(&self.provider);
             let mut compact_messages = self.messages.clone();
-            project_image_input(&mut compact_messages, self.compat.image_input(), &self.model);
+            if !provider.is_managed() {
+                project_image_input(&mut compact_messages, self.compat.image_input(), &self.model);
+            }
             match autocompact(
                 provider.as_ref(),
                 &compact_messages,
