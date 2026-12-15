@@ -1,18 +1,17 @@
-use calamine::{Data, Reader, Xlsx};
-use quick_xml::{Reader as XmlReader, escape::resolve_predefined_entity, events::Event};
+use calamine::{Data, Reader, Xlsx, XlsxFormulaMetadata};
+use quick_xml::{Reader as XmlReader, events::Event};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-use super::{Extract, MIB, Ocr, Report, report::OUTPUT_LIMIT};
+use super::{Extract, MIB, Report, report::OUTPUT_LIMIT};
 
-const BAD_OFFICE: &str = "DOCUMENT_INVALID_OFFICE";
-const LIMIT: &str = "DOCUMENT_OFFICE_LIMIT";
-const MAX_XML: usize = 16 * MIB;
-const MAX_IMAGE: usize = 16 * MIB;
-type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;
+pub(super) const BAD_OFFICE: &str = "DOCUMENT_INVALID_OFFICE";
+pub(super) const LIMIT: &str = "DOCUMENT_OFFICE_LIMIT";
+pub(super) const MAX_XML: usize = 16 * MIB;
+pub(super) type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 // A small compressed file may contain a disproportionately large XML payload.
-fn package(bytes: &[u8]) -> Extract<Package<'_>> {
+pub(super) fn package(bytes: &[u8]) -> Extract<Package<'_>> {
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| BAD_OFFICE)?;
     if zip.len() > 4096 {
         return Err(LIMIT);
@@ -25,7 +24,7 @@ fn package(bytes: &[u8]) -> Extract<Package<'_>> {
     Ok(zip)
 }
 
-fn entry(zip: &mut Package<'_>, path: &str, limit: usize) -> Extract<Vec<u8>> {
+pub(super) fn entry(zip: &mut Package<'_>, path: &str, limit: usize) -> Extract<Vec<u8>> {
     let file = zip.by_name(path).map_err(|_| BAD_OFFICE)?;
     if file.size() > limit as u64 {
         return Err(LIMIT);
@@ -40,141 +39,13 @@ fn entry(zip: &mut Package<'_>, path: &str, limit: usize) -> Extract<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn docx(bytes: &[u8], out: &mut Report<'_>) -> Extract<()> {
-    let mut zip = package(bytes)?;
-    let body = "word/document.xml";
-    if zip.index_for_name(body).is_none() {
-        return Err(BAD_OFFICE);
-    }
-    // Only archive members, never relationship targets, local paths, linked URLs or VBA.
-    let images: Vec<_> = zip
-        .file_names()
-        .filter(|path| {
-            path.starts_with("word/media/")
-                && path.rsplit_once('.').is_some_and(|(_, ext)| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "png"
-                            | "jpeg"
-                            | "jpg"
-                            | "bmp"
-                            | "tif"
-                            | "tiff"
-                            | "gif"
-                            | "webp"
-                            | "emf"
-                            | "wmf"
-                            | "svg"
-                            | "heic"
-                    )
-                })
-        })
-        .map(str::to_owned)
-        .collect();
-    out.data["images"] = images.len().into();
-    for part in out.select(1 + images.len())? {
-        out.check()?;
-        if part == 1 {
-            let xml = entry(&mut zip, body, MAX_XML)?;
-            out.push(part, body, "text", Ok(word_text(&xml)?))?;
-        } else {
-            let name = &images[part - 2];
-            let text = if out.request.ocr == Ocr::Off {
-                Err("ocr_disabled")
-            } else {
-                entry(&mut zip, name, MAX_IMAGE)
-                    .map_err(|code| {
-                        if code == LIMIT {
-                            "image_too_large"
-                        } else {
-                            "invalid_image"
-                        }
-                    })
-                    .and_then(|image| out.image(&image))
-            };
-            out.push(part, name, "ocr", text)?;
-        }
-    }
-    Ok(())
-}
-
-fn word_text(xml: &[u8]) -> Extract<String> {
-    let mut reader = XmlReader::from_reader(xml);
-    reader.config_mut().expand_empty_elements = true;
-    let mut text = String::new();
-    let mut inside = false;
-    let mut body = false;
-    let mut closed = false;
-    let mut depth = 0usize;
-    loop {
-        match reader.read_event().map_err(|_| BAD_OFFICE)? {
-            Event::Start(e) => {
-                depth += 1;
-                if depth > 256 {
-                    return Err(LIMIT);
-                }
-                match e.local_name().as_ref() {
-                    b"body" if !closed => body = true,
-                    b"t" if body => inside = true,
-                    b"br" | b"cr" if body => text.push('\n'),
-                    b"tab" if body => text.push('\t'),
-                    _ => {}
-                }
-            }
-            Event::End(e) => {
-                depth = depth.checked_sub(1).ok_or(BAD_OFFICE)?;
-                if !body {
-                    continue;
-                }
-                match e.local_name().as_ref() {
-                    b"body" => {
-                        body = false;
-                        inside = false;
-                        closed = true;
-                    }
-                    b"t" => inside = false,
-                    b"p" => text.push('\n'),
-                    b"tc" => {
-                        if text.ends_with('\n') {
-                            text.pop();
-                        }
-                        text.push('\t');
-                    }
-                    b"tr" => {
-                        if text.ends_with('\t') {
-                            text.pop();
-                        }
-                        text.push('\n');
-                    }
-                    _ => {}
-                }
-            }
-            Event::Text(e) if inside => text.push_str(&e.decode().map_err(|_| BAD_OFFICE)?),
-            Event::CData(e) if inside => text.push_str(&e.decode().map_err(|_| BAD_OFFICE)?),
-            Event::GeneralRef(e) if inside => {
-                if let Some(ch) = e.resolve_char_ref().map_err(|_| BAD_OFFICE)? {
-                    text.push(ch);
-                } else {
-                    let name = e.decode().map_err(|_| BAD_OFFICE)?;
-                    text.push_str(resolve_predefined_entity(&name).ok_or(BAD_OFFICE)?);
-                }
-            }
-            Event::DocType(_) => return Err(BAD_OFFICE),
-            Event::Eof if !closed || depth != 0 => return Err(BAD_OFFICE),
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(text.trim_end_matches('\n').to_owned())
-}
-
 pub(super) fn excel(bytes: &[u8], out: &mut Report<'_>) -> Extract<()> {
     check_workbook(package(bytes)?)?;
     let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| BAD_OFFICE)?;
     let names = book.sheet_names();
     out.data["sheets"] = names.len().into();
     for part in out.select(names.len())? {
-        out.check()?;
+        out.begin_part(part)?;
         let name = &names[part - 1];
         let rows = sheet(&mut book, name, out);
         out.push_window(part, name, "cells", rows, 0)?;
@@ -223,8 +94,10 @@ fn sheet(book: &mut Xlsx<Cursor<&[u8]>>, name: &str, out: &Report<'_>) -> Extrac
     let mut rows = String::new();
     let mut row = None;
     let mut skip = out.request.offset;
-    while let Some(cell) = cells.next_cell_with_formula().map_err(|_| "sheet_invalid")? {
+    // Keep shared IDs as metadata: expanding them would allocate by an untrusted index.
+    while let Some(cell) = cells.next_cell_with_formula_metadata().map_err(|_| "sheet_invalid")? {
         let (r, c) = cell.pos;
+        let has_value = !matches!(cell.value, calamine::DataRef::Empty);
         let value = match Data::from(cell.value) {
             Data::Empty if cell.formula.is_none() => continue,
             Data::DateTime(d) if !d.is_duration() => {
@@ -249,11 +122,29 @@ fn sheet(book: &mut Xlsx<Cursor<&[u8]>>, name: &str, out: &Report<'_>) -> Extrac
         rows.push_str(&column(c));
         rows.push_str(&(u64::from(r) + 1).to_string());
         rows.push('=');
-        rows.push_str(&value);
         if let Some(formula) = cell.formula {
-            rows.push_str(" [=");
-            rows.push_str(&formula);
-            rows.push(']');
+            match formula {
+                XlsxFormulaMetadata::Normal { formula } => rows.push_str(&formula),
+                XlsxFormulaMetadata::Shared {
+                    formula, shared_index, ..
+                } => {
+                    rows.push_str(&formula);
+                    rows.push_str(&format!(" [shared={shared_index}]"));
+                }
+                XlsxFormulaMetadata::SharedDerived { shared_index } => {
+                    rows.push_str(&format!("[shared={shared_index}]"))
+                }
+                _ => rows.push_str("[formula]"),
+            }
+            if has_value {
+                rows.push_str(" [cached=");
+                rows.push_str(&value);
+                rows.push(']');
+            } else {
+                rows.push_str(" [no cached value]");
+            }
+        } else {
+            rows.push_str(&value);
         }
         if rows.len() >= OUTPUT_LIMIT {
             if skip == 0 {

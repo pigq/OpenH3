@@ -19,7 +19,9 @@ pub(super) fn validate_path(path: &Path) -> Extract<()> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return Err(LOCAL_ONLY);
     };
-    let Prefix::Disk(drive) = prefix.kind() else {
+    // The host's local attachment picker canonicalizes to a verbatim disk path.
+    // UNC, verbatim UNC, device namespaces and volume paths stay excluded.
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
         return Err(LOCAL_ONLY);
     };
     if !path.is_absolute() {

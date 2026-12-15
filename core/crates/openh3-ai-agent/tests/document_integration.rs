@@ -73,7 +73,7 @@ async fn native_document_reader_returns_excel_sheets_in_one_read_without_uploadi
         max_tool_call_failure_turns: None,
         compat_overrides: Default::default(),
         session_directory: root.path().join("sessions"),
-        session_mode: Some("auto_edit".into()),
+        session_mode: Some("default".into()),
         skills: vec![],
         extra_mcp_servers: Default::default(),
         bedrock_config: None,
@@ -123,7 +123,7 @@ async fn native_document_reader_returns_excel_sheets_in_one_read_without_uploadi
         text.contains("数据") && text.contains("空表") && text.contains("empty"),
         "{text}"
     );
-    for value in ["A1=Coffee", "B2=75", "B2*2", "XFD1048576=Last"] {
+    for value in ["A1=Coffee", "B2=75", "B2*2", "cached=0", "XFD1048576=Last"] {
         assert!(text.contains(value), "{text}");
     }
     assert!(!text.contains("base64") && text.len() < 1000);

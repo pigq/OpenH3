@@ -23,12 +23,13 @@ mod platform;
 #[cfg(any(not(windows), test))]
 mod portable;
 mod report;
+mod word;
 #[cfg(not(windows))]
 use portable as platform;
 #[cfg(test)]
 mod tests;
 
-use report::Report;
+use report::{Progress, Report};
 
 const MIB: usize = 1024 * 1024;
 const MAX_FILE: usize = 32 * MIB;
@@ -96,9 +97,10 @@ impl Tool for ReadDocument {
     }
 
     async fn execute(&self, input: Value) -> ToolResult {
-        let result = tokio::time::timeout(Duration::from_secs(60), self.run(input))
+        let progress = Progress::default();
+        let result = tokio::time::timeout(Duration::from_secs(60), self.run(input, progress.clone()))
             .await
-            .unwrap_or(Err("DOCUMENT_TIMEOUT"));
+            .unwrap_or_else(|_| progress.timed_out());
         match result {
             Ok(content) => ToolResult {
                 content,
@@ -113,7 +115,7 @@ impl Tool for ReadDocument {
 }
 
 impl ReadDocument {
-    async fn run(&self, input: Value) -> Extract<String> {
+    async fn run(&self, input: Value, progress: Progress) -> Extract<String> {
         let req: Request = serde_json::from_value(input).map_err(|_| BAD_INPUT)?;
         if req.file_path.trim().is_empty()
             || req.file_path.contains('\0')
@@ -130,22 +132,20 @@ impl ReadDocument {
         let _guard = cancel.clone().drop_guard();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            extract(&workspace, req, cancel)
+            extract(&workspace, req, cancel, progress)
         })
         .await
         .map_err(|_| "DOCUMENT_DECODING_FAILED")?
     }
 }
 
-fn extract(workspace: &Path, req: Request, cancel: CancellationToken) -> Extract<String> {
-    if req.file_path.starts_with(['\\', '/']) && req.file_path[1..].starts_with(['\\', '/'])
-        || req.file_path.contains("://")
+fn extract(workspace: &Path, req: Request, cancel: CancellationToken, progress: Progress) -> Extract<String> {
+    if req.file_path.contains("://")
+        || (!cfg!(windows) && req.file_path.starts_with(['\\', '/']) && req.file_path[1..].starts_with(['\\', '/']))
     {
         return Err(LOCAL_ONLY);
     }
     let path = workspace.join(&req.file_path);
-    #[cfg(windows)]
-    platform::validate_path(&path)?;
     let format = path
         .extension()
         .and_then(|s| s.to_str())
@@ -157,28 +157,29 @@ fn extract(workspace: &Path, req: Request, cancel: CancellationToken) -> Extract
     ) {
         return Err(UNSUPPORTED);
     }
-    let metadata = fs::metadata(&path).map_err(io_error)?;
-    if !metadata.is_file() {
-        return Err("DOCUMENT_NOT_FILE");
-    }
-    if metadata.len() > MAX_FILE as u64 {
-        return Err(TOO_LARGE);
-    }
-    let file = fs::File::open(&path).map_err(io_error)?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_FILE as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
-    if bytes.len() > MAX_FILE {
-        return Err(TOO_LARGE);
-    }
-    let mut out = Report::new(&req, &format, cancel);
+    let bytes = match read_local(&path) {
+        // Office may still hold an exclusive lock immediately after a save.
+        // Retry only the initial read once, rechecking the same local path.
+        #[cfg(windows)]
+        Err("DOCUMENT_LOCKED") => {
+            std::thread::sleep(Duration::from_millis(120));
+            if cancel.is_cancelled() {
+                return Err("DOCUMENT_CANCELLED");
+            }
+            read_local(&path)?
+        }
+        result => result?,
+    };
+    let mut out = Report::new(&req, &format, cancel, progress);
     match format.as_str() {
-        "docx" => office::docx(&bytes, &mut out)?,
+        "docx" => word::read(&bytes, &mut out)?,
         "xlsx" | "xlsm" => office::excel(&bytes, &mut out)?,
         "pdf" => pdf::read(&bytes, &mut out)?,
         _ => {
             out.select(1)?;
+            if matches!(format.as_str(), "tif" | "tiff") {
+                out.data["frames"] = json!("first frame only");
+            }
             let result = out.image(&bytes);
             out.push(1, "image", "ocr", result)?;
         }
@@ -186,7 +187,32 @@ fn extract(workspace: &Path, req: Request, cancel: CancellationToken) -> Extract
     out.finish()
 }
 
+fn read_local(path: &Path) -> Extract<Vec<u8>> {
+    #[cfg(windows)]
+    platform::validate_path(path)?;
+    let metadata = fs::metadata(path).map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err("DOCUMENT_NOT_FILE");
+    }
+    if metadata.len() > MAX_FILE as u64 {
+        return Err(TOO_LARGE);
+    }
+    let file = fs::File::open(path).map_err(io_error)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_FILE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() > MAX_FILE {
+        return Err(TOO_LARGE);
+    }
+    Ok(bytes)
+}
+
 fn io_error(error: std::io::Error) -> &'static str {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return "DOCUMENT_LOCKED";
+    }
     match error.kind() {
         std::io::ErrorKind::NotFound => "DOCUMENT_NOT_FOUND",
         std::io::ErrorKind::PermissionDenied => "DOCUMENT_PERMISSION_DENIED",

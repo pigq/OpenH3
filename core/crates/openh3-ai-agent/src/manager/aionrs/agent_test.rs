@@ -539,6 +539,35 @@ fn make_cli_args(project_dir: PathBuf, provider: &str, model: &str) -> CliArgs {
 }
 
 #[test]
+fn native_document_reader_tracks_effective_read_allow_list_without_other_grants() {
+    let project = tempfile::tempdir().unwrap();
+    let cli_args = make_cli_args(project.path().to_owned(), "openai", "fixture");
+    for allowed in [
+        None,
+        Some("[]"),
+        Some(r#"["Glob"]"#),
+        Some(r#"["Read"]"#),
+        Some(r#"["Read","ReadDocument"]"#),
+    ] {
+        if let Some(list) = allowed {
+            fs::write(
+                project.path().join(".aionrs.toml"),
+                format!("[tools]\nallow_list = {list}\n"),
+            )
+            .unwrap();
+        }
+        let raw = Config::resolve(&cli_args).unwrap();
+        let host = resolve_aionui_config(&cli_args).unwrap();
+        let mut expected = raw.tools.allow_list;
+        if expected.iter().any(|name| name == "Read") && !expected.iter().any(|name| name == "ReadDocument") {
+            expected.push("ReadDocument".to_owned());
+        }
+        assert_eq!(host.tools.allow_list, expected, "{allowed:?}");
+        assert_eq!(host.tools.auto_approve, raw.tools.auto_approve);
+    }
+}
+
+#[test]
 fn resolve_aionui_config_discards_standalone_max_token_settings() {
     let project = tempfile::tempdir().unwrap();
     fs::write(

@@ -392,6 +392,65 @@ async fn native_document_reader_reuses_read_approval_and_displays_the_file() {
 }
 
 #[tokio::test]
+async fn native_document_reader_honors_existing_read_grant_after_rebuild() {
+    let (sink, mut rx) = make_sink().await;
+    let tool = |name: &str, category, path: &str| ToolInfo {
+        name: name.to_owned(),
+        category,
+        args: json!({"file_path":path}),
+        description: "".into(),
+    };
+    let document = tool("ReadDocument", ToolCategory::Info, "contract.docx");
+    assert!(sink.decision("before", "doc", "test", &document).await.is_none());
+    let pending = sink.manager.request_approval("read", &ToolCategory::Info);
+    sink.emit_request("first", "read", "test", &tool("Read", ToolCategory::Info, "note.txt"))
+        .unwrap();
+    rx.try_recv().unwrap();
+    let card = sink.confirmations().pop().unwrap();
+    sink.confirm(
+        "first",
+        "read",
+        &json!({"value":"proceed_always","confirmation_id":card.id}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(pending.await.unwrap(), ToolApprovalResult::Approved));
+    let (tx, _) = broadcast::channel(16);
+    let rebuilt = BackendProtocolSink::new(
+        tx,
+        Arc::new(ToolApprovalManager::new()),
+        sink.context.clone(),
+        HashMap::new(),
+    );
+    assert!(matches!(
+        rebuilt.decision("next", "other", "test", &document).await,
+        Some(ToolApprovalResult::Approved)
+    ));
+    assert!(
+        rebuilt
+            .decision(
+                "next",
+                "mcp",
+                "test",
+                &tool("ReadDocument", ToolCategory::Mcp, "contract.docx")
+            )
+            .await
+            .is_none()
+    );
+    assert!(
+        rebuilt
+            .decision(
+                "next",
+                "edit",
+                "test",
+                &tool("Edit", ToolCategory::Edit, "contract.docx")
+            )
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn other_events_are_ignored() {
     let (sink, mut rx) = make_sink().await;
     let event = ProtocolEvent::StreamStart { msg_id: "m1".into() };

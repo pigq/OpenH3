@@ -1,7 +1,37 @@
 use super::{CancellationToken, Extract, MAX_PARTS, Ocr, Path, Request, Value, json, platform};
-use std::ops::RangeInclusive;
+use std::{
+    ops::RangeInclusive,
+    sync::{Arc, Mutex},
+};
 
 pub(super) const OUTPUT_LIMIT: usize = 32_768;
+
+struct Completed {
+    data: Value,
+    texts: Vec<(usize, Arc<str>)>,
+    offset: usize,
+}
+
+// Only the latest bounded progress crosses the blocking thread boundary.
+// The OCR engine and document bytes stay local to that thread.
+#[derive(Clone, Default)]
+pub(super) struct Progress(Arc<Mutex<Option<Completed>>>);
+
+impl Progress {
+    pub fn timed_out(&self) -> Extract<String> {
+        let mut saved = self
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+            .ok_or("DOCUMENT_TIMEOUT")?;
+        let next = saved.data["parts"].as_array().unwrap().len() + 1;
+        saved.data["truncated"] = json!(true);
+        saved.data["next_part"] = json!(next);
+        saved.data["status"] = json!("timeout");
+        saved.finish()
+    }
+}
 
 /// Budget JSON-escaped bytes, not characters. Reserve space for later parts so
 /// that a long first sheet or paragraph cannot hide all remaining sources.
@@ -9,12 +39,13 @@ pub(super) struct Report<'a> {
     pub request: &'a Request,
     pub data: Value,
     cancel: CancellationToken,
-    texts: Vec<(usize, String)>,
-    recognizer: Option<platform::Recognizer>,
+    texts: Vec<(usize, Arc<str>)>,
+    recognizer: Option<Extract<platform::Recognizer>>,
+    progress: Progress,
 }
 
 impl<'a> Report<'a> {
-    pub fn new(request: &'a Request, format: &str, cancel: CancellationToken) -> Self {
+    pub fn new(request: &'a Request, format: &str, cancel: CancellationToken, progress: Progress) -> Self {
         let file = Path::new(&request.file_path)
             .file_name()
             .unwrap_or_default()
@@ -25,6 +56,7 @@ impl<'a> Report<'a> {
             cancel,
             texts: Vec::new(),
             recognizer: None,
+            progress,
         }
     }
 
@@ -45,6 +77,19 @@ impl<'a> Report<'a> {
     pub fn check(&self) -> Extract<()> {
         if self.cancel.is_cancelled() {
             return Err("DOCUMENT_CANCELLED");
+        }
+        Ok(())
+    }
+
+    pub fn begin_part(&self, number: usize) -> Extract<()> {
+        self.check()?;
+        if self.request.part.is_none() && number > 1 {
+            let snapshot = Completed {
+                data: self.data.clone(),
+                texts: self.texts.clone(),
+                offset: self.request.offset,
+            };
+            *self.progress.0.lock().unwrap_or_else(|err| err.into_inner()) = Some(snapshot);
         }
         Ok(())
     }
@@ -77,10 +122,10 @@ impl<'a> Report<'a> {
         if self.request.ocr == Ocr::Off {
             return Err("ocr_disabled");
         }
-        if self.recognizer.is_none() {
-            self.recognizer = Some(platform::Recognizer::new()?);
-        }
-        Ok(self.recognizer.as_mut().unwrap())
+        self.recognizer
+            .get_or_insert_with(platform::Recognizer::new)
+            .as_mut()
+            .map_err(|err| *err)
     }
 
     pub fn push(&mut self, number: usize, source: &str, method: &str, result: Extract<String>) -> Extract<()> {
@@ -111,18 +156,29 @@ impl<'a> Report<'a> {
                     .ok_or("DOCUMENT_OFFSET_OUT_OF_RANGE")?;
                 let index = self.data["parts"].as_array().unwrap().len();
                 let end = text.floor_char_boundary(text.len().min(OUTPUT_LIMIT));
-                self.texts.push((index, text[..end].to_owned()));
+                self.texts.push((index, Arc::from(&text[..end])));
             }
         }
         self.data["parts"].as_array_mut().unwrap().push(part);
         Ok(())
     }
 
-    pub fn finish(mut self) -> Extract<String> {
+    pub fn finish(self) -> Extract<String> {
+        Completed {
+            data: self.data,
+            texts: self.texts,
+            offset: self.request.offset,
+        }
+        .finish()
+    }
+}
+
+impl Completed {
+    fn finish(mut self) -> Extract<String> {
         // Short parts first, in-place in the original order. Each long part gets
         // an equal share of the remainder, including space unused by small images.
         self.texts
-            .sort_by_cached_key(|(_, text)| serde_json::to_string(text).unwrap().len());
+            .sort_by_cached_key(|(_, text)| serde_json::to_string(text.as_ref()).unwrap().len());
         let count = self.texts.len();
         let mut budget = OUTPUT_LIMIT.saturating_sub(self.data.to_string().len() + count * 64);
         for (i, (index, text)) in self.texts.into_iter().enumerate() {
@@ -146,8 +202,10 @@ impl<'a> Report<'a> {
             part["text"] = json!(&text[..end]);
             if end < text.len() {
                 part["status"] = json!("truncated");
-                part["next_offset"] = json!(self.request.offset + text[..end].chars().count());
+                part["next_offset"] = json!(self.offset + text[..end].chars().count());
                 self.data["truncated"] = json!(true);
+            } else if part["ocr_status"].is_string() {
+                part["status"] = json!("partial");
             } else {
                 part["status"] = json!("ok");
             }
@@ -170,5 +228,43 @@ fn label(text: &str) -> String {
         format!("{}…", &clean[..clean.floor_char_boundary(157.min(clean.len()))])
     } else {
         clean
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_document_reader_returns_completed_pages_on_timeout() {
+        let req: Request = serde_json::from_value(json!({"file_path":"partial.pdf"})).unwrap();
+        let progress = Progress::default();
+        let mut out = Report::new(&req, "pdf", CancellationToken::new(), progress.clone());
+        out.data["pages"] = json!(3);
+        assert_eq!(progress.timed_out(), Err("DOCUMENT_TIMEOUT"));
+        out.push(1, "page 1", "text", Ok("complete".into())).unwrap();
+        out.begin_part(2).unwrap();
+        let result: Value = serde_json::from_str(&progress.timed_out().unwrap()).unwrap();
+        assert_eq!(result["parts"][0]["text"], "complete");
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["next_part"], 2);
+        assert_eq!(result["status"], "timeout");
+    }
+
+    #[test]
+    fn native_document_reader_unavailable_local_ocr_is_explicit_and_preserves_page_text() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("scan.pdf");
+        super::super::tests::pdf_with_footer(&path, Some((500, 150, vec![255; 500 * 150])), true);
+        let req: Request = serde_json::from_value(json!({"file_path":"scan.pdf"})).unwrap();
+        let mut out = Report::new(&req, "pdf", CancellationToken::new(), Progress::default());
+        out.recognizer = Some(Err("ocr_unavailable"));
+        assert_eq!(out.image(b"BM"), Err("ocr_unavailable"));
+        super::super::pdf::read(&std::fs::read(path).unwrap(), &mut out).unwrap();
+        let report: Value = serde_json::from_str(&out.finish().unwrap()).unwrap();
+        assert_eq!(report["parts"][0]["status"], "ok");
+        assert_eq!(report["parts"][1]["text"], "Page 2");
+        assert_eq!(report["parts"][1]["status"], "partial");
+        assert_eq!(report["parts"][1]["ocr_status"], "ocr_unavailable");
     }
 }

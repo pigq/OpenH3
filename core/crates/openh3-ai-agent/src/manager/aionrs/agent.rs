@@ -51,6 +51,13 @@ fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     let mut config =
         Config::resolve(cli_args).map_err(|e| AgentError::internal(format!("Config resolve failed: {e}")))?;
 
+    // Mirror the effective native Read confirmation rule in this embedded
+    // session only. Provider tool policy and registry collision checks still apply.
+    let allowed = &mut config.tools.allow_list;
+    if allowed.iter().any(|name| name == "Read") && !allowed.iter().any(|name| name == ReadDocument::NAME) {
+        allowed.push(ReadDocument::NAME.to_owned());
+    }
+
     // AionUi owns the embedded runtime policy. Standalone aionrs max-token
     // settings must not leak in from global or workspace config files.
     config.max_tokens = None;

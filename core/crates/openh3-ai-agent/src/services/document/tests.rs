@@ -11,10 +11,21 @@ fn docx(path: &Path, content: &str, images: &[Vec<u8>]) {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let opt = SimpleFileOptions::default();
     zip.start_file("word/document.xml", opt).unwrap();
-    write!(zip, r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{content}</w:body></w:document>"#).unwrap();
+    write!(zip, r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{content}"#).unwrap();
+    for n in 1..=images.len() {
+        write!(zip,r#"<w:p><w:r><w:drawing><a:graphic><a:graphicData><a:blip r:embed="img{n}"/></a:graphicData></a:graphic></w:drawing></w:r></w:p>"#).unwrap();
+    }
+    zip.write_all(b"</w:body></w:document>").unwrap();
+    zip.start_file("word/_rels/document.xml.rels", opt).unwrap();
+    zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#)
+        .unwrap();
+    for n in 1..=images.len() {
+        write!(zip,r#"<Relationship Id="img{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image{n}.bmp"/>"#).unwrap();
+    }
+    zip.write_all(b"</Relationships>").unwrap();
     zip.start_file("word/vbaProject.bin", opt).unwrap();
     zip.write_all(b"NEVER_RETURN_OR_EXECUTE").unwrap();
-    for (i, bytes) in images.iter().enumerate() {
+    for (i, bytes) in images.iter().enumerate().rev() {
         zip.start_file(format!("word/media/image{}.bmp", i + 1), opt).unwrap();
         zip.write_all(bytes).unwrap();
     }
@@ -76,6 +87,53 @@ async fn native_document_reader_validates_parameters_types_paths_sizes_and_archi
 }
 
 #[tokio::test]
+#[cfg(windows)]
+async fn native_document_reader_accepts_canonical_local_attachments_and_rejects_devices() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("attachments.docx");
+    docx(&file, "<w:p><w:r><w:t>Contract</w:t></w:r></w:p>", &[]);
+    let canonical = fs::canonicalize(file).unwrap();
+    let report = read(root.path(), json!({"file_path":canonical})).await;
+    assert_eq!(report["parts"][0]["text"], "Contract");
+    let tool = ReadDocument(root.path().to_owned());
+    for bad in [
+        r"\\?\UNC\server\share\contract.pdf",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\x.pdf",
+        r"\\?\C:\NUL.pdf",
+        r"\\?\C:\local.docx:stream.pdf",
+        r"\\.\C:\file.docx",
+    ] {
+        let result = tool.execute(json!({"file_path":bad})).await;
+        assert!(
+            result.is_error && result.content.starts_with("DOCUMENT_LOCAL_ONLY"),
+            "{bad}: {}",
+            result.content
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn native_document_reader_survives_brief_windows_sharing_violation() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("locked.docx");
+    docx(&path, "<w:p><w:r><w:t>Saved</w:t></w:r></w:p>", &[]);
+    let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert_eq!(fs::File::open(&path).unwrap_err().raw_os_error(), Some(32));
+    let (report, ()) = tokio::join!(read(root.path(), json!({"file_path":path})), async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        drop(lock);
+    });
+    assert_eq!(report["parts"][0]["text"], "Saved");
+    let _lock = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    let failed = ReadDocument(root.path().into())
+        .execute(json!({"file_path":path}))
+        .await;
+    assert!(failed.is_error && failed.content == "DOCUMENT_LOCKED");
+}
+
+#[tokio::test]
 async fn native_document_reader_docx_body_entities_tables_and_skipped_media() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("会议.DOCX");
@@ -100,6 +158,60 @@ async fn native_document_reader_docx_body_entities_tables_and_skipped_media() {
 }
 
 #[tokio::test]
+async fn native_document_reader_docx_resolves_only_body_placements_in_reading_order() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("report.docx");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let opt = SimpleFileOptions::default();
+    zip.start_file("word/document.xml", opt).unwrap();
+    zip.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+        xmlns:v="urn:schemas-microsoft-com:vml"
+        xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <w:body><w:p><w:r><w:t>Invoice</w:t></w:r></w:p>
+        <w:p><w:r><mc:AlternateContent>
+          <mc:Choice Requires="wp"><w:drawing><wp:inline><a:graphic><a:graphicData>
+          <pic:pic><pic:blipFill><a:blip rel:embed="B"/></pic:blipFill></pic:pic>
+          </a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>
+          <mc:Fallback><w:pict><v:shape><v:imagedata rel:id="Preview"/></v:shape></w:pict></mc:Fallback>
+        </mc:AlternateContent></w:r></w:p>
+        <w:p><w:r><w:pict><v:shape><v:imagedata rel:id="A"/></v:shape></w:pict></w:r></w:p>
+        <w:p><w:r><w:drawing><a:blip rel:embed="B"/><a:blip rel:link="Outside"/>
+        <a:blip rel:embed="Outside"/><a:blip rel:embed="External"/><a:blip rel:embed="NotImage"/></w:drawing></w:r></w:p>
+        <w:sectPr><w:headerReference rel:id="Header"/></w:sectPr></w:body></w:document>"#).unwrap();
+    zip.start_file("word/_rels/document.xml.rels", opt).unwrap();
+    zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="A" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/media/one.bmp"/>
+        <Relationship Id="B" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="./media/two.bmp"/>
+        <Relationship Id="Preview" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview.bmp"/>
+        <Relationship Id="Outside" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.invalid/private.png" TargetMode="External"/>
+        <Relationship Id="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/orphan.bmp" TargetMode="External"/>
+        <Relationship Id="NotImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="media/orphan.bmp"/>
+        <Relationship Id="Header" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+        </Relationships>"#).unwrap();
+    zip.start_file("word/_rels/header1.xml.rels", opt).unwrap();
+    zip.write_all(br#"<Relationships><Relationship Id="A" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.bmp"/></Relationships>"#).unwrap();
+    for name in ["logo", "orphan", "preview", "one", "two"] {
+        zip.start_file(format!("word/media/{name}.bmp"), opt).unwrap();
+        zip.write_all(b"not-an-image").unwrap();
+    }
+    fs::write(&file, zip.finish().unwrap().into_inner()).unwrap();
+    let result = read(root.path(), json!({"file_path":file,"ocr":"off"})).await;
+    assert_eq!(result["images"], 3, "{result}");
+    assert_eq!(result["image_order"], "body");
+    assert_eq!(result["parts"][0]["text"], "Invoice");
+    for (i, name) in ["two", "one", "two"].iter().enumerate() {
+        assert_eq!(result["parts"][i + 1]["source"], format!("word/media/{name}.bmp"));
+    }
+    assert!(!result.to_string().contains("private.png"));
+    let selected = read(root.path(), json!({"file_path":file,"part":4,"ocr":"off"})).await;
+    assert_eq!(selected["parts"][0]["source"], "word/media/two.bmp");
+}
+
+#[tokio::test]
 async fn native_document_reader_uses_spare_space_from_short_parts_before_truncating_body() {
     let root = tempfile::tempdir().unwrap();
     let body = "会议纪要".repeat(900);
@@ -112,6 +224,46 @@ async fn native_document_reader_uses_spare_space_from_short_parts_before_truncat
     assert_eq!(report["truncated"], false);
     assert_eq!(report["parts"][0]["text"], body);
     assert_eq!(report["parts"].as_array().unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn native_document_reader_xlsm_cached_and_shared_formula_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let mut book = rust_xlsxwriter::Workbook::new();
+    book.add_worksheet().write_formula(0, 0, "=2*3").unwrap();
+    let mut source = zip::ZipArchive::new(Cursor::new(book.save_to_buffer().unwrap())).unwrap();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..source.len() {
+        let entry = source.by_index(i).unwrap();
+        if entry.name() == "xl/worksheets/sheet1.xml" {
+            zip.start_file(entry.name(), SimpleFileOptions::default()).unwrap();
+            zip.write_all(
+                br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+              <row r="1"><c r="A1"><f t="shared" si="913" ref="A1:A2">B1*2</f><v>6</v></c><c r="B1"><v>3</v></c></row>
+              <row r="2"><c r="A2"><f t="shared" si="913"/><v>10</v></c><c r="B2"><v>5</v></c></row>
+              <row r="3"><c r="A3"><f>B2+1</f></c></row>
+            </sheetData></worksheet>"#,
+            )
+            .unwrap();
+        } else {
+            zip.raw_copy_file(entry).unwrap();
+        }
+    }
+    zip.start_file("xl/vbaProject.bin", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"INERT_MACRO").unwrap();
+    fs::write(root.path().join("formulas.xlsm"), zip.finish().unwrap().into_inner()).unwrap();
+    let report = read(root.path(), json!({"file_path":"formulas.xlsm"})).await;
+    let text = report["parts"][0]["text"].as_str().unwrap();
+    for expected in [
+        "A1=B1*2 [shared=913] [cached=6]",
+        "A2=[shared=913] [cached=10]",
+        "B1=3",
+        "A3=B2+1 [no cached value]",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(!report.to_string().contains("INERT_MACRO"));
 }
 
 #[tokio::test]
@@ -157,6 +309,9 @@ async fn native_document_reader_bounded_utf8_and_part_continuation() {
 }
 
 fn pdf(path: &Path, scan: Option<(usize, usize, Vec<u8>)>) {
+    pdf_with_footer(path, scan, false)
+}
+pub(super) fn pdf_with_footer(path: &Path, scan: Option<(usize, usize, Vec<u8>)>, footer: bool) {
     let mut doc = Document::with_version("1.5");
     let pages = doc.new_object_id();
     let font = doc.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
@@ -176,6 +331,9 @@ fn pdf(path: &Path, scan: Option<(usize, usize, Vec<u8>)>) {
             ));
             resources.set("XObject", dictionary! {"Pic"=>image});
             data = "q 500 0 0 150 0 0 cm /Pic Do Q".into();
+            if footer {
+                data.push_str(" BT /F1 8 Tf 10 8 Td (Page 2) Tj ET");
+            }
         }
         let contents = doc.add_object(Stream::new(dictionary! {}, data.into_bytes()));
         let page = doc.add_object(dictionary! {
@@ -237,6 +395,7 @@ async fn native_document_reader_ignores_non_images_and_reports_more_parts() {
     fs::write(root.path().join("many.docx"), zip.finish().unwrap().into_inner()).unwrap();
     let result = read(root.path(), json!({"file_path":"many.docx","ocr":"off"})).await;
     assert_eq!(result["images"], 35);
+    assert_eq!(result["image_order"], "media_only_unverified");
     assert_eq!(result["parts"][0]["text"], "Only body");
     assert_eq!(result["truncated"], true);
     assert_eq!(result["next_part"], 33);
@@ -252,6 +411,18 @@ async fn native_document_reader_does_not_treat_text_as_an_image() {
     fs::write(root.path().join("bad.png"), "file-list.txt\nprivate-path\n").unwrap();
     let result = read(root.path(), json!({"file_path":"bad.png"})).await;
     assert_eq!(result["parts"][0]["status"], "invalid_image");
+}
+
+#[tokio::test]
+async fn native_document_reader_sparse_pdf_retains_text_when_ocr_is_off() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("scan.pdf");
+    pdf_with_footer(&path, Some((500, 150, vec![255; 500 * 150])), true);
+    let report = read(root.path(), json!({"file_path":path,"ocr":"off"})).await;
+    assert_eq!(report["parts"][0]["status"], "ok");
+    assert_eq!(report["parts"][1]["text"], "Page 2");
+    assert_eq!(report["parts"][1]["status"], "partial");
+    assert_eq!(report["parts"][1]["ocr_status"], "ocr_disabled");
 }
 
 #[tokio::test]
@@ -357,4 +528,10 @@ async fn native_document_reader_windows_ocr_nine_images_and_mixed_pdf() {
     assert_eq!(pdf["pages"], 2);
     assert_eq!(pdf["parts"][0]["text"], "Contract 1");
     verify(&pdf["parts"][1], "202688");
+    pdf_with_footer(&root.path().join("footer.pdf"), Some(sample("202688")), true);
+    let footer = read(root.path(), json!({"file_path":"footer.pdf"})).await;
+    let page = &footer["parts"][1];
+    assert_eq!(page["method"], "text+ocr");
+    assert!(page["text"].as_str().unwrap().contains("Page 2"), "{page}");
+    assert!(page["text"].as_str().unwrap().contains("202688"), "{page}");
 }
