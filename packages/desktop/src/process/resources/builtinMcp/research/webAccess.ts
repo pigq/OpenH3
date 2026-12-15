@@ -2,6 +2,7 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { resolveH3DownloadProxy } from '@/process/services/runtime/h3Downloader';
@@ -51,13 +52,41 @@ export function validatePublicUrl(value: string): URL {
 }
 export type WebPage = { url: string; text: string; contentType: string; status: number };
 
+/** A single GET retry for transient transport failures only. Index queries
+ * already have a second provider and never enter this path. */
+export async function readWithRecovery(
+  url: string,
+  signal: AbortSignal,
+  read = readPublicPage,
+  site?: string
+): Promise<WebPage> {
+  signal.throwIfAborted();
+  try {
+    return await read(url, signal, site);
+  } catch (error) {
+    signal.throwIfAborted();
+    const code = (error as NodeJS.ErrnoException)?.code;
+    const temporary =
+      (error instanceof Error && /^WEB_HTTP_(502|503|504)$/.test(error.message)) ||
+      (code && ['ECONNRESET', 'EAI_AGAIN', 'ETIMEDOUT'].includes(code));
+    if (!temporary || (error instanceof Error && 'retryAfter' in error)) throw error;
+    await delay(200, undefined, { signal });
+    return read(url, signal, site);
+  }
+}
+
 /** Bounded public HTTP reads with DNS pinned per request and every redirect validated. */
-export async function readPublicPage(value: string, signal = AbortSignal.timeout(20_000)): Promise<WebPage> {
+export async function readPublicPage(
+  value: string,
+  signal = AbortSignal.timeout(20_000),
+  site?: string
+): Promise<WebPage> {
   let url = validatePublicUrl(value);
   const proxy = resolveH3DownloadProxy();
   for (let redirects = 0; redirects <= 4; redirects++) {
     signal.throwIfAborted();
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    if (site && hostname !== site && !hostname.endsWith('.' + site)) throw new Error('WEB_SITE_MISMATCH');
     const addresses = await Promise.race([
       dns.lookup(hostname, { all: true }),
       new Promise<never>((_, reject) =>
@@ -107,7 +136,9 @@ export async function readPublicPage(value: string, signal = AbortSignal.timeout
     }
     if (status < 200 || status >= 300) {
       response.destroy();
-      throw new Error('WEB_HTTP_' + status);
+      const error = new Error('WEB_HTTP_' + status);
+      if (response.headers['retry-after']) Object.assign(error, { retryAfter: true });
+      throw error;
     }
     const contentType = response.headers['content-type'] ?? '';
     if (!/^(text\/|application\/(json|xml|xhtml\+xml))/i.test(contentType)) {
