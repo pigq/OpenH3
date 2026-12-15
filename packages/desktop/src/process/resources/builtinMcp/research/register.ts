@@ -7,17 +7,25 @@ import { readablePage, searchWeb } from './webTools';
 /** Available without browser attachment or a model-card context. */
 export function registerResearchTools(server: McpServer): void {
   const reply = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
-  const failure = (error: unknown) => ({
-    isError: true,
-    ...reply({
-      error: error instanceof Error ? error.message : 'WEB_REQUEST_FAILED',
-      retryable: true,
-      hint:
-        error instanceof Error && error.message === 'WEB_SEARCH_NO_RELEVANT_RESULTS'
-          ? 'No matching sources in these results. Try the shortest distinctive name once, keeping user constraints. This does not establish that the subject does not exist.'
-          : 'Search or page access failed. Use another available source. Do not invent results or bypass authentication.',
-    }),
-  });
+  const failure = (error: unknown, cancelled: boolean) => {
+    // A single tool call owns its transport retries and index fallback.
+    // The model may refine its query, but must not repeat the same call.
+    const code = cancelled
+      ? 'WEB_CANCELLED'
+      : error instanceof Error && error.name === 'TimeoutError'
+        ? 'WEB_TIMEOUT'
+        : error instanceof Error && /^WEB_[A-Z0-9_]+$/.test(error.message)
+          ? error.message
+          : 'WEB_REQUEST_FAILED';
+    let hint =
+      'Use a different available public source within the user’s constraints. Do not invent results or bypass authentication.';
+    if (cancelled) hint = 'Lookup cancelled. Stop this lookup.';
+    if (code === 'WEB_SEARCH_NO_RELEVANT_RESULTS') {
+      hint =
+        'No matching sources in these results. Try the shortest distinctive name once, keeping user constraints. This does not establish that the subject does not exist.';
+    }
+    return { isError: true, ...reply({ error: code, retryable: false, hint }) };
+  };
   registerProductTool(
     server,
     'openh3_web_search',
@@ -31,7 +39,7 @@ export function registerResearchTools(server: McpServer): void {
       try {
         return reply(await searchWeb(query, { limit, verify, signal: extra?.signal }));
       } catch (error) {
-        return failure(error);
+        return failure(error, extra?.signal?.aborted === true);
       }
     }
   );
@@ -50,7 +58,7 @@ export function registerResearchTools(server: McpServer): void {
           retrievedAt: new Date().toISOString(),
         });
       } catch (error) {
-        return failure(error);
+        return failure(error, extra?.signal?.aborted === true);
       }
     }
   );

@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { registerResearchTools } from '@/process/resources/builtinMcp/research/register';
+import * as access from '@/process/resources/builtinMcp/research/webAccess';
 import {
   parseBingSearchResults,
   parseSearchResults,
@@ -17,6 +20,44 @@ const searchPage = (url: string, text: string) => ({ url, text, contentType: 'te
 const raw = (domain: string, snippet: string) =>
   '<a class="result__a" href="https://' + domain + '/">Title</a><a class="result__snippet">' + snippet + '</a>';
 describe('built-in web research', () => {
+  type Lookup = (
+    args: { url: string },
+    extra: { signal: AbortSignal }
+  ) => Promise<{ isError?: boolean; content: { text: string }[] }>;
+  function registeredFetch() {
+    const handlers = new Map<string, Lookup>();
+    registerResearchTools({
+      tool: (name: string, _description: string, _schema: unknown, callback: Lookup) => handlers.set(name, callback),
+    } as unknown as McpServer);
+    return handlers.get('openh3_web_fetch')!;
+  }
+
+  it.each(['WEB_HTTP_403', 'WEB_URL_NOT_PUBLIC', 'WEB_PAGE_TOO_LARGE', 'WEB_HTTP_429', 'WEB_HTTP_502'])(
+    'does not suggest a fresh model retry after a completed or exhausted read for %s',
+    async (code) => {
+      const transport = vi.spyOn(access, 'readWithRecovery').mockRejectedValue(new Error(code));
+      try {
+        const response = await registeredFetch()(
+          { url: 'https://example.com/' },
+          { signal: new AbortController().signal }
+        );
+        expect(response.isError).toBe(true);
+        expect(JSON.parse(response.content[0].text)).toMatchObject({ error: code, retryable: false });
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        transport.mockRestore();
+      }
+    }
+  );
+
+  it('does not suggest replacing or repeating a user-cancelled read', async () => {
+    const stopped = new AbortController();
+    stopped.abort(new Error('private cancel reason'));
+    const response = await registeredFetch()({ url: 'https://example.com/' }, { signal: stopped.signal });
+    expect(JSON.parse(response.content[0].text)).toMatchObject({ error: 'WEB_CANCELLED', retryable: false });
+    expect(response.content[0].text).not.toContain('private');
+    expect(response.content[0].text).not.toContain('another available source');
+  });
   const domestic =
     '<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=abc" data-mdurl="https://www.pendu3d.com/"><em>班度科技</em> - 裸眼3D</a></h3><p class="res-desc"><span data-result-summary>光场显示</span></p></li>';
 
