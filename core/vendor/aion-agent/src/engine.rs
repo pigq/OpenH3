@@ -17,11 +17,11 @@ use crate::context_usage::{
     estimate_tool_definitions_tokens,
 };
 use crate::error::AgentError;
-use crate::orchestration::{ExecutionControl, execute_tool_calls, execute_tool_calls_with_approval};
+use crate::orchestration::{ExecutionControl, execute_tool_calls, execute_tool_calls_with_progress};
 use crate::output::OutputSink;
 use crate::plan::prompt::plan_mode_instructions;
 use crate::plan::state::PlanState;
-use crate::session::{Session, SessionManager};
+use crate::session::{Session, SessionManager, ToolProgress};
 use crate::stream::StreamOutcome;
 use crate::tool_call::{
     DEFAULT_MAX_TOOL_CALL_FAILURE, DEFAULT_MAX_TOOL_CALL_MALFORMED, ToolCallFailureFingerprint,
@@ -126,6 +126,8 @@ pub struct AgentEngine {
     session_manager: Option<SessionManager>,
     /// Active session record updated as the conversation progresses.
     current_session: Option<Session>,
+    /// Kept outside the approval future so a host cancellation can close the round.
+    tool_progress: Option<ToolProgress>,
 
     // Output and host protocol integration.
     /// Sink for user-visible and host-visible output events.
@@ -232,6 +234,7 @@ impl AgentEngine {
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd.clone(), runtime_env)),
             session_manager,
             current_session: None,
+            tool_progress: None,
             output,
             approval_manager: None,
             approval_lookup: None,
@@ -332,6 +335,7 @@ impl AgentEngine {
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd, runtime_env)),
             session_manager,
             current_session: Some(session),
+            tool_progress: None,
             output,
             approval_manager: None,
             approval_lookup: None,
@@ -574,6 +578,9 @@ impl AgentEngine {
     }
 
     async fn run_inner(&mut self, content_blocks: Vec<ContentBlock>, msg_id: &str) -> Result<AgentResult, AgentError> {
+        if self.tool_progress.is_some() {
+            self.abort_current_turn("Tool round interrupted");
+        }
         self.msg_id = msg_id.to_string();
         self.current_turn_id = Some(
             self.pending_turn_id
@@ -616,7 +623,10 @@ impl AgentEngine {
                 TurnOutcome::ToolRound(outcome) => {
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
-                    self.save_session();
+                    if !self.save_session() && self.approval_manager.is_some() {
+                        self.abort_current_turn("Tool not started. Could not save session");
+                        return Err(AgentError::ApiError("Could not save tool progress".into()));
+                    }
                     outcome.tool_calls
                 }
                 TurnOutcome::Final(outcome) => {
@@ -844,12 +854,16 @@ impl AgentEngine {
                 (!self.tool_policy.allows(name) || capability_denied).then(|| name.clone())
             })
             .collect();
+        let executable: Vec<_> = tool_call_malformed_reasons
+            .iter()
+            .zip(&policy_denied_tool_names)
+            .map(|(malformed, denied)| malformed.is_none() && denied.is_none())
+            .collect();
         let executable_tool_calls: Vec<_> = tool_calls
             .iter()
-            .zip(&tool_call_malformed_reasons)
-            .zip(&policy_denied_tool_names)
-            .filter(|((_, malformed_reason), denied_name)| malformed_reason.is_none() && denied_name.is_none())
-            .map(|((call, _), _)| call.clone())
+            .zip(&executable)
+            .filter(|(_, enabled)| **enabled)
+            .map(|(call, _)| call.clone())
             .collect();
 
         let (executable_results, executable_modifiers, follow_up_blocks) = if executable_tool_calls.is_empty() {
@@ -875,7 +889,14 @@ impl AgentEngine {
                 "{}:{assistant_time}:{round}",
                 self.current_turn_id.as_deref().unwrap_or(&self.msg_id)
             );
-            match execute_tool_calls_with_approval(
+            let progress = self.tool_progress.insert(ToolProgress::new(executable));
+            if let (Some(manager), Some(session)) = (&self.session_manager, &self.current_session)
+                && manager.begin_tools(session, progress).is_err()
+            {
+                self.abort_current_turn("Could not save tool progress");
+                return Err(AgentError::ApiError("Could not save tool progress".into()));
+            }
+            match execute_tool_calls_with_progress(
                 &self.tools,
                 &executable_tool_calls,
                 approval_mgr,
@@ -888,13 +909,21 @@ impl AgentEngine {
                 self.hooks.as_mut(),
                 self.compact_level,
                 self.toon_enabled,
+                progress,
             )
             .await
             {
-                Ok(o) => (o.results, o.modifiers, o.follow_up_blocks),
+                Ok(o) => {
+                    self.tool_progress = None;
+                    (o.results, o.modifiers, o.follow_up_blocks)
+                }
                 Err(ExecutionControl::Quit) => {
-                    self.save_session();
+                    self.abort_current_turn("Tool approval interrupted");
                     return Err(AgentError::UserAborted);
+                }
+                Err(ExecutionControl::CheckpointFailed) => {
+                    self.abort_current_turn("Could not save tool progress");
+                    return Err(AgentError::ApiError("Could not save tool progress".into()));
                 }
             }
         } else {
@@ -910,7 +939,7 @@ impl AgentEngine {
             .await
             {
                 Ok(o) => (o.results, o.modifiers, o.follow_up_blocks),
-                Err(ExecutionControl::Quit) => {
+                Err(_) => {
                     self.save_session();
                     return Err(AgentError::UserAborted);
                 }
@@ -1643,7 +1672,7 @@ impl AgentEngine {
         }
     }
 
-    fn save_session(&mut self) {
+    fn save_session(&mut self) -> bool {
         if let (Some(mgr), Some(session)) = (&self.session_manager, &mut self.current_session) {
             session.messages = self.messages.clone();
             session.total_usage = self.total_usage.clone();
@@ -1651,17 +1680,16 @@ impl AgentEngine {
             session.updated_at = Utc::now();
             if let Err(e) = mgr.save(session) {
                 self.output.emit_error(&format!("Failed to save session: {}", e));
+                return false;
             }
         }
+        true
     }
 
     /// Close a partially recorded turn after the host cancels execution.
     ///
-    /// Providers in the Anthropic family require every assistant `tool_use` to
-    /// be followed immediately by user `tool_result` blocks. If the host drops
-    /// `run()` while tools are executing, the assistant `tool_use` message may
-    /// already be in memory without its matching results. Add synthetic error
-    /// results so the next request can safely reuse this history.
+    /// Pair every tool use with its original result when available. Only fill
+    /// missing slots, then append any completed image follow-ups as usual.
     pub fn abort_current_turn(&mut self, reason: &str) {
         let Some(last_message) = self.messages.last() else {
             return;
@@ -1670,41 +1698,20 @@ impl AgentEngine {
             return;
         }
 
-        let pending_results: Vec<_> = last_message
-            .content
-            .iter()
-            .filter_map(|block| {
-                let ContentBlock::ToolUse { id, name, .. } = block else {
-                    return None;
-                };
-                Some((id.clone(), name.clone()))
-            })
-            .collect();
-
-        if pending_results.is_empty() {
+        let (results, follow_up) = self
+            .tool_progress
+            .take()
+            .unwrap_or_default()
+            .interrupted(last_message, reason);
+        if results.is_empty() {
             return;
         }
-
-        let result_blocks: Vec<ContentBlock> = pending_results
-            .into_iter()
-            .map(|(tool_use_id, name)| {
-                info!(
-                    target: "aion_agent",
-                    tool_use_id = %tool_use_id,
-                    tool = %name,
-                    "closing pending tool_use after abort"
-                );
-                self.output.emit_tool_result(&tool_use_id, &name, true, reason);
-                ContentBlock::ToolResult {
-                    tool_use_id,
-                    content: reason.to_string(),
-                    is_error: true,
-                }
-            })
-            .collect();
-
-        self.record_tool_context_estimate(&result_blocks, &[]);
-        self.push_history(Role::User, result_blocks);
+        self.emit_tool_results(&last_message.content, &results);
+        self.record_tool_context_estimate(&results, &follow_up);
+        self.push_history(Role::User, results);
+        if !follow_up.is_empty() {
+            self.push_history(Role::User, follow_up);
+        }
         self.save_session();
     }
 

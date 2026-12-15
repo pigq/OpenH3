@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use aion_types::message::{ContentBlock, Message, Role, TokenUsage};
 
-use crate::context_usage::ContextState;
+use crate::context_usage::{ContextState, estimate_content_tokens};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -64,6 +64,103 @@ pub enum ForkBoundary<'a> {
 pub struct SessionManager {
     directory: PathBuf,
     max_sessions: usize,
+}
+
+// One short-lived append-only file per active approval round. Never persist an
+// approval, tool input or context modifier here. Recovery only builds history.
+const TOOL_PROGRESS: &str = "tool-progress.jsonl";
+
+#[derive(Serialize, Deserialize)]
+struct RoundHeader {
+    session_id: String,
+    saved_at: DateTime<Utc>,
+    turn_id: Option<String>,
+    executable: Vec<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum ToolStep {
+    Started,
+    Finished(ContentBlock, Vec<ContentBlock>),
+}
+
+/// Owned by the engine, so dropping the future awaiting a tool cannot discard
+/// earlier results. Approval dispatch is sequential: at most one call is active.
+#[derive(Default)]
+pub(crate) struct ToolProgress {
+    executable: Vec<bool>,
+    journal: Option<fs::File>,
+    running: bool,
+    pub(crate) results: Vec<ContentBlock>,
+    pub(crate) follow_up_blocks: Vec<ContentBlock>,
+}
+
+impl ToolProgress {
+    pub(crate) fn new(executable: Vec<bool>) -> Self {
+        Self {
+            executable,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn record(&mut self, step: ToolStep) -> std::io::Result<()> {
+        let written = if let Some(file) = &mut self.journal {
+            let mut line = serde_json::to_vec(&step)?;
+            line.push(b'\n');
+            file.write_all(&line)
+        } else {
+            Ok(())
+        };
+        match step {
+            ToolStep::Started => self.running = written.is_ok(),
+            ToolStep::Finished(result, blocks) => {
+                // Even if appending failed, preserve a known outcome for abort's
+                // full save and stop before starting any more work.
+                self.results.push(result);
+                self.follow_up_blocks.extend(blocks);
+                self.running = false;
+            }
+        }
+        written
+    }
+
+    pub(crate) fn interrupted(self, assistant: &Message, reason: &str) -> (Vec<ContentBlock>, Vec<ContentBlock>) {
+        let mut finished = self.results.into_iter();
+        let mut running = self.running;
+        let mut executable = self.executable.into_iter();
+        let mut results = Vec::with_capacity(executable.len());
+        for block in &assistant.content {
+            let ContentBlock::ToolUse { id, name, .. } = block else {
+                continue;
+            };
+            let content = match executable.next() {
+                None => reason.to_owned(), // Legacy turn without progress tracking.
+                Some(false) if crate::tool_call::tool_call_malformed_reason(id, name).is_some() => {
+                    "Malformed tool call. Tool not started.".to_owned()
+                }
+                Some(false) => format!("Tool '{name}' is not available in this runtime. Tool not started."),
+                Some(true) => {
+                    if let Some(result) = finished.next() {
+                        results.push(result);
+                        continue;
+                    }
+                    if std::mem::take(&mut running) {
+                        format!(
+                            "{reason}. Tool outcome unknown. Verify its effects first. Do not repeat automatically."
+                        )
+                    } else {
+                        format!("{reason}. Tool not started.")
+                    }
+                }
+            };
+            results.push(ContentBlock::ToolResult {
+                tool_use_id: id.clone(),
+                content,
+                is_error: true,
+            });
+        }
+        (results, self.follow_up_blocks)
+    }
 }
 
 impl SessionManager {
@@ -228,17 +325,125 @@ impl SessionManager {
     fn load_current(&self, session_id: &str) -> anyhow::Result<Option<Session>> {
         let path = self.state_path(session_id);
         match fs::read_to_string(path) {
-            Ok(content) => Ok(Some(serde_json::from_str(&content)?)),
+            Ok(content) => {
+                let mut session = serde_json::from_str(&content)?;
+                self.recover_tools(session_id, &mut session)?;
+                Ok(Some(session))
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub(crate) fn begin_tools(&self, session: &Session, progress: &mut ToolProgress) -> anyhow::Result<()> {
+        self.with_session_lock(&session.id, || {
+            let header = RoundHeader {
+                session_id: session.id.clone(),
+                saved_at: session.updated_at,
+                turn_id: session.messages.last().and_then(|m| m.turn_id.clone()),
+                executable: progress.executable.clone(),
+            };
+            let path = self.session_dir(&session.id).join(TOOL_PROGRESS);
+            let mut line = serde_json::to_vec(&header)?;
+            line.push(b'\n');
+            write_atomic(&path, &line)?;
+            progress.journal = Some(fs::OpenOptions::new().append(true).open(path)?);
+            Ok(())
+        })
+    }
+
+    fn recover_tools(&self, session_id: &str, session: &mut Session) -> anyhow::Result<()> {
+        let Some(assistant) = session.messages.last().filter(|m| m.role == Role::Assistant) else {
+            return Ok(());
+        };
+        let calls: Vec<_> = assistant
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        if calls.is_empty() {
+            return Ok(());
+        }
+        let file = match fs::File::open(self.session_dir(session_id).join(TOOL_PROGRESS)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut lines = BufReader::new(file).split(b'\n');
+        let Some(line) = lines.next().transpose()? else {
+            return Ok(());
+        };
+        let header: RoundHeader =
+            serde_json::from_slice(&line).map_err(|_| anyhow::anyhow!("Invalid tool progress header"))?;
+        if header.session_id != session_id
+            || session.id != session_id
+            || header.saved_at != session.updated_at
+            || header.turn_id != assistant.turn_id
+            || header.executable.len() != calls.len()
+        {
+            return Ok(());
+        }
+        let mut expected = calls
+            .into_iter()
+            .zip(&header.executable)
+            .filter_map(|(id, &enabled)| enabled.then_some(id))
+            .peekable();
+        let mut progress = ToolProgress::default();
+        for line in lines {
+            let Ok(step) = serde_json::from_slice::<ToolStep>(&line?) else {
+                // An interrupted final write cannot invalidate previous outcomes.
+                tracing::warn!(target: "aion_agent", "Ignoring incomplete tool checkpoint");
+                break;
+            };
+            let valid = match &step {
+                ToolStep::Started => !progress.running && expected.peek().is_some(),
+                ToolStep::Finished(
+                    ContentBlock::ToolResult {
+                        tool_use_id, is_error, ..
+                    },
+                    _,
+                ) => expected.next() == Some(tool_use_id) && (progress.running || *is_error),
+                _ => false,
+            };
+            if !valid {
+                tracing::warn!(target: "aion_agent", "Ignoring mismatched tool checkpoint");
+                break;
+            }
+            progress.record(step)?;
+        }
+        progress.executable = header.executable;
+        let (results, follow_up) = progress.interrupted(assistant, "Tool round interrupted");
+        let turn_id = assistant.turn_id.clone();
+        for content in [results, follow_up] {
+            if !content.is_empty() {
+                session
+                    .context_state
+                    .add_local_estimate(estimate_content_tokens(&content));
+                let mut message = Message::now(Role::User, content);
+                message.turn_id = turn_id.clone();
+                session.messages.push(message);
+            }
+        }
+        Ok(())
     }
 
     fn save_unlocked(&self, session: &Session) -> anyhow::Result<()> {
         let session_dir = self.session_dir(&session.id);
         fs::create_dir_all(&session_dir)?;
         let json = serde_json::to_string_pretty(session)?;
-        write_atomic(&self.state_path(&session.id), json.as_bytes())
+        write_atomic(&self.state_path(&session.id), json.as_bytes())?;
+        // Retire only after replacing state.json. A crash before cleanup is
+        // harmless because recovery requires the exact saved assistant round.
+        if session.messages.last().is_none_or(|m| m.role == Role::User)
+            && let Err(error) = fs::remove_file(session_dir.join(TOOL_PROGRESS))
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(target: "aion_agent", kind = ?error.kind(), "Failed to retire tool checkpoint");
+        }
+        Ok(())
     }
 
     fn list_current(&self) -> anyhow::Result<Vec<SessionMeta>> {
@@ -452,10 +657,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     fs::create_dir_all(parent)?;
     let tmp_path = path.with_extension("json.tmp");
     fs::write(&tmp_path, bytes)?;
-    #[cfg(windows)]
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
+    // Replace in one operation, including on Windows. Unlinking first leaves
+    // a crash window with no session file to recover against.
     fs::rename(&tmp_path, path)?;
     Ok(())
 }

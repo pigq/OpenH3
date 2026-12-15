@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::confirm::{ConfirmResult, ToolConfirmer};
+use crate::session::{ToolProgress, ToolStep};
 use aion_config::hooks::HookEngine;
 use aion_protocol::events::{OutputType, ProtocolEvent, ToolCategory, ToolInfo, ToolStatus};
 use aion_protocol::writer::ProtocolEmitter;
@@ -109,10 +110,18 @@ pub async fn execute_tool_calls(
     })
 }
 
-/// Signal that the user wants to abort
+/// Stop dispatch before another tool can start.
 #[derive(Debug)]
 pub enum ExecutionControl {
     Quit,
+    CheckpointFailed,
+}
+
+impl From<std::io::Error> for ExecutionControl {
+    fn from(error: std::io::Error) -> Self {
+        tracing::error!(target: "aion_agent", kind = ?error.kind(), "Could not save tool progress");
+        Self::CheckpointFailed
+    }
 }
 
 /// Confirm a single tool call. Returns Ok(Some(result)) if denied, Ok(None) if approved, Err if quit.
@@ -148,6 +157,27 @@ async fn execute_single(
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
 ) -> (ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) {
+    execute_and_record(
+        registry,
+        call,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        |result, modifier, blocks| (result, modifier, blocks),
+    )
+    .await
+}
+
+/// Record a returned tool result before yielding to optional post hooks. A
+/// cancellation during those hooks cannot undo the tool's effects.
+async fn execute_and_record<R>(
+    registry: &ToolRegistry,
+    call: &ContentBlock,
+    hooks: Option<&HookEngine>,
+    compaction_level: aion_compact::CompactLevel,
+    toon_enabled: bool,
+    record: impl FnOnce(ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) -> R,
+) -> R {
     let ContentBlock::ToolUse { id, name, input, .. } = call else {
         unreachable!("execute_single called with non-ToolUse block")
     };
@@ -159,7 +189,7 @@ async fn execute_single(
     if let Some(hook_engine) = hooks
         && let Err(e) = hook_engine.run_pre_tool_use(name, input).await
     {
-        return (
+        return record(
             ContentBlock::ToolResult {
                 tool_use_id: id.clone(),
                 content: format!("Blocked by hook: {}", e),
@@ -216,18 +246,8 @@ async fn execute_single(
         ),
     };
 
-    // Run post-tool-use hooks
-    if let Some(hook_engine) = hooks {
-        let messages = hook_engine.run_post_tool_use(name, input, &result.content).await;
-        for msg in messages {
-            tracing::info!(target: "aion_agent", hook_message = %msg, "post-tool-use hook output");
-        }
-    }
-
-    let duration_ms = start.elapsed().as_millis() as u64;
-    tracing::info!(target: "aion_agent", duration_ms, success = !result.is_error, "tool execution completed");
-
-    (
+    let post = hooks.filter(|h| h.has_hooks()).map(|h| (h, result.content.clone()));
+    let recorded = record(
         ContentBlock::ToolResult {
             tool_use_id: id.clone(),
             content: result.content,
@@ -235,7 +255,16 @@ async fn execute_single(
         },
         modifier,
         follow_up_blocks,
-    )
+    );
+    if let Some((hook_engine, output)) = post {
+        let messages = hook_engine.run_post_tool_use(name, input, &output).await;
+        if !messages.is_empty() {
+            tracing::debug!(target: "aion_agent", count = messages.len(), "Post-tool hooks returned messages");
+        }
+    }
+    let duration_ms = start.elapsed().as_millis() as u64;
+    tracing::info!(target: "aion_agent", duration_ms, success = !result.is_error, "tool execution completed");
+    recorded
 }
 
 /// Optional host policy evaluated after the engine's mode and capability gates.
@@ -263,13 +292,45 @@ pub async fn execute_tool_calls_with_approval(
     round_id: &str,
     auto_approve: bool,
     allow_list: &[String],
-    mut hooks: Option<&mut HookEngine>,
+    hooks: Option<&mut HookEngine>,
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
-    let mut results = Vec::new();
+    execute_tool_calls_with_progress(
+        registry,
+        tool_calls,
+        approval_manager,
+        policy,
+        writer,
+        msg_id,
+        round_id,
+        auto_approve,
+        allow_list,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        &mut ToolProgress::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_tool_calls_with_progress(
+    registry: &ToolRegistry,
+    tool_calls: &[ContentBlock],
+    approval_manager: &Arc<ToolApprovalManager>,
+    policy: Option<&dyn ApprovalLookup>,
+    writer: &Arc<dyn ProtocolEmitter>,
+    msg_id: &str,
+    round_id: &str,
+    auto_approve: bool,
+    allow_list: &[String],
+    mut hooks: Option<&mut HookEngine>,
+    compaction_level: aion_compact::CompactLevel,
+    toon_enabled: bool,
+    progress: &mut ToolProgress,
+) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut modifiers = Vec::new();
-    let mut follow_up_blocks = Vec::new();
 
     for (index, call) in tool_calls.iter().enumerate() {
         let ContentBlock::ToolUse { id, name, input, .. } = call else {
@@ -320,15 +381,18 @@ pub async fn execute_tool_calls_with_approval(
             match answer {
                 Ok(ToolApprovalResult::Approved) => { /* continue to execute */ }
                 Ok(ToolApprovalResult::Denied { reason }) => {
+                    progress.record(ToolStep::Finished(
+                        ContentBlock::ToolResult {
+                            tool_use_id: id.clone(),
+                            content: format!("Tool denied: {reason}"),
+                            is_error: true,
+                        },
+                        Vec::new(),
+                    ))?;
                     let _ = writer.emit(&ProtocolEvent::ToolCancelled {
                         msg_id: msg_id.to_string(),
                         call_id: id.clone(),
-                        reason: reason.clone(),
-                    });
-                    results.push(ContentBlock::ToolResult {
-                        tool_use_id: id.clone(),
-                        content: format!("Tool denied: {reason}"),
-                        is_error: true,
+                        reason,
                     });
                     modifiers.push(None);
                     continue;
@@ -340,25 +404,26 @@ pub async fn execute_tool_calls_with_approval(
             }
         }
 
-        // Emit tool_running
+        // Only a dispatched call may have had side effects. Approval waits
+        // and calls later in this batch remain explicitly unstarted.
+        progress.record(ToolStep::Started)?;
         let _ = writer.emit(&ProtocolEvent::ToolRunning {
             msg_id: msg_id.to_string(),
             call_id: id.clone(),
             tool_name: name.clone(),
         });
 
-        // Execute the tool (reborrow as shared for execute_single, then reclaim mut for merge).
-        let result;
-        let modifier;
-        let blocks;
-        {
-            let hooks_shared: Option<&HookEngine> = hooks.as_deref();
-            (result, modifier, blocks) =
-                execute_single(registry, call, hooks_shared, compaction_level, toon_enabled).await;
-        }
-
-        // Emit tool_result event
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
+        let modifier = execute_and_record(
+            registry,
+            call,
+            hooks.as_deref(),
+            compaction_level,
+            toon_enabled,
+            |result, modifier, blocks| progress.record(ToolStep::Finished(result, blocks)).map(|()| modifier),
+        )
+        .await?;
+        let result = progress.results.last().expect("recorded tool result");
+        if let ContentBlock::ToolResult { content, is_error, .. } = result {
             let status = if *is_error {
                 ToolStatus::Error
             } else {
@@ -376,19 +441,17 @@ pub async fn execute_tool_calls_with_approval(
         }
 
         // Merge skill hooks after a successful execution.
-        if !block_is_error(&result) {
+        if !block_is_error(result) {
             maybe_merge_skill_hooks(registry, call, hooks.as_deref_mut());
         }
 
-        results.push(result);
         modifiers.push(modifier);
-        follow_up_blocks.extend(blocks);
     }
 
     Ok(ToolCallOutcome {
-        results,
+        results: std::mem::take(&mut progress.results),
         modifiers,
-        follow_up_blocks,
+        follow_up_blocks: std::mem::take(&mut progress.follow_up_blocks),
     })
 }
 

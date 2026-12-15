@@ -62,6 +62,63 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_round_accepts_only_matching_results_and_ignores_a_torn_tail() {
+        let dir = tempdir().unwrap();
+        let manager = SessionManager::new(dir.path().into(), 10);
+        let mut session = sample_session("journal", "model");
+        session.messages.push(Message::now(
+            Role::Assistant,
+            ["one", "two"]
+                .map(|id| ContentBlock::ToolUse {
+                    id: id.into(),
+                    name: "Write".into(),
+                    input: serde_json::json!({}),
+                    extra: None,
+                })
+                .to_vec(),
+        ));
+        manager.save(&session).unwrap();
+        // Sessions from before checkpointing stay exactly as they were.
+        assert_eq!(manager.load("journal").unwrap().messages.len(), 2);
+        let mut progress = ToolProgress::new(vec![true, true]);
+        manager.begin_tools(&session, &mut progress).unwrap();
+        let completed = |id: &str| {
+            ToolStep::Finished(
+                ContentBlock::ToolResult {
+                    tool_use_id: id.into(),
+                    content: "stored".into(),
+                    is_error: false,
+                },
+                vec![],
+            )
+        };
+        progress.record(ToolStep::Started).unwrap();
+        progress.record(completed("one")).unwrap();
+        progress.record(ToolStep::Started).unwrap();
+        let path = manager.session_dir("journal").join(TOOL_PROGRESS);
+        let prefix = fs::read(&path).unwrap();
+        progress.record(completed("other")).unwrap();
+        drop(progress);
+        for torn in [false, true] {
+            if torn {
+                fs::write(&path, [prefix.as_slice(), b"{\"Finished\":["].concat()).unwrap();
+            }
+            let saved = manager.load("journal").unwrap();
+            assert!(matches!(&saved.messages[2].content[..], [
+                ContentBlock::ToolResult { tool_use_id:first, is_error:false, .. },
+                ContentBlock::ToolResult { tool_use_id:second, is_error:true, content }
+            ] if first=="one" && second=="two" && content.contains("outcome unknown")));
+        }
+        // A newer round in the same session can legitimately reuse both ids.
+        session.updated_at += Duration::seconds(1);
+        manager.save(&session).unwrap();
+        assert_eq!(manager.load("journal").unwrap().messages.len(), 2);
+        session.messages.clear();
+        manager.save(&session).unwrap();
+        assert!(!path.exists(), "clearing history must retire the sidecar");
+    }
+
+    #[test]
     fn test_load_nonexistent_returns_error() {
         let dir = tempdir().unwrap();
         let manager = SessionManager::new(dir.path().to_path_buf(), 10);

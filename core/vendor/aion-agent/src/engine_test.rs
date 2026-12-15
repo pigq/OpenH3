@@ -67,6 +67,7 @@ mod tests_set_config {
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -448,6 +449,7 @@ mod tests_phase6 {
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -738,6 +740,7 @@ mod tests_compact {
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output,
             approval_manager: None,
             approval_lookup: None,
@@ -873,6 +876,345 @@ mod tests_compact {
                 "Tool execution canceled by user".into()
             )
         );
+    }
+
+    mod checkpoints {
+        use super::*;
+        use aion_protocol::events::{ProtocolEvent, ToolCategory};
+        use aion_protocol::writer::ProtocolEmitter;
+        use aion_protocol::{ToolApprovalManager, ToolApprovalResult};
+        use aion_tools::{Tool, ToolExecutionOutput};
+        use aion_types::tool::ToolResult;
+        use serde_json::Value;
+
+        #[derive(Default)]
+        struct Batch {
+            approvals: Arc<ToolApprovalManager>,
+            requests: Mutex<Vec<LlmRequest>>,
+            writes: Mutex<Vec<String>>,
+            blocked: tokio::sync::Notify,
+            first_returned: tokio::sync::Notify,
+            disconnect: bool,
+            finish: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmProvider for Batch {
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                let mut requests = self.requests.lock().unwrap();
+                requests.push(request.clone());
+                let (tx, rx) = mpsc::channel(8);
+                let stop_reason = if requests.len() == 1 {
+                    for id in ["first", "missing", "denied", "second", "busy", "later"] {
+                        tx.try_send(LlmEvent::ToolUse {
+                            id: id.into(),
+                            name: if id == "missing" { "Unavailable" } else { "Write" }.into(),
+                            input: json!({"part":id}),
+                            extra: Some(json!({"signature":id})),
+                        })
+                        .unwrap();
+                    }
+                    StopReason::ToolUse
+                } else {
+                    tx.try_send(LlmEvent::TextDelta("continued".into())).unwrap();
+                    StopReason::EndTurn
+                };
+                tx.try_send(LlmEvent::Done {
+                    stop_reason,
+                    usage: TokenUsage::default(),
+                })
+                .unwrap();
+                Ok(rx)
+            }
+        }
+
+        impl ProtocolEmitter for Batch {
+            fn emit(&self, event: &ProtocolEvent) -> std::io::Result<()> {
+                if let ProtocolEvent::ToolRequest { call_id, .. } = event {
+                    match call_id.as_str() {
+                        "denied" => self.approvals.resolve(
+                            call_id,
+                            ToolApprovalResult::Denied {
+                                reason: "declined".into(),
+                            },
+                        ),
+                        "busy" if self.disconnect => self.approvals.drop_pending(call_id),
+                        _ => self.approvals.resolve(call_id, ToolApprovalResult::Approved),
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        struct Write(Arc<Batch>);
+
+        #[async_trait::async_trait]
+        impl Tool for Write {
+            fn name(&self) -> &str {
+                "Write"
+            }
+            fn category(&self) -> ToolCategory {
+                ToolCategory::Edit
+            }
+            fn description(&self) -> &str {
+                "record one part"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type":"object"})
+            }
+            fn is_concurrency_safe(&self, _: &Value) -> bool {
+                false
+            }
+
+            async fn execute(&self, input: Value) -> ToolResult {
+                let part = input["part"].as_str().unwrap();
+                self.0.writes.lock().unwrap().push(part.into());
+                if part == "busy" && !self.0.finish {
+                    self.0.blocked.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                if part == "first" {
+                    self.0.first_returned.notify_one();
+                }
+                ToolResult {
+                    content: format!("saved {part}"),
+                    is_error: false,
+                }
+            }
+
+            async fn execute_with_follow_up(&self, input: Value) -> ToolExecutionOutput {
+                let image_url = ImageUrl {
+                    url: format!(
+                        "data:image/png;base64,{}",
+                        if input["part"] == "first" { "YQ==" } else { "Yg==" }
+                    ),
+                };
+                ToolExecutionOutput {
+                    result: self.execute(input).await,
+                    follow_up_blocks: vec![ContentBlock::Image { image_url }],
+                }
+            }
+        }
+
+        fn engine(
+            dir: &std::path::Path,
+            batch: &Arc<Batch>,
+            saved: Option<Session>,
+            output: Arc<RecordingOutput>,
+        ) -> super::super::AgentEngine {
+            let mut config = test_config();
+            config.tools.auto_approve = false;
+            config.tools.allow_list.clear();
+            config.session.enabled = true;
+            config.session.directory = dir.display().to_string();
+            config.compat.image_input = Some(ImageInputCapability::Supported);
+            config.hooks = Default::default();
+            let mut tools = ToolRegistry::new();
+            tools.register(Box::new(Write(batch.clone())));
+            let mut engine = if let Some(session) = saved {
+                super::super::AgentEngine::resume_with_provider(
+                    batch.clone(),
+                    config,
+                    tools,
+                    output,
+                    session,
+                    dir.into(),
+                )
+            } else {
+                let mut engine =
+                    super::super::AgentEngine::new_with_provider(batch.clone(), config, tools, output, dir.into());
+                engine.init_session("test", "test", Some("session")).unwrap();
+                engine.set_next_turn_id(Some("anchor".into()));
+                engine
+            };
+            engine.set_approval_manager(batch.approvals.clone());
+            engine.set_protocol_writer(batch.clone());
+            engine
+        }
+
+        async fn interrupt(engine: &mut super::super::AgentEngine, batch: &Batch) {
+            tokio::select! {
+                res = engine.run("do work", "msg") => panic!("expected to block, got {res:?}"),
+                _ = batch.blocked.notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("did not start busy tool"),
+            }
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second", "busy"]);
+        }
+
+        fn check_history(messages: &[Message], busy: &str) {
+            assert!(
+                messages.len() >= 4,
+                "missing results or follow-ups: {} messages",
+                messages.len()
+            );
+            assert!(messages[..4].iter().all(|m| m.turn_id.as_deref() == Some("anchor")));
+            assert_eq!(messages[1].role, Role::Assistant);
+            assert!(
+                matches!(&messages[1].content[3], ContentBlock::ToolUse { id, extra:Some(extra), .. } if id == "second" && extra["signature"] == "second")
+            );
+            assert_eq!(messages[2].role, Role::User);
+            let results = &messages[2].content;
+            assert_eq!(results.len(), 6);
+            for (result, (id, error, expected)) in results.iter().zip([
+                ("first", false, "saved first"),
+                ("missing", true, "not available"),
+                ("denied", true, "Tool denied: declined"),
+                ("second", false, "saved second"),
+                ("busy", true, busy),
+                ("later", true, "not started"),
+            ]) {
+                assert!(
+                    matches!(result, ContentBlock::ToolResult { tool_use_id, content, is_error }
+                    if tool_use_id == id && *is_error == error && content.contains(expected)),
+                    "{id}: {result:?}"
+                );
+            }
+            assert_eq!(messages[3].role, Role::User);
+            assert!(
+                matches!(&messages[3].content[..], [ContentBlock::Image { image_url:first }, ContentBlock::Image { image_url:second }]
+                if first.url.ends_with("YQ==") && second.url.ends_with("Yg=="))
+            );
+        }
+
+        #[tokio::test]
+        async fn cancellation_preserves_completed_calls_and_marks_only_in_flight_unknown() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch::default());
+            let output = Arc::new(RecordingOutput::default());
+            let mut agent = engine(dir.path(), &batch, None, output.clone());
+            interrupt(&mut agent, &batch).await;
+            agent.abort_current_turn("canceled by user");
+            agent.abort_current_turn("duplicate abort");
+            check_history(&agent.messages, "outcome unknown");
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            check_history(&saved.messages, "canceled by user");
+            let emitted = output.tool_results.lock().unwrap();
+            assert_eq!(emitted.len(), 6);
+            assert_eq!(
+                emitted[0],
+                ("first".into(), "Write".into(), false, "saved first".into())
+            );
+        }
+
+        #[tokio::test]
+        async fn interrupted_round_reloads_and_continues_without_resubmitting_tools() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch::default());
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            interrupt(&mut agent, &batch).await;
+            drop(agent);
+
+            let sessions = SessionManager::new(dir.path().into(), 10);
+            let saved = sessions.load("session").unwrap();
+            check_history(&saved.messages, "outcome unknown");
+            assert!(saved.context_state.context_usage >= 170, "missing image projection");
+            let mut resumed = engine(dir.path(), &batch, Some(saved), Default::default());
+            assert_eq!(resumed.run("continue", "next").await.unwrap().text, "continued");
+            let requests = batch.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            check_history(&requests[1].messages, "interrupted");
+            assert_eq!(requests[1].messages.len(), 5);
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second", "busy"]);
+            let saved = sessions.load("session").unwrap();
+            assert_eq!(saved.messages.len(), 6);
+            check_history(&saved.messages, "outcome unknown");
+        }
+
+        #[tokio::test]
+        async fn dropping_while_awaiting_a_post_hook_keeps_the_returned_result() {
+            use aion_config::hooks::{HookDef, HookEngine, HooksConfig};
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch::default());
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            agent.hooks = Some(HookEngine::new(
+                HooksConfig {
+                    post_tool_use: vec![HookDef {
+                        name: "post".into(),
+                        tool_match: vec![],
+                        file_match: vec![],
+                        command: "exit 0".into(),
+                        timeout_ms: 1_000,
+                    }],
+                    ..Default::default()
+                },
+                dir.path().into(),
+            ));
+            tokio::select! {
+                res = agent.run("do work", "msg") => panic!("expected to block, got {res:?}"),
+                _ = batch.first_returned.notified() => {}
+            }
+            drop(agent);
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            assert!(matches!(&saved.messages[2].content[0], ContentBlock::ToolResult {
+                tool_use_id, is_error:false, content
+            } if tool_use_id == "first" && content == "saved first"));
+        }
+
+        #[tokio::test]
+        async fn completed_batch_preserves_order_and_retires_its_checkpoint() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                finish: true,
+                ..Default::default()
+            });
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            assert_eq!(agent.run("do work", "msg").await.unwrap().text, "continued");
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            assert_eq!(saved.messages.len(), 5);
+            let results = &saved.messages[2].content;
+            assert_eq!(results.len(), 6);
+            assert!(
+                matches!(&results[5], ContentBlock::ToolResult { tool_use_id, is_error:false, content }
+                if tool_use_id == "later" && content == "saved later")
+            );
+            assert_eq!(saved.messages[3].content.len(), 4);
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second", "busy", "later"]);
+            assert_eq!(
+                std::fs::read_dir(dir.path().join("sessions/session")).unwrap().count(),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn cannot_start_writes_if_progress_cannot_be_saved() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                finish: true,
+                ..Default::default()
+            });
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            std::fs::create_dir(dir.path().join("sessions/session/tool-progress.jsonl")).unwrap();
+            assert!(
+                matches!(agent.run("do work", "msg").await, Err(crate::error::AgentError::ApiError(msg)) if msg.contains("save tool progress"))
+            );
+            assert!(batch.writes.lock().unwrap().is_empty());
+            assert!(
+                matches!(&agent.messages[2].content[0], ContentBlock::ToolResult { content, is_error:true, .. } if content.contains("not started"))
+            );
+        }
+
+        #[tokio::test]
+        async fn disconnected_approval_keeps_results_and_marks_waiting_tool_unstarted() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                disconnect: true,
+                ..Default::default()
+            });
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            assert!(matches!(
+                agent.run("do work", "msg").await,
+                Err(crate::error::AgentError::UserAborted)
+            ));
+            check_history(&agent.messages, "not started");
+            check_history(
+                &SessionManager::new(dir.path().into(), 10)
+                    .load("session")
+                    .unwrap()
+                    .messages,
+                "not started",
+            );
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second"]);
+        }
     }
 
     #[test]
@@ -1497,6 +1839,7 @@ mod tests_plan_mode {
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -1722,6 +2065,7 @@ mod tests_handle_command {
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -2752,6 +3096,7 @@ mod tests_tool_policy_enforcement {
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
