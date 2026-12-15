@@ -127,6 +127,15 @@ const providers = {
 };
 
 const sourceDomain = (url: URL) => getDomain(url.hostname) ?? url.hostname;
+function siteRestriction(query: string): string | undefined {
+  const filters = Array.from(query.matchAll(/(?:^|\s)site:(\S*)/gi));
+  if (!filters.length) return undefined;
+  const raw = filters[0][1];
+  if (filters.length !== 1 || !raw) throw new Error('WEB_INVALID_SITE_FILTER');
+  const site = validatePublicUrl(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw);
+  if (site.pathname !== '/' || site.search || raw.includes('#')) throw new Error('WEB_INVALID_SITE_FILTER');
+  return site.hostname;
+}
 const matchesSite = (url: URL, site?: string) => !site || url.hostname === site || url.hostname.endsWith('.' + site);
 
 type SourcePage = {
@@ -173,7 +182,8 @@ async function readSources(hits: { url: string }[], read: typeof readPublicPage,
         parent?.throwIfAborted();
         const code =
           error instanceof Error && /^WEB_[A-Z0-9_]+$/.test(error.message) ? error.message : 'WEB_REQUEST_FAILED';
-        return { url, status: 'unavailable', error: signal.aborted ? 'WEB_TIMEOUT' : code, untrustedContent: true };
+        const timedOut = signal.aborted || (error instanceof Error && error.name === 'TimeoutError');
+        return { url, status: 'unavailable', error: timedOut ? 'WEB_TIMEOUT' : code, untrustedContent: true };
       }
     })
   );
@@ -185,7 +195,7 @@ async function readSources(hits: { url: string }[], read: typeof readPublicPage,
     if (!page.text) continue;
     const domain = sourceDomain(new URL(page.url));
     const key = page.text.replace(/\s+/g, '').toLowerCase();
-    if (domains.has(domain) || excerpts.has(key)) {
+    if (excerpts.has(key)) {
       page.status = 'duplicate';
       delete page.text;
       duplicatePageCount++;
@@ -210,7 +220,7 @@ export async function searchWeb(
 ) {
   const chinese =
     /\p{Script=Han}/u.test(query) && !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query);
-  const site = /(?:^|\s)site:([\w.-]+)(?=\s|$)/i.exec(query)?.[1].toLowerCase();
+  const site = siteRestriction(query);
   const quoted = /["“]([^"”]+)["”]/u.exec(query)?.[1];
   const subject =
     /^(?:请)?(?:介绍一下|介绍|查一下|查询|了解一下)\s*(.{2,40}?)\s*(?:这(?:家|个)(?:企业|公司)|的(?:资料|简介))?[。？?]?$/u.exec(
@@ -225,6 +235,8 @@ export async function searchWeb(
       .split(/\s+/)[0];
   const compact = (value: string) => value.toLowerCase().replace(/[\s·()（）]/gu, '');
   const phrase = compact(focus);
+  const company = phrase.replace(/(?:股份)?(?:有限责任|有限)?公司$/u, '').replace(/(?:科技|集团|企业|实业|股份)$/u, '');
+  const companyKey = company !== phrase && company.length >= 2 ? company : undefined;
   // A long query may collapse to one character on a regional index. Keep
   // explicit operators intact when narrowing a quoted subject for a second index.
   const focused = !/\b[a-z]+:|(?:^|\s)-\S|["”].*["“].*["”]/i.test(query) ? (quoted ?? subject ?? query) : query;
@@ -260,10 +272,15 @@ export async function searchWeb(
       const text = compact(title + ' ' + snippet);
       if (text.includes(phrase)) return true;
       if (quoted) return false;
+      if (companyKey) return text.includes(companyKey);
       // Allow tokenized questions and paraphrases, but require more than a single ideograph.
       return characters.some((char, i) => i > 0 && text.includes(characters[i - 1] + char));
     });
     if (results.length) {
+      if (chinese && phrase) {
+        const exact = (hit: (typeof results)[number]) => Number(compact(hit.title).includes(phrase));
+        results.sort((a, b) => exact(b) - exact(a));
+      }
       const selected = results.slice(0, options.limit ?? 8);
       return {
         query,

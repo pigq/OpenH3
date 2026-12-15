@@ -137,8 +137,57 @@ describe('built-in web research', () => {
             )
           : searchPage('https://acme.org/final', url.includes('first') ? 'First' : 'Second'),
     });
-    expect(result.evidence?.pages[1].status).toBe('duplicate');
+    expect(result.evidence?.pages.map((page) => page.text)).toEqual(['First', 'Second']);
+    expect(result.evidence?.pages[1].status).toBe('read');
     expect(result.evidence?.distinctSourceCount).toBe(1);
+  });
+
+  it.each(['acme.example/', 'https://acme.example', 'https://acme.example/'])(
+    'honors site:%s at the source read',
+    async (site) => {
+      const requested: string[] = [];
+      const result = await searchWeb('Acme site:' + site, {
+        verify: true,
+        read: async (url, _signal, scope) => {
+          if (url.includes('duckduckgo'))
+            return searchPage(
+              url,
+              '<a class="result__a" href="https://wrong.example/">Not this</a><a class="result__a" href="https://acme.example/">Acme</a>'
+            );
+          requested.push(url);
+          expect(scope).toBe('acme.example');
+          return searchPage(url, 'Help');
+        },
+      });
+      expect(requested).toEqual(['https://acme.example/']);
+      expect(result.evidence?.pages[0].text).toBe('Help');
+    }
+  );
+
+  it.each(['班度科技', '介绍一下班度科技这个企业'])('rejects a common company suffix alone for %s', async (query) => {
+    const result = await searchWeb(query, {
+      verify: true,
+      read: async (url) => {
+        if (url.includes('www.so.com')) return searchPage(url, domestic.replaceAll('班度', '另一家'));
+        if (url.includes('cn.bing.com')) return searchPage(url, bing('班度科技', 'www.pendu3d.com'));
+        return searchPage(url, '班度科技');
+      },
+    });
+    expect(result.provider).toBe('bing-cn');
+  });
+
+  it('retains sibling evidence if a verification page times out', async () => {
+    const result = await searchWeb('班度科技', {
+      verify: true,
+      read: async (url) => {
+        if (url.includes('www.so.com'))
+          return searchPage(url, domestic + domestic.replace('www.pendu3d.com', 'other.org'));
+        if (url.includes('other.org')) throw new DOMException('Timeout', 'TimeoutError');
+        return searchPage(url, '班度科技');
+      },
+    });
+    expect(result.evidence?.pages[1].error).toBe('WEB_TIMEOUT');
+    expect(result.evidence?.pages[0].text).toBe('班度科技');
   });
 
   it('interrupts all active verification reads on cancellation', async () => {
