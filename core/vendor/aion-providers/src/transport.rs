@@ -396,31 +396,59 @@ async fn send_managed_request(
     .unwrap_or_else(|_| Err(map_common_status(408, String::new(), tool_wire_shape)))
 }
 
-/// Rebuild only a rejected, stateless continuation. Parse the retained bytes on
-/// the error path, so successful calls never need another copy of the history.
-async fn repair_continuation(
+/// Each repair removes a different piece of optional provider metadata.
+/// Since we never put it back, repeating the same error always stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponseRepair {
+    OmitInclude,
+    PortableHistory,
+}
+
+/// Parse retained bytes only after rejection, leaving successful requests untouched.
+async fn repair_response_request(
     next: reqwest::RequestBuilder,
     response: reqwest::Response,
-) -> Option<reqwest::RequestBuilder> {
+    prior_repair: Option<ResponseRepair>,
+) -> Option<(reqwest::RequestBuilder, ResponseRepair)> {
     let (client, request) = next.build_split();
     let request = request.ok()?;
     if !request.url().path().ends_with("/v1/responses") || !is_json_response(&response) {
+        return None;
+    }
+    let error = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
+        .await
+        .ok()??;
+    let repair = match error.pointer("/error/code")?.as_str()? {
+        "unsupported_parameter" if error.pointer("/error/param")?.as_str()? == "include" => ResponseRepair::OmitInclude,
+        "invalid_encrypted_content" => ResponseRepair::PortableHistory,
+        // The native gateway redacts upstream details. Never chain a speculative
+        // repair onto a prior correction with only this generic signal.
+        "native_request_failed" if prior_repair.is_none() => ResponseRepair::PortableHistory,
+        _ => return None,
+    };
+    if prior_repair == Some(repair) {
         return None;
     }
     let mut body: Value = serde_json::from_slice(request.body()?.as_bytes()?).ok()?;
     if body.get("store") != Some(&Value::Bool(false)) {
         return None;
     }
+    if repair == ResponseRepair::OmitInclude {
+        // Only this literal is synthesized by OpenAiResponsesProjector.
+        if body.get("include")? != &serde_json::json!(["reasoning.encrypted_content"]) {
+            return None;
+        }
+        body.as_object_mut()?.remove("include");
+    } else {
+        portable_tool_history(&mut body)?;
+    }
+    Some((reqwest::RequestBuilder::from_parts(client, request).json(&body), repair))
+}
+
+fn portable_tool_history(body: &mut Value) -> Option<()> {
     let items = body.get_mut("input")?.as_array_mut()?;
     if !items.iter().any(|v| v["type"] == "function_call_output") {
         return None;
-    }
-    let error = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
-        .await
-        .ok()??;
-    match error.pointer("/error/code")?.as_str()? {
-        "invalid_encrypted_content" | "native_request_failed" => {}
-        _ => return None,
     }
     let original_len = items.len();
     items.retain(|v| !(v["type"] == "reasoning" && v["encrypted_content"].as_str().is_some_and(|s| !s.is_empty())));
@@ -434,7 +462,7 @@ async fn repair_continuation(
             changed |= call.remove("status").is_some();
         }
     }
-    changed.then(|| reqwest::RequestBuilder::from_parts(client, request).json(&body))
+    changed.then_some(())
 }
 
 async fn send_managed_request_with_retry(
@@ -443,7 +471,7 @@ async fn send_managed_request_with_retry(
     mut retries: ManagedInitialRetry,
 ) -> Result<reqwest::Response, ProviderError> {
     let mut retried_gateway_exhaustion = false;
-    let mut repaired = false;
+    let mut prior_repair = None;
     loop {
         let next_builder = builder.try_clone();
         let (mut failure, retry_after, gateway_exhausted) = match builder.send().await {
@@ -473,21 +501,21 @@ async fn send_managed_request_with_retry(
                             .and_then(|v| v.to_str().ok())
                             .filter(|id| gateway_request_id(id))
                             .map(str::to_owned);
-                        // This is a rejected model POST, before any output. Rebuild once
-                        // in the original retry budget. Never rerun the tool or the turn.
-                        if !repaired
-                            && !retried_gateway_exhaustion
+                        // Only repair before a stream is exposed. Charge every corrected
+                        // request to the same finite budget as 429 and transient errors.
+                        if !retried_gateway_exhaustion
                             && let Some(next) = next_builder
-                            && let Some(rebuilt) = repair_continuation(next, response).await
+                            && let Some((rebuilt, repair)) = repair_response_request(next, response, prior_repair).await
                             && let Some(delay) = retries.next_delay(retry_after)
                         {
                             tracing::info!(
                                 attempt = retries.attempts(),
                                 gateway_request_id = request_id.as_deref(),
-                                "retrying rejected managed continuation without provider-specific history metadata"
+                                ?repair,
+                                "retrying corrected managed Responses request"
                             );
                             tokio::time::sleep(delay).await;
-                            repaired = true;
+                            prior_repair = Some(repair);
                             builder = rebuilt;
                             continue;
                         }

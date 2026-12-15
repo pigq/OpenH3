@@ -497,8 +497,7 @@ async fn managed_responses_replay_only_gateway_accepted_fields() {
     assert_eq!(calls[1].body_json::<Value>().unwrap(), original);
 }
 
-#[tokio::test]
-async fn managed_400_rebuilds_only_rejected_responses_history_once() {
+fn document_continuation() -> LlmRequest {
     use aion_types::message::{ContentBlock, Message, Role};
     let mut req = request();
     req.messages = vec![
@@ -534,6 +533,12 @@ async fn managed_400_rebuilds_only_rejected_responses_history_once() {
             }],
         ),
     ];
+    req
+}
+
+#[tokio::test]
+async fn managed_400_rebuilds_only_rejected_responses_history_once() {
+    let req = document_continuation();
     for (code, should_repair, succeeds) in [
         ("invalid_encrypted_content", true, true),
         ("native_request_failed", true, true),
@@ -570,6 +575,111 @@ async fn managed_400_rebuilds_only_rejected_responses_history_once() {
             assert_eq!(retry, original);
         }
     }
+}
+
+#[tokio::test]
+async fn managed_400_applies_distinct_repairs_without_replaying_a_tool_or_resetting_transient_retries() {
+    let mode = OpenAiApiMode::Responses;
+    let unsupported = || {
+        ResponseTemplate::new(400).set_body_json(json!({"error":{
+            "code":"unsupported_parameter","param":"include","message":SENTINEL
+        }}))
+    };
+    let encrypted = || {
+        ResponseTemplate::new(400).set_body_json(json!({"error":{
+            "code":"invalid_encrypted_content","message":SENTINEL
+        }}))
+    };
+    let server = scripted_server(vec![
+        unsupported(),
+        encrypted(),
+        ResponseTemplate::new(502),
+        successful_stream(mode),
+    ])
+    .await;
+    let mut stream = provider(&server.uri(), mode)
+        .stream(&document_continuation())
+        .await
+        .unwrap();
+    assert!(matches!(stream.recv().await, Some(LlmEvent::TextDelta(text)) if text == "recovered"));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    let mut expected = requests[0].body_json::<Value>().unwrap();
+    assert_eq!(
+        expected.as_object_mut().unwrap().remove("include"),
+        Some(json!(["reasoning.encrypted_content"]))
+    );
+    assert_eq!(requests[1].body_json::<Value>().unwrap(), expected);
+    assert_eq!(expected["input"].as_array_mut().unwrap().remove(1)["type"], "reasoning");
+    assert_eq!(expected["input"][2]["output"], "processed-once");
+    assert_eq!(requests[2].body_json::<Value>().unwrap(), expected);
+    assert_eq!(requests[2].body, requests[3].body);
+
+    let repeated = scripted_server(vec![unsupported(), unsupported(), successful_stream(mode)]).await;
+    let error = provider(&repeated.uri(), mode)
+        .stream(&document_continuation())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Api { status: 400, .. }));
+    assert_eq!(repeated.received_requests().await.unwrap().len(), 2);
+    assert_safe(&error.to_string());
+}
+
+#[tokio::test]
+async fn managed_400_does_not_drop_user_fields_change_models_or_retry_without_a_fix() {
+    for param in ["model", "input", "tools", "reasoning", "instructions", "not_include"] {
+        let error = ResponseTemplate::new(400).set_body_json(json!({"error":{
+            "code":"unsupported_parameter","param":param,"message":"unsupported include"
+        }}));
+        let service = server(error).await;
+        let result = provider(&service.uri(), OpenAiApiMode::Responses)
+            .stream(&document_continuation())
+            .await;
+        assert!(matches!(result, Err(ProviderError::Api { status: 400, .. })));
+        assert_one(&service).await;
+    }
+    let mut req = document_continuation();
+    req.messages[1].content.remove(0);
+    let service =
+        server(ResponseTemplate::new(400).set_body_json(json!({"error":{"code":"native_request_failed"}}))).await;
+    assert!(
+        provider(&service.uri(), OpenAiApiMode::Responses)
+            .stream(&req)
+            .await
+            .is_err()
+    );
+    assert_one(&service).await;
+}
+
+#[tokio::test]
+async fn managed_400_honors_stop_and_one_budget_after_repair() {
+    let mode = OpenAiApiMode::Responses;
+    let reject = || ResponseTemplate::new(400).set_body_json(json!({"error":{"code":"native_request_failed"}}));
+    let service = scripted_server(vec![
+        reject().insert_header("retry-after", "1"),
+        successful_stream(mode),
+    ])
+    .await;
+    let client = provider(&service.uri(), mode);
+    let req = document_continuation();
+    let mut future = Box::pin(client.stream(&req));
+    assert!(timeout(Duration::from_millis(300), &mut future).await.is_err());
+    drop(future);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_one(&service).await;
+    let service = scripted_server(vec![
+        reject(),
+        ResponseTemplate::new(502),
+        ResponseTemplate::new(500),
+        ResponseTemplate::new(429),
+        ResponseTemplate::new(502),
+        ResponseTemplate::new(503),
+        successful_stream(mode),
+    ])
+    .await;
+    let error = provider(&service.uri(), mode).stream(&req).await.unwrap_err();
+    assert!(matches!(error, ProviderError::Api { status: 503, .. }));
+    assert_eq!(service.received_requests().await.unwrap().len(), 6);
 }
 
 #[tokio::test]
