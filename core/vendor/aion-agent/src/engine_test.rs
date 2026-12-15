@@ -1640,6 +1640,176 @@ mod tests_compact {
     }
 
     #[tokio::test]
+    async fn managed_compaction_keeps_the_active_turn_and_requires_a_complete_summary() {
+        use aion_types::message::ImageUrl;
+        struct Summary {
+            requests: Mutex<Vec<LlmRequest>>,
+            text: &'static str,
+            stop: StopReason,
+        }
+        #[async_trait::async_trait]
+        impl LlmProvider for Summary {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                self.requests.lock().unwrap().push(request.clone());
+                let (tx, rx) = mpsc::channel(3);
+                tx.send(LlmEvent::TextDelta(self.text.into())).await.unwrap();
+                tx.send(LlmEvent::Done {
+                    stop_reason: self.stop,
+                    usage: Default::default(),
+                })
+                .await
+                .unwrap();
+                Ok(rx)
+            }
+        }
+        for (stop, text, success) in [
+            (StopReason::EndTurn, "<summary>old summary</summary>", true),
+            (StopReason::MaxTokens, "<summary>partial</summary>", false),
+            (StopReason::ToolUse, "a tool was requested", false),
+            (StopReason::EndTurn, "<analysis>private</analysis> ", false),
+            (StopReason::EndTurn, "<summary> </summary>", false),
+        ] {
+            let provider = Arc::new(Summary {
+                requests: Default::default(),
+                text,
+                stop,
+            });
+            let cfg = CompactConfig {
+                context_window: 100_000,
+                autocompact_threshold_pct: Some(50),
+                ..Default::default()
+            };
+            let mut state = CompactState::new();
+            state.last_input_tokens = 60_000;
+            let mut messages = vec![
+                Message::new(Role::User, vec![ContentBlock::Text { text: "earlier".into() }]),
+                Message::new(
+                    Role::User,
+                    vec![
+                        ContentBlock::Text {
+                            text: "new task".into(),
+                        },
+                        ContentBlock::Image {
+                            image_url: ImageUrl {
+                                url: "data:image/png;base64,AA==".into(),
+                            },
+                        },
+                    ],
+                ),
+                tool_use_msg("active-id", "Read"),
+                tool_result_msg("active-id", "active tool result"),
+                Message::new(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: "follow up".into(),
+                    }],
+                ),
+            ];
+            for msg in &mut messages[1..] {
+                msg.turn_id = Some("live".into());
+            }
+            let original = serde_json::to_value(&messages).unwrap();
+            let mut engine = make_compact_engine(cfg, state, messages);
+            engine.current_turn_id = Some("live".into());
+            engine.provider = provider.clone();
+            let result = engine.run_compaction().await;
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].messages.len(),
+                2,
+                "only completed history and the summary instruction belong in compaction"
+            );
+            if success {
+                result.unwrap();
+                assert_eq!(engine.context_state.compact_count, 1);
+                assert_eq!(
+                    serde_json::to_value(&engine.messages[2..]).unwrap().as_array().unwrap(),
+                    &original.as_array().unwrap()[1..]
+                );
+            } else {
+                assert!(matches!(result, Err(super::AgentError::ApiError(_))));
+                assert_eq!(serde_json::to_value(engine.messages).unwrap(), original);
+                assert_eq!(engine.context_state.compact_count, 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_compaction_keeps_the_old_checkpoint_if_summary_still_does_not_fit() {
+        struct LongSummary;
+        #[async_trait::async_trait]
+        impl LlmProvider for LongSummary {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                assert!(
+                    request.system.contains("summarizing conversations"),
+                    "main request must be blocked"
+                );
+                let (tx, rx) = mpsc::channel(2);
+                tx.send(LlmEvent::TextDelta("s".repeat(4000))).await.unwrap();
+                tx.send(LlmEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                    usage: Default::default(),
+                })
+                .await
+                .unwrap();
+                Ok(rx)
+            }
+        }
+        let cfg = CompactConfig {
+            context_window: 1000,
+            emergency_buffer: 10,
+            autocompact_threshold_pct: Some(50),
+            ..Default::default()
+        };
+        let before = Message::new(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "earlier message".into(),
+            }],
+        );
+        let mut engine = make_compact_engine(cfg, CompactState::new(), vec![before]);
+        engine.provider = Arc::new(LongSummary);
+        engine.context_state.replace_with_provider_usage(600);
+        let result = engine.run("active", "current").await;
+        assert!(matches!(result, Err(super::AgentError::ContextTooLong { .. })));
+        assert_eq!(engine.context_state.compact_count, 0);
+        assert_eq!(engine.messages.len(), 2);
+        assert!(matches!(&engine.messages[0].content[0],ContentBlock::Text{text} if text=="earlier message"));
+    }
+
+    #[tokio::test]
+    async fn managed_compaction_never_sends_an_oversized_active_turn() {
+        struct NeverSend;
+        #[async_trait::async_trait]
+        impl LlmProvider for NeverSend {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, _: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                panic!("an oversized active turn cannot be summarized or dispatched")
+            }
+        }
+        let cfg = CompactConfig {
+            context_window: 1000,
+            autocompact_threshold_pct: Some(50),
+            emergency_buffer: 10,
+            ..Default::default()
+        };
+        let mut engine = make_compact_engine(cfg, CompactState::new(), vec![]);
+        engine.provider = Arc::new(NeverSend);
+        let result = engine.run(&"x".repeat(8000), "active").await;
+        assert!(matches!(result, Err(super::AgentError::ContextTooLong { .. })));
+        assert_eq!(engine.messages.len(), 1);
+    }
+
+    #[tokio::test]
     async fn managed_compaction_does_not_retry_with_shortened_history() {
         struct Reject {
             managed: bool,

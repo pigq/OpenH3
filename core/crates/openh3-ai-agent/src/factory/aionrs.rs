@@ -223,6 +223,7 @@ pub(super) async fn build(
             provider_id.clone(),
             model_id.clone(),
             previous,
+            creation_references,
         )
         .await
         .map_err(|error| match error {
@@ -426,8 +427,6 @@ pub(super) async fn build(
         Err(error) => return Err(error),
     };
     let agent = if managed {
-        let mut agent = agent;
-        agent.creation_references |= creation_references;
         agent
     } else {
         agent.with_byok_source(source_owner, provider_id.clone(), row.platform)

@@ -1383,6 +1383,26 @@ impl AgentEngine {
         }
     }
 
+    fn check_active_context(&self, active_start: usize, summary: &[Message]) -> Result<(), AgentError> {
+        let tokens = self
+            .prompt_usage
+            .total_tokens()
+            .saturating_add(self.dynamic_system_tokens())
+            .saturating_add(self.context_state.tool_tokens.unwrap_or_default())
+            .saturating_add(estimate_messages_tokens(&self.messages[active_start..]))
+            .saturating_add(estimate_messages_tokens(summary));
+        if is_at_emergency_limit(tokens, &self.compact_config) {
+            return Err(AgentError::ContextTooLong {
+                input_tokens: tokens,
+                limit: self
+                    .compact_config
+                    .context_window
+                    .saturating_sub(self.compact_config.emergency_buffer),
+            });
+        }
+        Ok(())
+    }
+
     /// Run the multi-level compaction pipeline before each API call.
     ///
     /// Execution order: microcompact → autocompact → emergency check.
@@ -1392,10 +1412,25 @@ impl AgentEngine {
         // Preserve the last managed checkpoint until its replacement summary
         // succeeds. Clearing old tool results first would make a failed
         // compaction destructive even though the user saw only an error.
-        let managed_compaction = self.provider.is_managed()
-            && should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
-        if !managed_compaction && should_microcompact(&self.messages, &self.compact_config) {
-            let result = microcompact(&mut self.messages, &self.compact_config);
+        let managed = self.provider.is_managed();
+        // One user turn can include approvals, many tool rounds and host
+        // continuations. Only compact earlier turns. Keep the active tail in
+        // memory until a validated replacement has passed the context budget.
+        let active_start = if managed {
+            self.current_turn_id
+                .as_ref()
+                .and_then(|id| self.messages.iter().position(|m| m.turn_id.as_ref() == Some(id)))
+                .unwrap_or(self.messages.len())
+        } else {
+            self.messages.len()
+        };
+        let managed_compaction =
+            managed && should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
+        if managed_compaction {
+            self.check_active_context(active_start, &[])?;
+        }
+        if !managed_compaction && should_microcompact(&self.messages[..active_start], &self.compact_config) {
+            let result = microcompact(&mut self.messages[..active_start], &self.compact_config);
             if result.cleared_count > 0 {
                 self.output.emit_info(&format!(
                     "Microcompact: cleared {} tool results (~{} tokens freed)",
@@ -1409,7 +1444,8 @@ impl AgentEngine {
 
         // 2. Autocompact (LLM summarization)
         let mut compacted = false;
-        let should_compact = should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
+        let should_compact = (!managed || active_start > 0)
+            && should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
         if should_compact {
             info!(target: "aion_agent", context_tokens = self.compact_state.last_input_tokens, "context compaction triggered");
             let threshold = if let Some(pct) = self.compact_config.autocompact_threshold_pct {
@@ -1429,7 +1465,7 @@ impl AgentEngine {
         }
         if should_compact && !self.compact_state.is_circuit_broken(&self.compact_config) {
             let provider = Arc::clone(&self.provider);
-            let mut compact_messages = self.messages.clone();
+            let mut compact_messages = self.messages[..active_start].to_vec();
             if !provider.is_managed() {
                 project_image_input(&mut compact_messages, self.compat.image_input(), &self.model);
             }
@@ -1442,7 +1478,11 @@ impl AgentEngine {
             )
             .await
             {
-                Ok(result) => {
+                Ok(mut result) => {
+                    if managed_compaction {
+                        self.check_active_context(active_start, &result.messages)?;
+                        result.messages.extend(self.messages.drain(active_start..));
+                    }
                     self.output.emit_info(&format!(
                         "Autocompact: summarized {} messages ({} tokens → compact)",
                         result.messages_summarized, result.pre_compact_tokens

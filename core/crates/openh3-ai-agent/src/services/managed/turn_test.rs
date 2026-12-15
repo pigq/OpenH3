@@ -91,6 +91,66 @@ impl ManagedCredentialResolver for Catalog {
 }
 
 #[tokio::test]
+async fn managed_retry_checks_the_same_grant_before_any_second_post() {
+    use axum::http::StatusCode;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mode = OpenAiApiMode::ChatCompletions;
+    let catalog = Arc::new(Catalog {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        selected: watch::channel((mode, true)).0,
+        images: true.into(),
+        lifetime: watch::channel(false).0,
+        gate: Default::default(),
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post({
+            let catalog = catalog.clone();
+            let calls = calls.clone();
+            move || {
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                catalog.images.store(false, Ordering::SeqCst);
+                async move {
+                    if first {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("content-type", "application/json")],
+                            "{}".into(),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            format!("{}{}", text(mode, "unexpected"), done(mode)),
+                        )
+                    }
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = ManagedProvider::bind(catalog, "owner".into(), "provider".into(), "test-model".into(), mode)
+        .await
+        .unwrap();
+    let request = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+    let result = provider.stream(&request).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        matches!(result, Err(ProviderError::Api{status:422,message}) if message=="Managed image input unavailable")
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn managed_vision_rechecks_the_tool_and_child_grant_before_dispatch() {
     let catalog = Arc::new(Catalog {
         endpoint: "http://127.0.0.1:1".into(),
@@ -176,6 +236,7 @@ async fn managed_vision_follows_grants_across_both_modes_and_blocks_revoked_hist
         images: Default::default(),
     });
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reference_call = tool_round(Responses, "ViewImage", json!({"file_path":path}));
     let app = Router::new().route(
         "/{*path}",
         post({
@@ -186,13 +247,22 @@ async fn managed_vision_follows_grants_across_both_modes_and_blocks_revoked_hist
                 } else {
                     ChatCompletions
                 };
-                calls.lock().unwrap().push(body);
-                async move {
-                    (
-                        [("content-type", "text/event-stream")],
-                        format!("{}{}", text(mode, "OK"), done(mode)),
-                    )
-                }
+                let index = {
+                    let mut calls = calls.lock().unwrap();
+                    calls.push(body);
+                    calls.len() - 1
+                };
+                let response = match index {
+                    3 => reference_call.clone(),
+                    4 => tool_round(
+                        Responses,
+                        "Spawn",
+                        json!({"tasks":[{"name":"inspect","prompt":"CHILD_REFERENCE"}]}),
+                    ),
+                    5 => reference_call.clone(),
+                    _ => format!("{}{}", text(mode, "OK"), done(mode)),
+                };
+                async move { ([("content-type", "text/event-stream")], response) }
             }
         }),
     );
@@ -304,11 +374,15 @@ async fn managed_vision_follows_grants_across_both_modes_and_blocks_revoked_hist
             startup_timeout_ms: Some(50),
         },
     );
+    // A formerly ordinary conversation may already have an uploaded image.
+    // The local session keeps it, while creation requests omit pixels.
+    let mut history = saved;
+    history.id = "references".into();
     let creator = AionrsAgentManager::new_with_managed_provider(
         "references".into(),
         root.path().to_string_lossy().into(),
         cfg,
-        None,
+        Some(history),
         vec![],
         Some(provider),
     )
@@ -317,9 +391,45 @@ async fn managed_vision_follows_grants_across_both_modes_and_blocks_revoked_hist
     let mut input = message();
     input.files.push(path.to_string_lossy().into());
     creator.send_message(input).await.unwrap();
-    let reference = calls.lock().unwrap()[3]["input"].to_string();
-    assert!(reference.contains("test.png"));
-    assert!(!reference.contains(IMAGE), "creation references must stay local paths");
+    catalog.selected.send_replace((ChatCompletions, true));
+    creator.send_message(message()).await.unwrap();
+    let calls = calls.lock().unwrap();
+    let creation = &calls[3..];
+    assert!(creation[0]["input"].to_string().contains("test.png"));
+    assert!(creation[0]["input"].to_string().contains("[Image omitted:"));
+    assert!(
+        creation.last().unwrap()["messages"]
+            .to_string()
+            .contains("[Image omitted:")
+    );
+    assert!(
+        creation.iter().all(|body| !body.to_string().contains(IMAGE)),
+        "ViewImage must not attach reference pixels in a follow-up or a child"
+    );
+    assert!(creation.iter().all(|body| !advertises_view_image(body)));
+    assert!(
+        creation[1]["input"]
+            .to_string()
+            .contains("not available in this runtime")
+    );
+    assert!(creation[2]["input"].to_string().contains("CHILD_REFERENCE"));
+    assert!(
+        creation[3]["input"]
+            .to_string()
+            .contains("not available in this runtime")
+    );
+    let saved = aion_agent::session::SessionManager::new(root.path().join("sessions"), 100)
+        .load("references")
+        .unwrap();
+    assert_eq!(
+        saved
+            .messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter(|b| matches!(b, ContentBlock::Image { .. }))
+            .count(),
+        1
+    );
     server.abort();
 }
 

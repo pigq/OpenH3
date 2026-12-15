@@ -120,7 +120,7 @@ pub async fn autocompact(
         };
 
         match provider.stream(&request).await {
-            Ok(rx) => match collect_stream_text(rx).await {
+            Ok(rx) => match collect_stream_text(rx, provider.is_managed()).await {
                 Ok((text, _usage)) => break text,
                 Err(e) => {
                     state.record_failure();
@@ -171,6 +171,16 @@ pub async fn autocompact(
 
     // Format and build post-compact messages
     let formatted = format_compact_summary(&summary_text);
+    if provider.is_managed()
+        && (formatted.trim().is_empty()
+            || formatted.contains("<analysis>")
+            || formatted.contains("</analysis>")
+            || formatted.contains("<summary>")
+            || formatted.contains("</summary>"))
+    {
+        state.record_failure();
+        return Err(CompactError::EmptyResponse);
+    }
     let summary_content = build_summary_content(&formatted, true);
 
     let metadata = CompactMetadata {
@@ -200,12 +210,21 @@ pub async fn autocompact(
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Collect all text from a streaming LLM response.
-async fn collect_stream_text(mut rx: mpsc::Receiver<LlmEvent>) -> Result<(String, TokenUsage), CompactError> {
+async fn collect_stream_text(
+    mut rx: mpsc::Receiver<LlmEvent>,
+    managed: bool,
+) -> Result<(String, TokenUsage), CompactError> {
     let mut text = String::new();
 
     while let Some(event) = rx.recv().await {
         match event {
             LlmEvent::TextDelta(delta) => text.push_str(&delta),
+            LlmEvent::ToolUse { .. } if managed => return Err(CompactError::EmptyResponse),
+            LlmEvent::Done { stop_reason, .. }
+                if managed && stop_reason != aion_types::message::StopReason::EndTurn =>
+            {
+                return Err(CompactError::EmptyResponse);
+            }
             LlmEvent::Done { usage, .. } => return Ok((text, usage)),
             LlmEvent::Error(e) => return Err(CompactError::StreamError(e)),
             // Ignore thinking deltas and tool calls (shouldn't happen in compact)

@@ -13,6 +13,10 @@ pub(crate) mod diagnostic;
 pub const MANAGED_KEY_PLACEHOLDER: &str = "openh3-managed-credential-resolver";
 pub(crate) const TOOL_CAPABILITY_ERROR: &str = "Managed model tools changed or this text-only model cannot continue tool history; choose a tools-capable model or start a new conversation";
 
+pub fn tool_capability_error() -> ProviderError {
+    ProviderError::Parse(TOOL_CAPABILITY_ERROR.into())
+}
+
 /// Deliberately neither Debug nor Serialize; scoped to one model request.
 pub struct ManagedCredentials {
     endpoint: String,
@@ -96,6 +100,23 @@ pub(crate) struct FirstDispatch(Mutex<Option<ManagedDispatch>>);
 /// The composition root bridges this port to the account domain.
 #[async_trait::async_trait]
 pub trait ManagedCredentialResolver: Send + Sync {
+    /// Recheck the pinned grant after backoff. Account adapters must hold
+    /// local admission through retry dispatch, without refreshing credentials.
+    async fn authorize_retry(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        selection: ManagedModelSelection,
+    ) -> Result<Box<dyn Send + Sync>, ProviderError> {
+        if self.supports_tools(owner, provider, model, selection.mode).await? != selection.supports_tools {
+            return Err(tool_capability_error());
+        }
+        if selection.supports_images && !self.authorize_image(owner, provider, model).await? {
+            return Err(image_unavailable());
+        }
+        Ok(Box::new(()))
+    }
     /// True only for an adapter which verifies the persisted provider row
     /// and the current account grant together during catalog selection.
     fn authoritative_catalog(&self) -> bool {
@@ -183,6 +204,7 @@ pub struct ManagedProvider {
     lifetime: watch::Receiver<bool>,
     retired: CancellationToken,
     source: Option<openh3_common::HistoricalModelSource>,
+    pub(crate) creation_references: bool,
 }
 impl ManagedProvider {
     pub async fn bind(
@@ -192,7 +214,7 @@ impl ManagedProvider {
         model: String,
         mode: OpenAiApiMode,
     ) -> Result<Arc<Self>, ProviderError> {
-        Self::bind_selected(resolver, owner, provider, model, Some(mode)).await
+        Self::bind_selected(resolver, owner, provider, model, Some(mode), false).await
     }
 
     pub(crate) async fn bind_selected(
@@ -201,6 +223,7 @@ impl ManagedProvider {
         provider: String,
         model: String,
         previous: Option<OpenAiApiMode>,
+        creation_references: bool,
     ) -> Result<Arc<Self>, ProviderError> {
         let binding = resolver.binding(&owner, &provider).await?;
         let lifetime = binding.lifetime;
@@ -243,6 +266,7 @@ impl ManagedProvider {
             lifetime,
             retired: CancellationToken::new(),
             source,
+            creation_references,
         }))
     }
 
@@ -270,7 +294,7 @@ impl ManagedProvider {
     }
     /// Engine sessions have independent turn locks, even if a caller supplies
     /// the same initial binding for a fork. Children share the parent's copy.
-    pub(crate) fn for_engine(&self) -> Arc<Self> {
+    pub(crate) fn for_engine(&self, creation_references: bool) -> Arc<Self> {
         Arc::new(Self {
             resolver: self.resolver.clone(),
             owner: self.owner.clone(),
@@ -281,7 +305,15 @@ impl ManagedProvider {
             lifetime: self.lifetime.clone(),
             retired: self.retired.child_token(),
             source: self.source.clone(),
+            creation_references: self.creation_references || creation_references,
         })
+    }
+
+    /// Keep the original catalog grant for retry checks, but disallow new
+    /// image input throughout an explicit creator session and its children.
+    pub(crate) fn engine_selection(&self, mut selection: ManagedModelSelection) -> ManagedModelSelection {
+        selection.supports_images &= !self.creation_references;
+        selection
     }
     pub(crate) async fn prepare(
         &self,
@@ -320,14 +352,14 @@ impl ManagedProvider {
         if !next.supports_tools && has_tool_history(history) {
             return Err(reject(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into())));
         }
-        if !next.supports_images && has_images(history) {
+        if !self.creation_references && !next.supports_images && has_images(history) {
             return Err(reject(image_unavailable()));
         }
         if self.revoked() {
             return Err(reject(cancelled_error()));
         }
         if previous != next {
-            next.apply(engine);
+            self.engine_selection(next).apply(engine);
             self.selected.send_replace(next);
             tracing::info!(
                 protocol = protocol_name(next.mode),
@@ -483,7 +515,7 @@ impl LlmProvider for ManagedProvider {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
         if requires_images
-            && (!selected.supports_images
+            && (!self.engine_selection(selected).supports_images
                 || !self
                     .resolver
                     .authorize_image(&self.owner, &self.provider, &self.model)
@@ -506,7 +538,27 @@ impl LlmProvider for ManagedProvider {
         let selection = self.selected();
         let mode = selection.mode;
         let supports_tools = selection.supports_tools;
-        if !selection.supports_images && has_images(&request.messages) {
+        let mut projected;
+        let request = if self.creation_references && has_images(&request.messages) {
+            // Match the pre-vision projection on old chat images without
+            // editing the source checkpoint or touching generation MCPs.
+            projected = request.clone();
+            for message in &mut projected.messages {
+                let count = message.content.len();
+                message
+                    .content
+                    .retain(|block| !matches!(block, ContentBlock::Image { .. }));
+                if message.content.len() < count {
+                    message.content.push(ContentBlock::Text {
+                        text: "[Image omitted: the selected model does not support vision.]".into(),
+                    });
+                }
+            }
+            &projected
+        } else {
+            request
+        };
+        if !self.engine_selection(selection).supports_images && has_images(&request.messages) {
             return Err(image_unavailable());
         }
         if !supports_tools && (!request.tools.is_empty() || has_tool_history(&request.messages)) {
@@ -543,8 +595,34 @@ impl LlmProvider for ManagedProvider {
             return Err(image_unavailable());
         }
         let mut compat = ProviderCompat::openai_defaults();
-        compat.image_input = Some(selection.image_input());
-        let provider = OpenAIProvider::new_managed(&credentials.key, &credentials.endpoint, mode, compat)?;
+        compat.image_input = Some(self.engine_selection(selection).image_input());
+        let resolver = self.resolver.clone();
+        let owner = self.owner.clone();
+        let provider_id = self.provider.clone();
+        let model = self.model.clone();
+        let lifetime = self.lifetime.clone();
+        let retired = self.retired.clone();
+        let provider = OpenAIProvider::new_managed(&credentials.key, &credentials.endpoint, mode, compat)?
+            .with_managed_retry_guard(move || {
+                let resolver = resolver.clone();
+                let owner = owner.clone();
+                let provider_id = provider_id.clone();
+                let model = model.clone();
+                let lifetime = lifetime.clone();
+                let retired = retired.clone();
+                async move {
+                    if retired.is_cancelled() || *lifetime.borrow() || lifetime.has_changed().is_err() {
+                        return Err(cancelled_error());
+                    }
+                    let permit = resolver
+                        .authorize_retry(&owner, &provider_id, &model, selection)
+                        .await?;
+                    if retired.is_cancelled() || *lifetime.borrow() || lifetime.has_changed().is_err() {
+                        return Err(cancelled_error());
+                    }
+                    Ok(permit)
+                }
+            });
         drop(credentials);
         // Child agents and compaction can supply their own output budgets.
         let bounded;

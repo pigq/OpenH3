@@ -140,7 +140,6 @@ impl ManagedTurn {
 
 pub struct AionrsAgentManager {
     managed_provider: Option<Arc<ManagedProvider>>,
-    pub(crate) creation_references: bool,
     byok_source: Option<(String, openh3_common::HistoricalModelSource)>,
     resolved_model: String,
     resolved_protocol: String,
@@ -219,7 +218,7 @@ impl AionrsAgentManager {
         self.managed_provider.as_ref().is_none_or(|provider| {
             provider.matches(&context.model) && !provider.revoked()
                 && matches!(&context.kind, crate::session_context::AgentSessionKind::Aionrs(native)
-                    if self.creation_references == crate::managed::creation_snapshot(&native.config.session_mcp_servers))
+                    if provider.creation_references == crate::managed::creation_snapshot(&native.config.session_mcp_servers))
         })
     }
 
@@ -309,7 +308,6 @@ impl AionrsAgentManager {
         approval_context: Option<crate::approval::ApprovalContext>,
         server_ids: HashMap<String, String>,
     ) -> Result<Self, AgentError> {
-        let managed_provider = managed_provider.map(|provider| provider.for_engine());
         let creation_references = managed_provider.is_some()
             && config_extra.extra_mcp_servers.iter().any(|(name, server)| {
                 server
@@ -317,12 +315,13 @@ impl AionrsAgentManager {
                     .as_ref()
                     .is_some_and(|env| crate::managed::media_creation(name, env))
             });
+        let managed_provider = managed_provider.map(|provider| provider.for_engine(creation_references));
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
         let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
         let runtime_env = config_extra.runtime_env.clone();
         let image_input_override = managed_provider
             .as_ref()
-            .map(|provider| provider.selected().image_input())
+            .map(|provider| provider.engine_selection(provider.selected()).image_input())
             .or(config_extra.compat_overrides.image_input);
         let image_input_capability = image_input_override.unwrap_or_else(|| {
             resolve_image_input_capability(
@@ -447,7 +446,7 @@ impl AionrsAgentManager {
 
         let mut engine = result.engine;
         if let Some(provider) = &managed_provider {
-            provider.selected().apply(&mut engine);
+            provider.engine_selection(provider.selected()).apply(&mut engine);
         }
         if engine.registry_mut().get(ReadDocument::NAME).is_some() {
             return Err(AgentError::internal("ReadDocument tool name conflict"));
@@ -542,7 +541,6 @@ impl AionrsAgentManager {
 
         Ok(Self {
             managed_provider,
-            creation_references,
             byok_source: None,
             resolved_model,
             resolved_protocol,
@@ -760,7 +758,7 @@ impl AionrsAgentManager {
             } => Err("Managed account invocation cancelled"),
             res = async {
                 let content_blocks = match &self.managed_provider {
-                    Some(provider) if !self.creation_references && !data.files.is_empty() => super::content::build_managed_content_blocks(
+                    Some(provider) if !provider.creation_references && !data.files.is_empty() => super::content::build_managed_content_blocks(
                         &data.content, &data.files, self.runtime.workspace(), provider.selected().supports_images
                     ).await?,
                     _ => build_content_blocks(&data.content, &data.files),
