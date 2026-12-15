@@ -1379,8 +1379,12 @@ impl AgentEngine {
     /// After a successful autocompact the emergency check is skipped
     /// because the context has been significantly reduced.
     async fn run_compaction(&mut self) -> Result<(), AgentError> {
-        // 1. Microcompact (lightweight, no LLM call)
-        if should_microcompact(&self.messages, &self.compact_config) {
+        // Preserve the last managed checkpoint until its replacement summary
+        // succeeds. Clearing old tool results first would make a failed
+        // compaction destructive even though the user saw only an error.
+        let managed_compaction = self.provider.is_managed()
+            && should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
+        if !managed_compaction && should_microcompact(&self.messages, &self.compact_config) {
             let result = microcompact(&mut self.messages, &self.compact_config);
             if result.cleared_count > 0 {
                 self.output.emit_info(&format!(
@@ -1439,6 +1443,19 @@ impl AgentEngine {
                 }
                 Err(CompactError::CircuitBroken { .. }) => {
                     // Already tripped; logged at circuit-breaker level
+                }
+                Err(error) if managed_compaction => {
+                    // The native host is the sole terminal emitter. Never
+                    // publish a legacy error and then issue a main request.
+                    return Err(match error {
+                        CompactError::Provider(error) => AgentError::Provider(error),
+                        CompactError::StreamError(message) => AgentError::ApiError(message),
+                        CompactError::PromptTooLong { .. } => AgentError::ContextTooLong {
+                            input_tokens: self.compact_state.last_input_tokens,
+                            limit: self.compact_config.context_window,
+                        },
+                        _ => AgentError::ApiError("Managed provider response incomplete or empty".into()),
+                    });
                 }
                 Err(e) => {
                     self.output.emit_error(&format!("Autocompact failed: {}", e));

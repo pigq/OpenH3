@@ -4,7 +4,7 @@ pub use aion_providers::ProviderError;
 use aion_providers::{LlmProvider, openai::OpenAIProvider};
 use aion_types::llm::{LlmEvent, LlmRequest};
 use aion_types::message::{ContentBlock, Message, StopReason};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -58,9 +58,54 @@ pub struct ManagedModelSelection {
     pub max_output_tokens: Option<u64>,
 }
 
+/// A single local admission, consumed by the first provider call of a user
+/// turn. Like credentials it deliberately has no Debug or Serialize impl.
+pub struct ManagedDispatch {
+    selection: ManagedModelSelection,
+    credentials: ManagedCredentials,
+    permit: Box<dyn Send + Sync>,
+}
+
+impl ManagedDispatch {
+    pub fn new(
+        selection: ManagedModelSelection,
+        credentials: ManagedCredentials,
+        permit: impl Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            selection,
+            credentials,
+            permit: Box::new(permit),
+        }
+    }
+}
+
+/// The prepared turn is the sole strong owner. Even if the host never runs
+/// the engine (local command, setup error or cancellation), dropping the
+/// turn releases the grant and credentials. The provider cannot retain them.
+pub(crate) struct FirstDispatch(Mutex<Option<ManagedDispatch>>);
+
 /// The composition root bridges this port to the account domain.
 #[async_trait::async_trait]
 pub trait ManagedCredentialResolver: Send + Sync {
+    /// True only for an adapter which verifies the persisted provider row
+    /// and the current account grant together during catalog selection.
+    fn authoritative_catalog(&self) -> bool {
+        false
+    }
+
+    /// Perform credential recovery before acquiring the local catalog permit.
+    /// Resolvers without concurrent catalog publication use the pinned path.
+    async fn reserve_dispatch(
+        &self,
+        _owner: &str,
+        _provider: &str,
+        _model: &str,
+        _previous: OpenAiApiMode,
+    ) -> Result<Option<ManagedDispatch>, ProviderError> {
+        Ok(None)
+    }
+
     /// Called at build and at a new user turn, never by tool continuations.
     /// Only the account adapter may refresh the catalog or change protocol.
     async fn selection(
@@ -121,6 +166,7 @@ pub struct ManagedProvider {
     provider: String,
     model: String,
     selected: watch::Sender<ManagedModelSelection>,
+    dispatch: Mutex<Weak<FirstDispatch>>,
     lifetime: watch::Receiver<bool>,
     retired: CancellationToken,
     source: Option<openh3_common::HistoricalModelSource>,
@@ -180,6 +226,7 @@ impl ManagedProvider {
             provider,
             model,
             selected: watch::channel(selected).0,
+            dispatch: Mutex::default(),
             lifetime,
             retired: CancellationToken::new(),
             source,
@@ -199,6 +246,11 @@ impl ManagedProvider {
     /// Retire this engine without affecting sibling sessions on the same grant.
     pub(crate) fn retire(&self) {
         self.retired.cancel();
+        self.take_dispatch();
+    }
+    pub(crate) fn take_dispatch(&self) -> Option<ManagedDispatch> {
+        let slot = self.dispatch.lock().unwrap_or_else(|e| e.into_inner()).upgrade()?;
+        slot.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
     pub(crate) fn selected(&self) -> ManagedModelSelection {
         *self.selected.borrow()
@@ -212,6 +264,7 @@ impl ManagedProvider {
             provider: self.provider.clone(),
             model: self.model.clone(),
             selected: watch::channel(self.selected()).0,
+            dispatch: Mutex::default(),
             lifetime: self.lifetime.clone(),
             retired: self.retired.child_token(),
             source: self.source.clone(),
@@ -221,18 +274,31 @@ impl ManagedProvider {
         &self,
         engine: &mut aion_agent::engine::AgentEngine,
         turn_id: &str,
-    ) -> Result<(), crate::AgentError> {
+    ) -> Result<Option<Arc<FirstDispatch>>, crate::AgentError> {
         let previous = self.selected();
-        let next = if engine.current_turn_id() == Some(turn_id) {
-            // A host continuation is still part of the same user turn.
-            previous
+        // A host continuation is still part of the same user turn. Only a
+        // new turn can obtain a new selection or reserve the initial call.
+        let continuation = engine.current_turn_id() == Some(turn_id);
+        let admission = if continuation {
+            None
         } else {
             self.resolver
-                .selection(&self.owner, &self.provider, &self.model, Some(previous.mode))
+                .reserve_dispatch(&self.owner, &self.provider, &self.model, previous.mode)
                 .await
-                .and_then(ManagedModelSelection::checked)
                 .map_err(|error| diagnostic::binding_error(error, &self.model, Some(previous.mode)))?
         };
+        let selected = match &admission {
+            Some(dispatch) => Ok(dispatch.selection),
+            None if continuation => Ok(previous),
+            None => {
+                self.resolver
+                    .selection(&self.owner, &self.provider, &self.model, Some(previous.mode))
+                    .await
+            }
+        };
+        let next = selected
+            .and_then(ManagedModelSelection::checked)
+            .map_err(|error| diagnostic::binding_error(error, &self.model, Some(previous.mode)))?;
         let reject = |error| diagnostic::binding_error(error, &self.model, Some(next.mode));
         let history = engine
             .turn_history()
@@ -253,7 +319,11 @@ impl ManagedProvider {
                 "Updated managed model binding before user turn"
             );
         }
-        Ok(())
+        Ok(admission.map(|dispatch| {
+            let slot = Arc::new(FirstDispatch(Mutex::new(Some(dispatch))));
+            *self.dispatch.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&slot);
+            slot
+        }))
     }
     /// No account reads: only facts captured with this binding's lifetime.
     pub fn historical_source(&self, owner: &str) -> Option<openh3_common::HistoricalModelSource> {
@@ -333,6 +403,10 @@ async fn cancelled(mut lifetime: watch::Receiver<bool>) {
 
 #[async_trait::async_trait]
 impl LlmProvider for ManagedProvider {
+    fn is_managed(&self) -> bool {
+        true
+    }
+
     async fn authorize_tool(&self) -> Result<(), ProviderError> {
         let selected = self.selected();
         if self.revoked() {
@@ -360,21 +434,30 @@ impl LlmProvider for ManagedProvider {
         }
         let selection = self.selected();
         let mode = selection.mode;
-        let supports_tools = tokio::select! {
-            biased;
-            _ = self.cancelled() => return Err(cancelled_error()),
-            result = self.resolver.supports_tools(&self.owner, &self.provider, &self.model, mode) => result?,
-        };
-        if supports_tools != selection.supports_tools {
-            return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
-        }
+        let supports_tools = selection.supports_tools;
         if !supports_tools && (!request.tools.is_empty() || has_tool_history(&request.messages)) {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
-        let credentials = tokio::select! {
-            biased;
-            _ = self.cancelled() => return Err(cancelled_error()),
-            result = self.resolver.resolve(&self.owner, &self.provider, &self.model, mode) => result?,
+        let (credentials, permit) = if let Some(dispatch) = self.take_dispatch() {
+            if self.revoked() || dispatch.selection != selection {
+                return Err(cancelled_error());
+            }
+            (dispatch.credentials, Some(dispatch.permit))
+        } else {
+            let permitted = tokio::select! {
+                biased;
+                _ = self.cancelled() => return Err(cancelled_error()),
+                result = self.resolver.supports_tools(&self.owner, &self.provider, &self.model, mode) => result?,
+            };
+            if permitted != supports_tools {
+                return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+            }
+            let credentials = tokio::select! {
+                biased;
+                _ = self.cancelled() => return Err(cancelled_error()),
+                result = self.resolver.resolve(&self.owner, &self.provider, &self.model, mode) => result?,
+            };
+            (credentials, None)
         };
         if credentials
             .supports_tools
@@ -388,6 +471,7 @@ impl LlmProvider for ManagedProvider {
             mode,
             ProviderCompat::openai_defaults(),
         )?;
+        drop(credentials);
         // Child agents and compaction can supply their own output budgets.
         let bounded;
         let request = match selection.max_output_tokens.and_then(|limit| u32::try_from(limit).ok()) {
@@ -403,7 +487,19 @@ impl LlmProvider for ManagedProvider {
         let mut upstream = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
-            result = provider.stream(request) => result?,
+            result = async {
+                // Managed OpenAI projects synchronously and drives the initial
+                // send on its first poll. Release the permit before waiting
+                // for network IO, even if the first call is compaction.
+                let send = provider.stream(request);
+                tokio::pin!(send);
+                let started = futures_util::poll!(&mut send);
+                drop(permit);
+                match started {
+                    std::task::Poll::Ready(result) => result,
+                    std::task::Poll::Pending => send.await,
+                }
+            } => result?,
         };
         let (tx, rx) = mpsc::channel(64);
         let lifetime = self.lifetime.clone();

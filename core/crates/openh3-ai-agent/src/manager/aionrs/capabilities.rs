@@ -20,6 +20,10 @@ pub(super) struct CapabilityProvider {
 
 #[async_trait]
 impl LlmProvider for CapabilityProvider {
+    fn is_managed(&self) -> bool {
+        self.inner.is_managed()
+    }
+
     async fn authorize_tool(&self) -> Result<(), ProviderError> {
         self.inner.authorize_tool().await
     }

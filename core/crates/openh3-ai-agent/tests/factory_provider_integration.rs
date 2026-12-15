@@ -688,6 +688,91 @@ async fn paperbanana_tool_reaches_managed_model_and_returns_quote_only_in_bound_
 }
 
 #[tokio::test]
+async fn managed_dispatch_cold_factory_crosses_a_concurrent_catalog_change() {
+    use aion_config::compat::OpenAiApiMode;
+    use openh3_ai_agent::managed::{
+        ManagedCredentialResolver, ManagedCredentials, ManagedModelSelection, ProviderError,
+    };
+    struct RefreshAfterSelection {
+        pool: sqlx::SqlitePool,
+        lifetime: tokio::sync::watch::Sender<bool>,
+    }
+    #[async_trait::async_trait]
+    impl ManagedCredentialResolver for RefreshAfterSelection {
+        fn authoritative_catalog(&self) -> bool {
+            true
+        }
+        async fn subscribe(&self, _: &str, _: &str) -> Result<tokio::sync::watch::Receiver<bool>, ProviderError> {
+            Ok(self.lifetime.subscribe())
+        }
+        async fn selection(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<OpenAiApiMode>,
+        ) -> Result<ManagedModelSelection, ProviderError> {
+            let stored: String = sqlx::query_scalar("SELECT model_settings FROM providers WHERE id='managed-factory'")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            // The first verified observation is Chat. A different window has
+            // just committed Responses by the time the factory resumes.
+            sqlx::query("UPDATE providers SET model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"responses\"}}' WHERE id='managed-factory'")
+                .execute(&self.pool).await.unwrap();
+            let mode = if stored.contains("responses") {
+                OpenAiApiMode::Responses
+            } else {
+                OpenAiApiMode::ChatCompletions
+            };
+            Ok(ManagedModelSelection {
+                mode,
+                supports_tools: true,
+                context_limit: None,
+                max_output_tokens: None,
+            })
+        }
+        async fn supports_tools(&self, _: &str, _: &str, _: &str, _: OpenAiApiMode) -> Result<bool, ProviderError> {
+            Ok(true)
+        }
+        async fn resolve(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: OpenAiApiMode,
+        ) -> Result<ManagedCredentials, ProviderError> {
+            panic!("creating a native worker must not dispatch inference")
+        }
+    }
+    let (repo, registry, sessions, db) = setup().await;
+    insert_test_provider(&*repo, "managed-factory", "new-api").await;
+    sqlx::query("UPDATE providers SET managed_by='cloud_account',model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"chat_completions\"}}' WHERE id='managed-factory'")
+        .execute(db.pool()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let resolver = Arc::new(RefreshAfterSelection {
+        pool: db.pool().clone(),
+        lifetime: tokio::sync::watch::channel(false).0,
+    });
+    let factory = make_factory_in_dir(repo, registry, sessions, Some(resolver), dir.path().into(), None);
+    let agent = factory(make_aionrs_options(
+        "factory-race",
+        dir.path().to_str().unwrap(),
+        ProviderWithModel {
+            provider_id: "managed-factory".into(),
+            model: "gpt-5.4".into(),
+            use_model: None,
+        },
+        Default::default(),
+    ))
+    .await
+    .unwrap();
+    let prepared = agent.prepare_turn(TEST_USER_ID, "first").await.unwrap();
+    assert_eq!(agent.conversation_id(), "factory-race");
+    drop(prepared);
+}
+
+#[tokio::test]
 async fn managed_warm_worker_rejects_a_stale_model_selection_and_preserves_unsafe_legacy_history() {
     use aion_agent::session::SessionManager;
     use aion_config::compat::OpenAiApiMode;

@@ -1640,6 +1640,55 @@ mod tests_compact {
     }
 
     #[tokio::test]
+    async fn managed_compaction_does_not_retry_with_shortened_history() {
+        struct Reject {
+            managed: bool,
+            sizes: Mutex<Vec<usize>>,
+        }
+        #[async_trait::async_trait]
+        impl LlmProvider for Reject {
+            fn is_managed(&self) -> bool {
+                self.managed
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                self.sizes.lock().unwrap().push(request.messages.len());
+                Err(ProviderError::PromptTooLong("test context".into()))
+            }
+        }
+        for managed in [false, true] {
+            let provider = Arc::new(Reject {
+                managed,
+                sizes: Default::default(),
+            });
+            let config = CompactConfig {
+                context_window: 100,
+                autocompact_threshold_pct: Some(50),
+                emergency_buffer: 10,
+                ..Default::default()
+            };
+            let mut state = CompactState::new();
+            state.last_input_tokens = 60;
+            let messages = (0..10)
+                .map(|i| Message::new(Role::User, vec![ContentBlock::Text { text: i.to_string() }]))
+                .collect();
+            let mut engine = make_compact_engine(config, state, messages);
+            engine.provider = provider.clone();
+            let result = engine.run_compaction().await;
+            if managed {
+                assert_eq!(*provider.sizes.lock().unwrap(), vec![11]);
+                assert!(matches!(
+                    result,
+                    Err(super::AgentError::Provider(ProviderError::PromptTooLong(_)))
+                ));
+            } else {
+                assert_eq!(*provider.sizes.lock().unwrap(), vec![11, 9, 8]);
+                result.unwrap();
+            }
+            assert_eq!(engine.messages.len(), 10);
+        }
+    }
+
+    #[tokio::test]
     async fn successful_autocompact_updates_persisted_count_and_local_estimate() {
         let config = CompactConfig {
             context_window: 100,

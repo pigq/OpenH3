@@ -77,8 +77,8 @@ pub fn should_autocompact(context_tokens: u64, config: &CompactConfig) -> bool {
 /// Execute autocompact: call LLM to summarize the conversation.
 ///
 /// 1. Build a summary prompt and send conversation + prompt to the LLM.
-/// 2. If the prompt is too long, truncate oldest 20% messages and retry
-///    (up to [`MAX_PTL_RETRIES`] times).
+/// 2. Non-managed providers may truncate the oldest 20% of messages and
+///    retry a prompt-too-long rejection (up to [`MAX_PTL_RETRIES`] times).
 /// 3. Parse the `<summary>` from the response.
 /// 4. Return a [`CompactResult`] with boundary marker + summary messages.
 ///
@@ -127,6 +127,12 @@ pub async fn autocompact(
                     return Err(e);
                 }
             },
+            Err(error) if provider.is_managed() => {
+                // Shortening an already validated managed history can split
+                // a tool pair and would submit a second paid request.
+                state.record_failure();
+                return Err(CompactError::Provider(error));
+            }
             Err(ProviderError::PromptTooLong(_)) if ptl_attempts < MAX_PTL_RETRIES => {
                 ptl_attempts += 1;
                 // Remove the summary prompt (last msg), truncate, re-add prompt

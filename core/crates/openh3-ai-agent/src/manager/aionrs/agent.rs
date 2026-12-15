@@ -127,6 +127,7 @@ fn build_aionrs_final_input_dump_value(
 /// Hold the same lock and cancellation registration across that gap.
 pub(crate) struct ManagedTurn {
     pub(crate) turn_id: String,
+    dispatch: Option<Arc<crate::managed::FirstDispatch>>,
     engine: Option<OwnedMutexGuard<AgentEngine>>,
     cancel: Pin<Box<OwnedNotified>>,
 }
@@ -227,18 +228,19 @@ impl AionrsAgentManager {
             return Err(AgentError::bad_request("Mismatched managed turn identity"));
         }
         let mut cancel = Box::pin(self.cancel_notify.clone().notified_owned());
-        let engine = tokio::select! {
+        let (engine, dispatch) = tokio::select! {
             biased;
-            _ = &mut cancel => None,
+            _ = &mut cancel => (None, None),
             _ = provider.cancelled() => return Err(AgentError::unauthorized("Managed account authentication required")),
             result = async {
                 let mut engine = self.engine.clone().lock_owned().await;
-                provider.prepare(&mut engine, turn_id).await?;
-                Ok::<_, AgentError>(engine)
-            } => Some(result?),
+                let dispatch = provider.prepare(&mut engine, turn_id).await?;
+                Ok::<_, AgentError>((Some(engine), dispatch))
+            } => result?,
         };
         Ok(Some(ManagedTurn {
             turn_id: turn_id.into(),
+            dispatch,
             engine,
             cancel,
         }))
@@ -545,6 +547,9 @@ impl AionrsAgentManager {
 
     fn request_stop(&self, reason: Option<AgentKillReason>, operation: &'static str) -> bool {
         let was_running = self.runtime.status() == Some(ConversationStatus::Running);
+        if let Some(provider) = &self.managed_provider {
+            provider.take_dispatch();
+        }
 
         if was_running {
             // Reject late clicks before returning. The turn closes the
@@ -704,14 +709,14 @@ impl AionrsAgentManager {
         self.runtime.bump_activity();
         // Register before publishing Running. notify_waiters wakes this turn
         // even while it is queued on the engine, without a permit for the next.
-        let (mut engine, cancelled) = match prepared {
+        let (mut engine, cancelled, dispatch) = match prepared {
             Some(turn) if turn.cancelled() => {
                 self.runtime.reset_for_new_turn(ConversationStatus::Running);
                 self.runtime.emit_finish(None);
                 return Ok(());
             }
-            Some(turn) => (turn.engine, turn.cancel),
-            None => (None, Box::pin(self.cancel_notify.clone().notified_owned())),
+            Some(turn) => (turn.engine, turn.cancel, turn.dispatch),
+            None => (None, Box::pin(self.cancel_notify.clone().notified_owned()), None),
         };
         self.runtime.reset_for_new_turn(ConversationStatus::Running);
         self.dump_aionrs_final_input(&data);
@@ -765,6 +770,7 @@ impl AionrsAgentManager {
             } => Ok(res),
         };
 
+        drop(dispatch);
         let elapsed_ms = now_ms() - started_at;
         self.runtime.bump_activity();
 

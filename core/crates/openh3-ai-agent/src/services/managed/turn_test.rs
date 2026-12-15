@@ -5,10 +5,23 @@ struct Catalog {
     endpoint: String,
     lifetime: watch::Sender<bool>,
     selected: watch::Sender<(OpenAiApiMode, bool)>,
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[async_trait::async_trait]
 impl ManagedCredentialResolver for Catalog {
+    async fn reserve_dispatch(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        previous: OpenAiApiMode,
+    ) -> Result<Option<ManagedDispatch>, ProviderError> {
+        let permit = self.gate.clone().lock_owned().await;
+        let selection = self.selection(owner, provider, model, Some(previous)).await?;
+        let credentials = self.resolve(owner, provider, model, selection.mode).await?;
+        Ok(Some(ManagedDispatch::new(selection, credentials, permit)))
+    }
     async fn selection(
         &self,
         owner: &str,
@@ -67,6 +80,234 @@ impl ManagedCredentialResolver for Catalog {
     ) -> Result<ManagedCredentials, ProviderError> {
         self.supports_tools(owner, provider, model, mode).await?;
         Ok(ManagedCredentials::new(self.endpoint.clone(), "synthetic".into()))
+    }
+}
+
+#[tokio::test]
+async fn managed_dispatch_keeps_provenance_atomic_through_first_post_only() {
+    use crate::AgentInstance;
+    use OpenAiApiMode::{ChatCompletions, Responses};
+    use openh3_common::HistoricalModelSource;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let catalog = Arc::new(Catalog {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        lifetime: watch::channel(false).0,
+        selected: watch::channel((ChatCompletions, true)).0,
+        gate: Default::default(),
+    });
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/{*path}",
+        post({
+            let calls = calls.clone();
+            let catalog = catalog.clone();
+            move |uri: Uri, Json(body): Json<Value>| {
+                calls.lock().unwrap().push((uri.path().to_owned(), body));
+                let catalog = catalog.clone();
+                async move {
+                    let _guard = catalog.gate.lock().await;
+                    let mode = if uri.path() == "/v1/responses" {
+                        Responses
+                    } else {
+                        ChatCompletions
+                    };
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("{}{}", text(mode, "retained"), done(mode)),
+                    )
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = ManagedProvider::bind(
+        catalog.clone(),
+        "owner".into(),
+        "provider".into(),
+        "test-model".into(),
+        ChatCompletions,
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let agent = AgentInstance::Aionrs(Arc::new(
+        AionrsAgentManager::new_with_managed_provider(
+            "atomic".into(),
+            dir.path().to_string_lossy().into(),
+            config(dir.path(), ChatCompletions),
+            None,
+            vec![],
+            Some(provider),
+        )
+        .await
+        .unwrap(),
+    ));
+    let prepared = agent.prepare_turn("owner", "first").await.unwrap();
+    assert!(catalog.gate.try_lock().is_err());
+    assert!(
+        matches!(prepared.historical_source(), Some(HistoricalModelSource::CloudAccount {protocol, ..}) if protocol=="chat_completions")
+    );
+    // A second window publishes a protocol change between the DB source
+    // stamp and the relay's dispatch. This is a local race, before any POST.
+    let refresh = async {
+        let _guard = catalog.gate.lock().await;
+        catalog.selected.send_replace((Responses, true));
+    };
+    let (_, sent) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(biased; refresh, prepared.send_message(message()))
+    })
+    .await
+    .expect("the dispatch gate must not span HTTP");
+    assert!(
+        sent.is_ok(),
+        "initial dispatch rejected after provenance was stamped: {sent:?}"
+    );
+    let next = agent.prepare_turn("owner", "second").await.unwrap();
+    assert!(
+        matches!(next.historical_source(), Some(HistoricalModelSource::CloudAccount {protocol, ..}) if protocol=="responses")
+    );
+    next.send_message(message()).await.unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "/v1/chat/completions");
+    assert_eq!(calls[1].0, "/v1/responses");
+    assert_eq!(calls[1].1["input"].to_string().matches("retained").count(), 1);
+    let saved = aion_agent::session::SessionManager::new(dir.path().join("sessions"), 100)
+        .load("atomic")
+        .unwrap();
+    assert_eq!(saved.messages.len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn managed_dispatch_stops_after_a_compaction_failure() {
+    use crate::protocol::events::AgentStreamEvent;
+    use aion_agent::session::SessionManager;
+    use aion_types::message::Role;
+    use axum::http::StatusCode;
+    for failure in ["denied", "interrupted"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = OpenAiApiMode::ChatCompletions;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let catalog = Arc::new(Catalog {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            lifetime: watch::channel(false).0,
+            selected: watch::channel((mode, true)).0,
+            gate: Default::default(),
+        });
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post({
+                let calls = calls.clone();
+                let catalog = catalog.clone();
+                move |Json(body): Json<Value>| {
+                    let catalog = catalog.clone();
+                    let first = {
+                        let mut calls = calls.lock().unwrap();
+                        calls.push(body);
+                        calls.len() == 1
+                    };
+                    async move {
+                        let _gate = catalog.gate.lock().await;
+                        let (status, event) = if !first {
+                            (StatusCode::OK, format!("{}{}", text(mode, "unexpected"), done(mode)))
+                        } else if failure == "denied" {
+                            (StatusCode::FORBIDDEN, "FORBIDDEN_PRIVATE".to_string())
+                        } else {
+                            (
+                                StatusCode::OK,
+                                format!("{}data: broken-json\n\n", text(mode, "PRIVATE_SUMMARY")),
+                            )
+                        };
+                        (status, [("content-type", "text/event-stream")], event)
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let provider = ManagedProvider::bind(
+            catalog.clone(),
+            "owner".into(),
+            "provider".into(),
+            "test-model".into(),
+            mode,
+        )
+        .await
+        .unwrap();
+        let config = config(dir.path(), mode);
+        let sessions = SessionManager::new(config.session_directory.clone(), 100);
+        let mut saved = sessions
+            .create("openai", "test-model", dir.path().to_str().unwrap(), Some("compact"))
+            .unwrap();
+        saved.messages.push(Message::new(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "old message".into(),
+            }],
+        ));
+        saved.messages.push(Message::new(
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "old answer".into(),
+            }],
+        ));
+        // Force autocompaction without also triggering the emergency stop.
+        saved.context_state.context_usage = 62_000;
+        sessions.save(&saved).unwrap();
+        let manager = AionrsAgentManager::new_with_managed_provider(
+            "compact".into(),
+            dir.path().to_string_lossy().into(),
+            config,
+            Some(saved),
+            vec![],
+            Some(provider),
+        )
+        .await
+        .unwrap();
+        let mut events = manager.subscribe();
+        let result = tokio::time::timeout(Duration::from_secs(10), manager.send_message(message()))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "failed compaction must not fall through to inference: {failure}"
+        );
+        assert!(
+            calls[0]["messages"]
+                .to_string()
+                .contains("tasked with summarizing conversations")
+        );
+        assert!(calls[0].get("tools").is_none());
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(if failure == "denied" {
+                openh3_api_types::AgentErrorCode::UserLlmProviderPermissionDenied
+            } else {
+                openh3_api_types::AgentErrorCode::UserAgentProtocolParseError
+            })
+        );
+        assert!(!format!("{error:?}").contains("PRIVATE"));
+        let mut errors = 0;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                AgentStreamEvent::Error(_) => errors += 1,
+                AgentStreamEvent::Finish(_) | AgentStreamEvent::AcpPermission(_) => {
+                    panic!("unexpected event after compact failure")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(errors, 1);
+        let persisted = sessions.load("compact").unwrap();
+        assert_eq!(persisted.context_state.compact_count, 0);
+        assert_eq!(persisted.messages.len(), 3);
+        assert!(matches!(&persisted.messages[1].content[0],ContentBlock::Text {text} if text=="old answer"));
+        assert!(catalog.gate.try_lock().is_ok());
+        server.abort();
     }
 }
 
@@ -143,6 +384,7 @@ async fn managed_warm_text_history_follows_verified_selection_between_turns() {
         endpoint: format!("http://{}", listener.local_addr().unwrap()),
         lifetime: watch::channel(false).0,
         selected: watch::channel((ChatCompletions, true)).0,
+        gate: Default::default(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let provider = ManagedProvider::bind(
@@ -214,6 +456,7 @@ async fn managed_relay_reserves_the_real_binding_and_honors_cancel_before_dispat
         endpoint: "http://127.0.0.1:1".into(),
         lifetime: watch::channel(false).0,
         selected: watch::channel((Responses, true)).0,
+        gate: Default::default(),
     });
     let provider = ManagedProvider::bind(
         catalog.clone(),
@@ -264,6 +507,7 @@ async fn managed_relay_reserves_the_real_binding_and_honors_cancel_before_dispat
         matches!(other.historical_source(), Some(HistoricalModelSource::CloudAccount {protocol, ..}) if protocol=="chat_completions")
     );
     agent.cancel().await.unwrap();
+    assert!(catalog.gate.try_lock().is_ok());
     other.send_message(message()).await.unwrap();
     let session = aion_agent::session::SessionManager::new(dir.path().join("sessions"), 100)
         .load("reserved")
@@ -311,6 +555,7 @@ async fn managed_protocol_change_during_approval_stops_at_a_durable_checkpoint()
         endpoint: format!("http://{}", listener.local_addr().unwrap()),
         lifetime: watch::channel(false).0,
         selected: watch::channel((ChatCompletions, true)).0,
+        gate: Default::default(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let bind = || {
@@ -427,6 +672,7 @@ async fn managed_tool_permission_withdrawn_during_approval_preserves_unstarted_c
         endpoint: format!("http://{}", listener.local_addr().unwrap()),
         lifetime: watch::channel(false).0,
         selected: watch::channel((mode, true)).0,
+        gate: Default::default(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let provider = ManagedProvider::bind(

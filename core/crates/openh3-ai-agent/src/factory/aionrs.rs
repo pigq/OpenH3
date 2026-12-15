@@ -213,6 +213,7 @@ pub(super) async fn build(
             .clone()
             .ok_or_else(|| AgentError::bad_request("Managed account resolver unavailable"))?;
         let previous = model_overrides.openai_api_mode;
+        let authoritative = resolver.authoritative_catalog();
         let provider = crate::managed::ManagedProvider::bind_selected(
             resolver,
             ctx.user_id.clone(),
@@ -227,34 +228,40 @@ pub(super) async fn build(
             }
             _ => crate::managed::diagnostic::binding_error(error, &model_id, previous),
         })?;
-        // Refresh may have admitted a newly added model, removed this one, or
-        // replaced the protocol. Never take the mode from the pre-refresh row.
-        row = deps
-            .provider_repo
-            .find_by_id(&ctx.user_id, provider_id)
-            .await
-            .map_err(|_| AgentError::internal("Failed to check managed provider config"))?
-            .ok_or_else(|| AgentError::bad_request("Managed model selection is unavailable"))?;
-        let models: Vec<String> =
-            serde_json::from_str(&row.models).map_err(|_| AgentError::bad_request("Invalid managed model catalog"))?;
-        let enabled: HashMap<String, bool> = row
-            .model_enabled
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|_| AgentError::bad_request("Invalid managed model permissions"))?
-            .unwrap_or_default();
-        if row.managed_by.as_deref() != Some("cloud_account")
-            || !row.enabled
-            || !models.contains(&model_id)
-            || enabled.get(&model_id) == Some(&false)
-            || provider.revoked()
-        {
-            return Err(AgentError::bad_request("Managed model selection is unavailable"));
-        }
-        model_overrides = resolve_model_compat_overrides(&model_id, &row.model_settings)?;
-        if model_overrides.openai_api_mode != Some(provider.selected().mode) {
-            return Err(AgentError::bad_request("Managed model protocol is unverified"));
+        if authoritative {
+            // The verified account observation already includes persisted
+            // admission. A second DB read could observe a newer publication
+            // and reject a valid change. The turn reservation rechecks both.
+            model_overrides.openai_api_mode = Some(provider.selected().mode);
+        } else {
+            // Older adapters do not attest to admission of the stored row.
+            row = deps
+                .provider_repo
+                .find_by_id(&ctx.user_id, provider_id)
+                .await
+                .map_err(|_| AgentError::internal("Failed to check managed provider config"))?
+                .ok_or_else(|| AgentError::bad_request("Managed model selection is unavailable"))?;
+            let models: Vec<String> = serde_json::from_str(&row.models)
+                .map_err(|_| AgentError::bad_request("Invalid managed model catalog"))?;
+            let enabled: HashMap<String, bool> = row
+                .model_enabled
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| AgentError::bad_request("Invalid managed model permissions"))?
+                .unwrap_or_default();
+            if row.managed_by.as_deref() != Some("cloud_account")
+                || !row.enabled
+                || !models.contains(&model_id)
+                || enabled.get(&model_id) == Some(&false)
+                || provider.revoked()
+            {
+                return Err(AgentError::bad_request("Managed model selection is unavailable"));
+            }
+            model_overrides = resolve_model_compat_overrides(&model_id, &row.model_settings)?;
+            if model_overrides.openai_api_mode != Some(provider.selected().mode) {
+                return Err(AgentError::bad_request("Managed model protocol is unverified"));
+            }
         }
         Some(provider)
     } else {
