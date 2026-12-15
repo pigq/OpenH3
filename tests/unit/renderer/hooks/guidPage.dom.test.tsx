@@ -17,6 +17,7 @@ import type { ModelCenterEntry } from '@/renderer/pages/guid/Creation/modelCente
 import type { ChatFileRef } from '@/common/types/chatFile';
 
 const {
+  refreshCatalog,
   modelSelectionMock,
   agentSelectionMock,
   locationMock,
@@ -29,6 +30,7 @@ const {
   sendMock,
   navigateMock,
 } = vi.hoisted(() => ({
+  refreshCatalog: vi.fn(),
   modelSelectionMock: {
     modelList: [],
     isGoogleAuth: false,
@@ -166,6 +168,9 @@ vi.mock('@/renderer/hooks/chat/useInputFocusRing', () => ({
 
 vi.mock('@/renderer/pages/guid/hooks/useGuidModelSelection', () => ({
   useGuidModelSelection: () => modelSelectionMock,
+}));
+vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/Provider', () => ({
+  useOptionalCloudAccount: () => ({ refreshCatalog }),
 }));
 
 const useGuidAssistantSelectionMock = vi.fn(() => agentSelectionMock);
@@ -363,6 +368,7 @@ describe('GuidPage', () => {
   });
 
   it('shows the OCR hint only for ordinary Core chats with a managed text-only model and a picture', async () => {
+    refreshCatalog.mockClear();
     const model = {
       id: 'managed',
       name: 'Cloud',
@@ -375,6 +381,7 @@ describe('GuidPage', () => {
     const view = render(<GuidPage />);
     const hint = 'conversation.chat.managedTextOnlyImages';
     expect(await screen.findByText(hint)).toBeVisible();
+    expect(refreshCatalog).toHaveBeenCalledExactlyOnceWith(false);
     guidInputMock.files = [{ kind: 'local', path: 'notes/example.jpg.txt' }];
     view.rerender(<GuidPage />);
     expect(screen.queryByText(hint)).toBeNull();
@@ -390,6 +397,7 @@ describe('GuidPage', () => {
     locationMock.pathname = '/ai-creation';
     view.rerender(<GuidPage />);
     expect(screen.queryByText(hint)).toBeNull();
+    expect(refreshCatalog).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the existing replace contract for ordinary Guid prefills', () => {

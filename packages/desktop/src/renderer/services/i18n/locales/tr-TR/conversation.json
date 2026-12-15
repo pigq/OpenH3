@@ -522,7 +522,8 @@
   },
   "chat": {
     "noModelSelected": "Mevcut oturum için model seçilmedi, mesaj gönderilemiyor",
-    "managedTextOnlyImages": "Bu bulut bağlantısı yalnızca metin kabul eder. OCR, görseldeki metni çıkarabilir ancak model görselin kendisini göremez.",
+    "managedTextOnlyImages": "Son katalog kontrolünde yalnızca metin girişi destekleniyordu. Gönderim sırasında da böyleyse model görüntüyü göremez. Yerel OCR ile metin çıkarılabilir.",
+    "managedImageAsFile": "Yalnızca PNG, JPEG, WebP ve GIF doğrudan görüntü olarak gönderilebilir. Diğer görüntü biçimleri için yalnızca dosya yolu eklenir.",
     "sendMessageTo": "{{model}} modeline mesaj gönder",
     "processing": "İşleniyor...",
     "quotaExceededTitle": "Model kotasına ulaşıldı",

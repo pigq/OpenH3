@@ -7,6 +7,7 @@ import { SWRConfig, useSWRConfig } from 'swr';
 import type { CloudAccountRequest } from '@/common/types/platform/cloudAccount';
 import type { IProvider, TProviderWithModel } from '@/common/config/storage';
 import { useAionrsModelSelection } from '@/renderer/pages/conversation/platforms/aionrs/useAionrsModelSelection';
+import { ManagedImageNotice } from '@/renderer/components/chat/SendBox/ManagedImageNotice';
 import CloudAccount from '@/renderer/components/settings/SettingsModal/CloudAccount';
 import { fromApiModel } from '@/common/adapter/apiModelMapper';
 const f = vi.hoisted(() => ({ desktop: true, request: vi.fn(), tabs: [] as unknown[], providers: [] as IProvider[] }));
@@ -429,6 +430,79 @@ it('updates the active official protocol without a model switch and blocks a wit
   await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent('permission_denied'));
   expect(screen.getByTestId('selected')).toHaveTextContent('none');
   expect(select).toHaveBeenCalledTimes(1);
+});
+it('rechecks an expired image grant on attachment, including same-count replacements, and coalesces rapid picks', async () => {
+  let now = 1700000000000;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    let vision = true;
+    const official: IProvider = {
+      id: 'managed',
+      name: 'Managed',
+      platform: 'new-api',
+      base_url: '',
+      api_key: '',
+      managed_by: 'cloud_account',
+      models: ['opaque'],
+    };
+    f.request.mockImplementation(async (r: CloudAccountRequest) => {
+      if (r.operation === 'session')
+        return {
+          success: true,
+          data: {
+            state: 'connected',
+            generation: '1',
+            account: { id: '1', username: 'qa', display_name: 'QA', email: null },
+          },
+        };
+      if (r.operation === 'models') {
+        f.providers = [
+          {
+            ...official,
+            model_settings: {
+              opaque: {
+                openai_api_mode: 'responses',
+                image_input: vision ? 'supported' : 'unsupported',
+              },
+            },
+          },
+        ];
+        return { success: true, data: { status: 'available', quote_semantics: 'x', models: [] } };
+      }
+      return { success: true, data: {} };
+    });
+    const model = { ...official, use_model: 'opaque' };
+    const select = vi.fn();
+    const Current = ({ files }: { files: string[] }) => {
+      const { current_model } = useAionrsModelSelection({ initialModel: model, onSelectModel: select });
+      return (
+        <>
+          <span>{current_model?.use_model}</span>
+          <ManagedImageNotice model={current_model} files={files} />
+        </>
+      );
+    };
+    const catalogs = () => f.request.mock.calls.filter(([r]) => r.operation === 'models');
+    const view = render(host(<Current files={[]} />));
+    await screen.findByText('opaque');
+    expect(catalogs()).toHaveLength(1);
+    now += 30001;
+    vision = false;
+    view.rerender(host(<Current files={['a.jpg']} />));
+    await screen.findByText('conversation.chat.managedTextOnlyImages');
+    expect(catalogs()).toHaveLength(2);
+    view.rerender(host(<Current files={['b.jpg']} />));
+    expect(catalogs()).toHaveLength(2);
+    now += 30001;
+    vision = true;
+    view.rerender(host(<Current files={['c.jpg']} />));
+    await waitFor(() => expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull());
+    expect(catalogs()).toHaveLength(3);
+    expect(catalogs().at(-1)).toEqual([{ operation: 'models', input: { fresh: true } }]);
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
 });
 it('recovers a cold managed choice and checks the catalog on conversation reopen without touching BYOK', async () => {
   let now = 1700000000000;

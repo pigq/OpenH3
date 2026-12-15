@@ -537,7 +537,8 @@
   },
   "chat": {
     "noModelSelected": "Kein Modell für die aktuelle Sitzung ausgewählt, Nachricht kann nicht gesendet werden",
-    "managedTextOnlyImages": "Dieser Cloud-Endpunkt akzeptiert nur Text. OCR kann Text aus dem Bild auslesen, aber das Modell kann das Bild selbst nicht sehen.",
+    "managedTextOnlyImages": "Laut letzter Katalogprüfung ist nur Texteingabe möglich. Gilt das beim Senden noch, kann das Modell das Bild nicht sehen. Lokale OCR kann Text auslesen.",
+    "managedImageAsFile": "Nur PNG, JPEG, WebP und GIF können direkt als Bilder gesendet werden. Bei anderen Bildformaten wird nur der Dateipfad angehängt.",
     "sendMessageTo": "Nachricht an {{model}} senden",
     "processing": "Wird verarbeitet...",
     "quotaExceededTitle": "Modellkontingent erreicht",

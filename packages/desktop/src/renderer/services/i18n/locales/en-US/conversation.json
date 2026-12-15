@@ -537,7 +537,8 @@
   },
   "chat": {
     "noModelSelected": "No model selected for current session, cannot send message",
-    "managedTextOnlyImages": "This cloud endpoint accepts text only. OCR can extract text from the image, but the model can’t see the image itself.",
+    "managedTextOnlyImages": "The last catalog check showed text-only input. If that still applies when you send, the model can’t see the image. Local OCR can extract text.",
+    "managedImageAsFile": "Only PNG, JPEG, WebP and GIF can be sent directly as images. Other image formats are attached as file paths.",
     "sendMessageTo": "Send message to {{model}}",
     "processing": "Processing...",
     "quotaExceededTitle": "Model quota reached",

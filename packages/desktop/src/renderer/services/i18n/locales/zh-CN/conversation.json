@@ -537,7 +537,8 @@
   },
   "chat": {
     "noModelSelected": "当前会话未选择模型，无法发送消息",
-    "managedTextOnlyImages": "当前云端接口只接受文本。可用 OCR 提取图中文字，但模型看不到图片本身。",
+    "managedTextOnlyImages": "上次查询的目录显示此模型仅支持文本。若发送时仍如此，模型看不到图片，可用本地 OCR 提取文字。",
+    "managedImageAsFile": "只有 PNG、JPEG、WebP 和 GIF 可直接作为图片发送。其他图片格式只附带文件路径。",
     "sendMessageTo": "发送消息到 {{model}}",
     "processing": "正在处理中……",
     "quotaExceededTitle": "模型额度已用尽",

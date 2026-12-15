@@ -537,7 +537,8 @@
   },
   "chat": {
     "noModelSelected": "現在のセッションでモデルが選択されていないため、メッセージを送信できません",
-    "managedTextOnlyImages": "現在のクラウド接続ではテキストのみ入力できます。OCR で文字を抽出できますが、モデルは画像自体を認識できません。",
+    "managedTextOnlyImages": "前回の一覧ではテキスト入力のみ対応です。送信時も同じ場合、モデルは画像を見られません。ローカル OCR で文字を抽出できます。",
+    "managedImageAsFile": "画像として直接送信できるのは PNG、JPEG、WebP、GIF です。その他の画像形式はファイルパスのみ添付されます。",
     "sendMessageTo": "{{model}}にメッセージを送信",
     "processing": "処理中……",
     "quotaExceededTitle": "モデルの上限に達しました",

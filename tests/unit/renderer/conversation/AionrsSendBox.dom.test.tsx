@@ -386,6 +386,7 @@ describe('AionrsSendBox', () => {
     const selection = { ...modelSelection, current_model: model };
     const view = render(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
     expect(await screen.findByText('conversation.chat.managedTextOnlyImages')).toBeVisible();
+    expect(mobile.refreshCatalog).toHaveBeenCalledExactlyOnceWith(false);
     expect(sendBoxPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: false, sendDisabled: false }));
     view.rerender(
       <AionrsSendBox
@@ -397,18 +398,54 @@ describe('AionrsSendBox', () => {
       />
     );
     expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull();
+    expect(mobile.refreshCatalog).toHaveBeenCalledTimes(1);
     mobile.files = [];
     mobile.workspaceItems = [{ path: 'folder.jpg', name: 'folder.jpg', isFile: false }];
     view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
     expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull();
+    expect(mobile.refreshCatalog).toHaveBeenCalledTimes(1);
     mobile.workspaceItems = [{ path: 'assets/picture.webp', name: 'picture.webp', isFile: true }];
     view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
     expect(screen.getByText('conversation.chat.managedTextOnlyImages')).toBeVisible();
+    expect(mobile.refreshCatalog).toHaveBeenCalledTimes(2);
     mobile.creationRequest = { source: 'cloud', kind: 'image' } as CreationRequest;
+    mobile.files = ['creative-input.jpg'];
     view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
     expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull();
+    expect(mobile.refreshCatalog).toHaveBeenCalledTimes(2);
     expect(sendMessageInvokeMock).not.toHaveBeenCalled();
   });
+  it.each(['bmp', 'SVG', 'tif', 'tiff', 'avif', 'HEIC'])(
+    'identifies %s pictures as files without blocking the composer',
+    async (ext) => {
+      const selection = {
+        ...modelSelection,
+        current_model: {
+          id: 'managed',
+          name: 'Cloud',
+          platform: 'openai',
+          base_url: '',
+          api_key: '',
+          use_model: 'opaque',
+          managed_by: 'cloud_account',
+          model_settings: { opaque: { image_input: 'supported' as const } },
+        },
+      };
+      mobile.files = ['photo.' + ext];
+      const view = render(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+      expect(await screen.findByText('conversation.chat.managedImageAsFile')).toBeVisible();
+      expect(sendBoxPropsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ disabled: false, sendDisabled: false })
+      );
+      mobile.files = ['photo.' + ext, 'second.gif'];
+      view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+      expect(screen.getByText('conversation.chat.managedImageAsFile')).toBeVisible();
+      mobile.files = ['second.gif'];
+      view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+      expect(screen.queryByText('conversation.chat.managedImageAsFile')).toBeNull();
+      expect(sendMessageInvokeMock).not.toHaveBeenCalled();
+    }
+  );
   it('explains a disabled managed conversation even with an unsent draft, and clears the notice on recovery', async () => {
     draftContentRef.current = 'unsent';
     const view = render(
