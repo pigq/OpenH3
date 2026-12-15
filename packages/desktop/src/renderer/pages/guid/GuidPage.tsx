@@ -15,6 +15,7 @@ import { resolveLocaleKey } from '@/common/utils';
 import type { AssistantDetail } from '@/common/types/agent/assistantTypes';
 
 import { useInputFocusRing } from '@/renderer/hooks/chat/useInputFocusRing';
+import { ManagedImageNotice } from '@/renderer/components/chat/SendBox/ManagedImageNotice';
 import { appendPromptToDraft } from '@/renderer/hooks/chat/useSendBoxDraft';
 import CreationTemplates from './components/CreationTemplates';
 import CreationControls from './Creation/CreationControls';
@@ -859,6 +860,9 @@ const GuidPage: React.FC = () => {
               onSelectAssistant={handleSelectAssistant}
             />
 
+            {!isAiCreationPage && agentSelection.selectedAssistantBackend === 'aionrs' && (
+              <ManagedImageNotice model={modelSelection.current_model} files={displayFilePaths} />
+            )}
             <GuidInputCard
               focusRequestKey={
                 templateFocusKey || (navState?.focusPrefill && navState.prefillPrompt ? location.key : undefined)

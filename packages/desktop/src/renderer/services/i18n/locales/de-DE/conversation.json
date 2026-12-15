@@ -529,6 +529,7 @@
   },
   "chat": {
     "noModelSelected": "Kein Modell für die aktuelle Sitzung ausgewählt, Nachricht kann nicht gesendet werden",
+    "managedTextOnlyImages": "Dieser Cloud-Endpunkt akzeptiert nur Text. OCR kann Text aus dem Bild auslesen, aber das Modell kann das Bild selbst nicht sehen.",
     "sendMessageTo": "Nachricht an {{model}} senden",
     "processing": "Wird verarbeitet...",
     "quotaExceededTitle": "Modellkontingent erreicht",

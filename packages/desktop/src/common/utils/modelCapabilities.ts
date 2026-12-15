@@ -107,6 +107,7 @@ export const hasSpecificModelCapability = (
   if (_platformModel.managed_by === 'cloud_account') {
     if (!_platformModel.models?.includes(modelName)) return false;
     if (type === 'text') return true;
+    if (type === 'vision') return _platformModel.model_settings?.[modelName]?.image_input === 'supported';
     if (type === 'function_calling') return _platformModel.model_settings?.[modelName]?.supports_tools === true;
     return false;
   }

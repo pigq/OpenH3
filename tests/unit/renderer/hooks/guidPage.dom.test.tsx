@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LayoutContext } from '@/renderer/hooks/context/LayoutContext';
 import { COMFY_FAMILIES } from '@/renderer/pages/guid/Creation/comfyDraft';
 import type { ModelCenterEntry } from '@/renderer/pages/guid/Creation/modelCenterEntry';
+import type { ChatFileRef } from '@/common/types/chatFile';
 
 const {
   modelSelectionMock,
@@ -92,7 +93,7 @@ const {
   guidInputMock: {
     input: '',
     setInput: vi.fn(),
-    files: [],
+    files: [] as ChatFileRef[],
     setFiles: vi.fn(),
     dir: '',
     setDir: vi.fn(),
@@ -315,6 +316,8 @@ describe('GuidPage', () => {
     locationMock.key = 'guid-location';
     locationMock.pathname = '/guid';
     guidInputMock.input = '';
+    guidInputMock.files = [];
+    modelSelectionMock.current_model = undefined;
     navigateMock.mockReset();
     swrMock.useSWRMock.mockReturnValue({ data: null });
     capturedGuidActionRowProps.length = 0;
@@ -357,6 +360,36 @@ describe('GuidPage', () => {
         deletable: false,
       },
     ];
+  });
+
+  it('shows the OCR hint only for ordinary Core chats with a managed text-only model and a picture', async () => {
+    const model = {
+      id: 'managed',
+      name: 'Cloud',
+      use_model: 'opaque',
+      managed_by: 'cloud_account',
+      model_settings: { opaque: { image_input: 'unsupported' } },
+    };
+    modelSelectionMock.current_model = model;
+    guidInputMock.files = [{ kind: 'project', pe_id: 'p', relative_path: 'notes/example.jpeg' }];
+    const view = render(<GuidPage />);
+    const hint = 'conversation.chat.managedTextOnlyImages';
+    expect(await screen.findByText(hint)).toBeVisible();
+    guidInputMock.files = [{ kind: 'local', path: 'notes/example.jpg.txt' }];
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    guidInputMock.files = [{ kind: 'local', path: 'notes/example.jpg' }];
+    modelSelectionMock.current_model = { ...model, managed_by: undefined };
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    modelSelectionMock.current_model = model;
+    agentSelectionMock.selectedAssistantBackend = 'claude';
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    agentSelectionMock.selectedAssistantBackend = 'aionrs';
+    locationMock.pathname = '/ai-creation';
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
   });
 
   it('keeps the existing replace contract for ordinary Guid prefills', () => {

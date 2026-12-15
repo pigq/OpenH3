@@ -529,6 +529,7 @@
   },
   "chat": {
     "noModelSelected": "現在のセッションでモデルが選択されていないため、メッセージを送信できません",
+    "managedTextOnlyImages": "現在のクラウド接続ではテキストのみ入力できます。OCR で文字を抽出できますが、モデルは画像自体を認識できません。",
     "sendMessageTo": "{{model}}にメッセージを送信",
     "processing": "処理中……",
     "quotaExceededTitle": "モデルの上限に達しました",

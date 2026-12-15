@@ -529,6 +529,7 @@
   },
   "chat": {
     "noModelSelected": "當前會話未選擇模型，無法發送訊息",
+    "managedTextOnlyImages": "目前的雲端介面只接受文字。可用 OCR 擷取圖中文字，但模型看不到圖片本身。",
     "sendMessageTo": "發送訊息到 {{model}}",
     "processing": "正在處理中……",
     "quotaExceededTitle": "模型額度已用盡",

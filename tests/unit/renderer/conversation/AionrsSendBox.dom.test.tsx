@@ -6,6 +6,8 @@ import { BackendHttpError } from '@/common/adapter/httpBridge';
 import AionrsSendBox from '@/renderer/pages/conversation/platforms/aionrs/AionrsSendBox';
 import type { AionrsModelSelection } from '@/renderer/pages/conversation/platforms/aionrs/useAionrsModelSelection';
 import type { IProvider } from '@/common/config/storage';
+import type { CreationRequest } from '@/common/chat/document/creation/creation';
+import type { FileOrFolderItem } from '@/renderer/utils/file/fileTypes';
 import type { TeamSendBoxRuntime } from '@/renderer/pages/team/components/teamSendRuntime';
 import { resetGuidDraft, useGuidDraft } from '@/renderer/pages/guid/hooks/useGuidDraft';
 import {
@@ -15,7 +17,13 @@ import {
 import { templateSnapshotFixture } from '../../contentCatalog/galleryFixture';
 const bindComfy = vi.fn().mockResolvedValue({ ok: true });
 const requestInstall = vi.fn();
-const mobile = vi.hoisted(() => ({ enabled: false, refreshCatalog: vi.fn() }));
+const mobile = vi.hoisted(() => ({
+  enabled: false,
+  refreshCatalog: vi.fn(),
+  files: [] as string[],
+  workspaceItems: [] as (string | FileOrFolderItem)[],
+  creationRequest: undefined as CreationRequest | undefined,
+}));
 vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/Provider', () => ({
   useOptionalCloudAccount: () => ({ refreshCatalog: mobile.refreshCatalog }),
 }));
@@ -188,6 +196,7 @@ vi.mock('@/renderer/hooks/agent/useAcpConfigOptions', () => ({
 }));
 vi.mock('@/renderer/hooks/context/ConversationContext', () => ({
   useConversationContextSafe: () => ({
+    creationRequest: mobile.creationRequest,
     loadedSkills: [],
     loadedMcpStatuses: [],
   }),
@@ -203,8 +212,8 @@ vi.mock('@/renderer/hooks/chat/useAutoTitle', () => ({
 vi.mock('@/renderer/hooks/chat/useSendBoxDraft', () => ({
   getSendBoxDraftHook: () => () => ({
     data: {
-      atPath: [],
-      uploadFile: [],
+      atPath: mobile.workspaceItems,
+      uploadFile: mobile.files,
       content: draftContentRef.current,
     },
     mutate: draftMutateMock,
@@ -352,12 +361,53 @@ describe('AionrsSendBox', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mobile.enabled = false;
+    mobile.files = [];
+    mobile.workspaceItems = [];
+    mobile.creationRequest = undefined;
     ensureConversationRuntimeMock.mockResolvedValue({ recovered: false, config_options: [], runtime: null });
     useTeamPermissionMock.mockReturnValue(null);
     draftContentRef.current = '';
     runtimeViewIsProcessingRef.current = false;
     sessionStorage.clear();
     requestInstall.mockReset().mockResolvedValue({ id: 'install-1', state: 'running' });
+  });
+  it('shows a text-only model hint for selected images and removes it for verified image input or media creation', async () => {
+    mobile.files = ['photo.PNG'];
+    const model = {
+      id: 'managed',
+      name: 'Cloud',
+      platform: 'openai',
+      base_url: '',
+      api_key: '',
+      use_model: 'opaque',
+      managed_by: 'cloud_account',
+      model_settings: { opaque: { image_input: 'unsupported' as const } },
+    };
+    const selection = { ...modelSelection, current_model: model };
+    const view = render(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+    expect(await screen.findByText('conversation.chat.managedTextOnlyImages')).toBeVisible();
+    expect(sendBoxPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: false, sendDisabled: false }));
+    view.rerender(
+      <AionrsSendBox
+        conversation_id='conv-1'
+        modelSelection={{
+          ...selection,
+          current_model: { ...model, model_settings: { opaque: { image_input: 'supported' } } },
+        }}
+      />
+    );
+    expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull();
+    mobile.files = [];
+    mobile.workspaceItems = [{ path: 'folder.jpg', name: 'folder.jpg', isFile: false }];
+    view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+    expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull();
+    mobile.workspaceItems = [{ path: 'assets/picture.webp', name: 'picture.webp', isFile: true }];
+    view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+    expect(screen.getByText('conversation.chat.managedTextOnlyImages')).toBeVisible();
+    mobile.creationRequest = { source: 'cloud', kind: 'image' } as CreationRequest;
+    view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={selection} />);
+    expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull();
+    expect(sendMessageInvokeMock).not.toHaveBeenCalled();
   });
   it('explains a disabled managed conversation even with an unsent draft, and clears the notice on recovery', async () => {
     draftContentRef.current = 'unsent';

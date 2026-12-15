@@ -547,6 +547,7 @@ export type I18nKey =
   | 'conversation.chat.apiErrorSwitchFailed'
   | 'conversation.chat.apiErrorSwitched'
   | 'conversation.chat.confirmationLoadError'
+  | 'conversation.chat.managedTextOnlyImages'
   | 'conversation.chat.noModelSelected'
   | 'conversation.chat.processing'
   | 'conversation.chat.quotaExceededBody'

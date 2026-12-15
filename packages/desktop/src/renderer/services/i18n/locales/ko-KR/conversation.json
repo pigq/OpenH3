@@ -529,6 +529,7 @@
   },
   "chat": {
     "noModelSelected": "현재 세션에 선택된 모델이 없어 메시지를 보낼 수 없습니다",
+    "managedTextOnlyImages": "현재 클라우드 연결은 텍스트만 받습니다. OCR로 이미지의 글자를 추출할 수 있지만 모델은 이미지 자체를 볼 수 없습니다.",
     "sendMessageTo": "{{model}}에게 메시지 보내기",
     "processing": "처리 중...",
     "quotaExceededTitle": "모델 할당량 도달",

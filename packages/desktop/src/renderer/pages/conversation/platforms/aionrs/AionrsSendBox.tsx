@@ -63,6 +63,7 @@ import { allSupportedExts } from '@/renderer/services/FileService';
 import { iconColors } from '@/renderer/styles/colors';
 import type { SessionRef } from '@/common/adapter/ipcBridge';
 import CrossSessionDisabledBanner from '@/renderer/components/chat/CrossSessionDisabledBanner';
+import { ManagedImageNotice } from '@/renderer/components/chat/SendBox/ManagedImageNotice';
 import { useCrossSessionMessageEnabled } from '@/renderer/hooks/chat/useCrossSessionMessageEnabled';
 import { emitter, useAddEventListener } from '@/renderer/utils/emitter';
 import { type ChatFileRef, isChatFileRef, uploadFileRef } from '@/common/types/chatFile';
@@ -937,6 +938,9 @@ const AionrsSendBox: React.FC<{
         onRetryStart={teamRuntime?.onRetryStart ? () => void teamRuntime.onRetryStart?.() : undefined}
       />
       <CrossSessionDisabledBanner />
+      {!conversationContext?.creationRequest && (
+        <ManagedImageNotice model={current_model} files={uploadFile} workspaceItems={atPath} />
+      )}
       {managedBlock && (
         <div role='status' className='flex items-center gap-8px mb-8px px-8px text-12px text-t-secondary'>
           <span className='flex-1'>

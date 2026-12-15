@@ -535,6 +535,7 @@
   },
   "chat": {
     "noModelSelected": "Nenhum modelo selecionado para a sessão atual, impossível enviar mensagem",
+    "managedTextOnlyImages": "Esta conexão com a nuvem aceita apenas texto. O OCR pode extrair o texto da imagem, mas o modelo não consegue ver a imagem em si.",
     "sendMessageTo": "Enviar mensagem para {{model}}",
     "processing": "Processando...",
     "quotaExceededTitle": "Cota do modelo alcançada",

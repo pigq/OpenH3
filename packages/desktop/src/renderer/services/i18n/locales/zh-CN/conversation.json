@@ -529,6 +529,7 @@
   },
   "chat": {
     "noModelSelected": "当前会话未选择模型，无法发送消息",
+    "managedTextOnlyImages": "当前云端接口只接受文本。可用 OCR 提取图中文字，但模型看不到图片本身。",
     "sendMessageTo": "发送消息到 {{model}}",
     "processing": "正在处理中……",
     "quotaExceededTitle": "模型额度已用尽",

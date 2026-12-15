@@ -514,6 +514,7 @@
   },
   "chat": {
     "noModelSelected": "Mevcut oturum için model seçilmedi, mesaj gönderilemiyor",
+    "managedTextOnlyImages": "Bu bulut bağlantısı yalnızca metin kabul eder. OCR, görseldeki metni çıkarabilir ancak model görselin kendisini göremez.",
     "sendMessageTo": "{{model}} modeline mesaj gönder",
     "processing": "İşleniyor...",
     "quotaExceededTitle": "Model kotasına ulaşıldı",

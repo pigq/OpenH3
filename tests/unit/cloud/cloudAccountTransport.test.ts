@@ -166,6 +166,9 @@ describe('native account transport', () => {
       model_settings: { 'gpt-4o': { supports_tools: false }, 'plain-id': { supports_tools: true } },
     } as unknown as IProvider;
     expect(hasSpecificModelCapability(official, 'gpt-4o', 'vision')).toBe(false);
+    const imageModel = { ...official, model_settings: { 'plain-id': { image_input: 'supported' as const } } };
+    expect(hasSpecificModelCapability(imageModel, 'plain-id', 'vision')).toBe(true);
+    expect(hasSpecificModelCapability(imageModel, 'unverified', 'vision')).toBe(false);
     expect(hasSpecificModelCapability(official, 'gpt-4o', 'function_calling')).toBe(false);
     expect(hasSpecificModelCapability(official, 'plain-id', 'function_calling')).toBe(true);
     expect(hasSpecificModelCapability(official, 'unverified', 'text')).toBe(false);
