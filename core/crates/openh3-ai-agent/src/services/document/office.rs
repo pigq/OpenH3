@@ -124,11 +124,11 @@ fn sheet(book: &mut Xlsx<Cursor<&[u8]>>, name: &str, out: &Report<'_>) -> Extrac
         rows.push('=');
         if let Some(formula) = cell.formula {
             match formula {
-                XlsxFormulaMetadata::Normal { formula } => rows.push_str(&formula),
+                XlsxFormulaMetadata::Normal { formula } => push_field(&mut rows, &formula),
                 XlsxFormulaMetadata::Shared {
                     formula, shared_index, ..
                 } => {
-                    rows.push_str(&formula);
+                    push_field(&mut rows, &formula);
                     rows.push_str(&format!(" [shared={shared_index}]"));
                 }
                 XlsxFormulaMetadata::SharedDerived { shared_index } => {
@@ -138,13 +138,13 @@ fn sheet(book: &mut Xlsx<Cursor<&[u8]>>, name: &str, out: &Report<'_>) -> Extrac
             }
             if has_value {
                 rows.push_str(" [cached=");
-                rows.push_str(&value);
+                push_field(&mut rows, &value);
                 rows.push(']');
             } else {
                 rows.push_str(" [no cached value]");
             }
         } else {
-            rows.push_str(&value);
+            push_field(&mut rows, &value);
         }
         if rows.len() >= OUTPUT_LIMIT {
             if skip == 0 {
@@ -163,6 +163,20 @@ fn sheet(book: &mut Xlsx<Cursor<&[u8]>>, name: &str, out: &Report<'_>) -> Extrac
         rows.drain(..offset);
     }
     Ok(rows)
+}
+
+// Keep row and cell delimiters unambiguous, including in the offset used to
+// resume a large sheet. Literal backslashes must be distinguishable too.
+fn push_field(rows: &mut String, field: &str) {
+    for c in field.chars() {
+        match c {
+            '\\' => rows.push_str(r"\\"),
+            '\r' => rows.push_str(r"\r"),
+            '\n' => rows.push_str(r"\n"),
+            '\t' => rows.push_str(r"\t"),
+            _ => rows.push(c),
+        }
+    }
 }
 
 fn column(mut index: u32) -> String {

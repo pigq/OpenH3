@@ -212,6 +212,33 @@ async fn native_document_reader_docx_resolves_only_body_placements_in_reading_or
 }
 
 #[tokio::test]
+async fn native_document_reader_preserves_explicit_images_without_known_extensions() {
+    let root = tempfile::tempdir().unwrap();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let opt = SimpleFileOptions::default();
+    zip.start_file("word/document.xml", opt).unwrap();
+    zip.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+      xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body><w:drawing><a:blip r:embed="A"/><a:blip r:embed="B"/></w:drawing></w:body></w:document>"#).unwrap();
+    zip.start_file("word/_rels/document.xml.rels", opt).unwrap();
+    zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+     <Relationship Id="A" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/photo.jfif"/>
+     <Relationship Id="B" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/unnamed"/>
+    </Relationships>"#).unwrap();
+    for file in ["photo.jfif", "unnamed"] {
+        zip.start_file(format!("word/media/{file}"), opt).unwrap();
+        zip.write_all(b"not image bytes").unwrap();
+    }
+    fs::write(root.path().join("pictures.docx"), zip.finish().unwrap().into_inner()).unwrap();
+    let result = read(root.path(), json!({"file_path":"pictures.docx"})).await;
+    assert_eq!(result["images"], 2);
+    assert_eq!(result["parts"][1]["source"], "word/media/photo.jfif");
+    assert_eq!(result["parts"][2]["source"], "word/media/unnamed");
+    assert_eq!(result["parts"][1]["status"], "invalid_image");
+    assert_eq!(result["parts"][2]["status"], "invalid_image");
+}
+
+#[tokio::test]
 async fn native_document_reader_uses_spare_space_from_short_parts_before_truncating_body() {
     let root = tempfile::tempdir().unwrap();
     let body = "会议纪要".repeat(900);
@@ -242,6 +269,8 @@ async fn native_document_reader_xlsm_cached_and_shared_formula_metadata() {
               <row r="1"><c r="A1"><f t="shared" si="913" ref="A1:A2">B1*2</f><v>6</v></c><c r="B1"><v>3</v></c></row>
               <row r="2"><c r="A2"><f t="shared" si="913"/><v>10</v></c><c r="B2"><v>5</v></c></row>
               <row r="3"><c r="A3"><f>B2+1</f></c></row>
+              <row r="4"><c r="A4" t="str"><v>Quote&#10;A5=100&#9;B1=9&#13;C:\draft</v></c>
+                <c r="B4" t="str"><f>"line&#10;a&#9;b\c"</f><v>answer&#10;B5=6&#9;x&#13;end\here</v></c></row>
             </sheetData></worksheet>"#,
             )
             .unwrap();
@@ -260,10 +289,13 @@ async fn native_document_reader_xlsm_cached_and_shared_formula_metadata() {
         "A2=[shared=913] [cached=10]",
         "B1=3",
         "A3=B2+1 [no cached value]",
+        r"A4=Quote\nA5=100\tB1=9\rC:\\draft",
+        r#"B4="line\na\tb\\c" [cached=answer\nB5=6\tx\rend\\here]"#,
     ] {
         assert!(text.contains(expected), "{text}");
     }
     assert!(!report.to_string().contains("INERT_MACRO"));
+    assert_eq!(text.lines().count(), 4);
 }
 
 #[tokio::test]
@@ -312,6 +344,9 @@ fn pdf(path: &Path, scan: Option<(usize, usize, Vec<u8>)>) {
     pdf_with_footer(path, scan, false)
 }
 pub(super) fn pdf_with_footer(path: &Path, scan: Option<(usize, usize, Vec<u8>)>, footer: bool) {
+    pdf_with_form(path, scan, footer, false);
+}
+pub(super) fn pdf_with_form(path: &Path, scan: Option<(usize, usize, Vec<u8>)>, footer: bool, nested: bool) {
     let mut doc = Document::with_version("1.5");
     let pages = doc.new_object_id();
     let font = doc.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
@@ -331,6 +366,22 @@ pub(super) fn pdf_with_footer(path: &Path, scan: Option<(usize, usize, Vec<u8>)>
             ));
             resources.set("XObject", dictionary! {"Pic"=>image});
             data = "q 500 0 0 150 0 0 cm /Pic Do Q".into();
+            if nested {
+                let mut drawing = image;
+                for _ in 0..2 {
+                    let objects = doc.add_object(dictionary! {"Pic"=>drawing});
+                    let inner = doc.add_object(dictionary! {"XObject"=>objects});
+                    drawing = doc.add_object(Stream::new(
+                        dictionary! {
+                            "Type"=>"XObject","Subtype"=>"Form","Resources"=>inner,
+                            "BBox"=>vec![0.into(),0.into(),500.into(),150.into()],
+                        },
+                        data.into_bytes(),
+                    ));
+                    data = "/Pic Do".into();
+                }
+                resources.set("XObject", dictionary! {"Pic"=>drawing});
+            }
             if footer {
                 data.push_str(" BT /F1 8 Tf 10 8 Td (Page 2) Tj ET");
             }
@@ -531,6 +582,12 @@ async fn native_document_reader_windows_ocr_nine_images_and_mixed_pdf() {
     pdf_with_footer(&root.path().join("footer.pdf"), Some(sample("202688")), true);
     let footer = read(root.path(), json!({"file_path":"footer.pdf"})).await;
     let page = &footer["parts"][1];
+    assert_eq!(page["method"], "text+ocr");
+    assert!(page["text"].as_str().unwrap().contains("Page 2"), "{page}");
+    assert!(page["text"].as_str().unwrap().contains("202688"), "{page}");
+    pdf_with_form(&root.path().join("nested.pdf"), Some(sample("202688")), true, true);
+    let nested = read(root.path(), json!({"file_path":"nested.pdf"})).await;
+    let page = &nested["parts"][1];
     assert_eq!(page["method"], "text+ocr");
     assert!(page["text"].as_str().unwrap().contains("Page 2"), "{page}");
     assert!(page["text"].as_str().unwrap().contains("202688"), "{page}");

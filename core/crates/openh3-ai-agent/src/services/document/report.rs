@@ -253,18 +253,20 @@ mod tests {
 
     #[test]
     fn native_document_reader_unavailable_local_ocr_is_explicit_and_preserves_page_text() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("scan.pdf");
-        super::super::tests::pdf_with_footer(&path, Some((500, 150, vec![255; 500 * 150])), true);
-        let req: Request = serde_json::from_value(json!({"file_path":"scan.pdf"})).unwrap();
-        let mut out = Report::new(&req, "pdf", CancellationToken::new(), Progress::default());
-        out.recognizer = Some(Err("ocr_unavailable"));
-        assert_eq!(out.image(b"BM"), Err("ocr_unavailable"));
-        super::super::pdf::read(&std::fs::read(path).unwrap(), &mut out).unwrap();
-        let report: Value = serde_json::from_str(&out.finish().unwrap()).unwrap();
-        assert_eq!(report["parts"][0]["status"], "ok");
-        assert_eq!(report["parts"][1]["text"], "Page 2");
-        assert_eq!(report["parts"][1]["status"], "partial");
-        assert_eq!(report["parts"][1]["ocr_status"], "ocr_unavailable");
+        for nested in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("scan.pdf");
+            super::super::tests::pdf_with_form(&path, Some((500, 150, vec![255; 500 * 150])), true, nested);
+            let req: Request = serde_json::from_value(json!({"file_path":"scan.pdf"})).unwrap();
+            let mut out = Report::new(&req, "pdf", CancellationToken::new(), Progress::default());
+            out.recognizer = Some(Err("ocr_unavailable"));
+            assert_eq!(out.image(b"BM"), Err("ocr_unavailable"));
+            super::super::pdf::read(&std::fs::read(path).unwrap(), &mut out).unwrap();
+            let report: Value = serde_json::from_str(&out.finish().unwrap()).unwrap();
+            assert_eq!(report["parts"][0]["status"], "ok");
+            assert_eq!(report["parts"][1]["text"], "Page 2");
+            assert_eq!(report["parts"][1]["status"], "partial");
+            assert_eq!(report["parts"][1]["ocr_status"], "ocr_unavailable");
+        }
     }
 }

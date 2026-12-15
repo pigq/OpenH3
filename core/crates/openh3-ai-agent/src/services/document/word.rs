@@ -114,7 +114,9 @@ fn relationships(xml: &[u8]) -> Extract<HashMap<String, std::sync::Arc<str>>> {
                 }
                 let target = parts.join("/");
                 let id = attribute(&e, "Id")?;
-                if !id.is_empty() && image_name(&target) {
+                // The relationship supplies the media type even for extensionless
+                // parts. The decoder validates raster bytes before starting OCR.
+                if !id.is_empty() && !target.is_empty() {
                     if map.len() >= MAX_REFS {
                         return Err(LIMIT);
                     }
