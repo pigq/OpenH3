@@ -1306,12 +1306,14 @@ const handleAppReady = async (): Promise<void> => {
 };
 
 // ============ Protocol Registration ============
-// Register the OpenH3 scheme and retain the old scheme for existing links.
-for (const scheme of [PROTOCOL_SCHEME, LEGACY_PROTOCOL_SCHEME]) {
-  if (process.defaultApp) {
-    app.setAsDefaultProtocolClient(scheme, process.execPath, [path.resolve(process.argv[1])]);
-  } else {
-    app.setAsDefaultProtocolClient(scheme);
+// Isolated acceptance builds must not replace the user's desktop link handlers.
+if (!isE2ETestMode) {
+  for (const scheme of [PROTOCOL_SCHEME, LEGACY_PROTOCOL_SCHEME]) {
+    if (process.defaultApp) {
+      app.setAsDefaultProtocolClient(scheme, process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+      app.setAsDefaultProtocolClient(scheme);
+    }
   }
 }
 
