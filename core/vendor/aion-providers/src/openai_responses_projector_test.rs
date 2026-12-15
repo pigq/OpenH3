@@ -65,6 +65,45 @@ mod tests {
     }
 
     #[test]
+    fn reused_tool_ids_cannot_borrow_outputs_from_other_rounds() {
+        let call = || {
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "reused".into(),
+                    name: "Write".into(),
+                    input: json!({}),
+                    extra: None,
+                }],
+            )
+        };
+        let reply = |value: &str| {
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "reused".into(),
+                    content: value.into(),
+                    is_error: value == "unknown",
+                }],
+            )
+        };
+        let history = [
+            reply("orphan"),
+            call(),
+            reply("saved"),
+            call(),
+            reply("unknown"),
+            call(),
+        ];
+        let wire = project_input(&history, &ProviderCompat::openai_defaults());
+        assert_eq!(wire.len(), 4, "{wire:?}");
+        assert_eq!(wire[0]["call_id"], "reused");
+        assert_eq!(wire[1]["output"], "saved");
+        assert_eq!(wire[2]["call_id"], "reused");
+        assert_eq!(wire[3]["output"], "unknown");
+    }
+
+    #[test]
     fn replays_reasoning_function_call_and_function_output_items() {
         let reasoning = json!({
             "id": "rs_1",

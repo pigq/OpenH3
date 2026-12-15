@@ -129,6 +129,10 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                 }
             }
             Role::Assistant => {
+                // A provider can reuse a call ID even on the next request.
+                available_tool_call_ids.clear();
+                dropped_ids.clear();
+                generated_tool_call_ids.clear();
                 let mut msg_json = json!({ "role": "assistant" });
 
                 // Preserve only reasoning content that belongs to this
@@ -327,50 +331,32 @@ fn strip_patterns_from_text(text: &str, compat: &ProviderCompat) -> String {
     }
 }
 
-/// Deduplicate tool results: keep last occurrence of each tool_call_id.
+/// Provider call IDs may recur in later rounds. Keep only the last
+/// result of each ID within its own contiguous batch of tool responses.
 fn dedup_tool_results(messages: &mut Vec<Value>) {
-    // Find the last index of each tool_call_id
-    let mut last_index: HashMap<String, usize> = HashMap::new();
-    for (i, msg) in messages.iter().enumerate() {
-        if msg["role"].as_str() == Some("tool")
-            && let Some(id) = msg["tool_call_id"].as_str()
-        {
-            last_index.insert(id.to_string(), i);
+    let mut seen = HashSet::new();
+    messages.reverse();
+    messages.retain(|msg| {
+        if msg["role"] != "tool" {
+            seen.clear();
+            return true;
         }
-    }
-
-    // Keep only the last occurrence
-    let mut seen: HashMap<String, bool> = HashMap::new();
-    let mut to_remove = Vec::new();
-    for (i, msg) in messages.iter().enumerate() {
-        if msg["role"].as_str() == Some("tool")
-            && let Some(id) = msg["tool_call_id"].as_str()
-            && let Some(&last_i) = last_index.get(id)
-        {
-            if i != last_i && !seen.contains_key(id) {
-                to_remove.push(i);
-            }
-            if i == last_i {
-                seen.insert(id.to_string(), true);
-            }
-        }
-    }
-
-    // Remove in reverse order to preserve indices
-    for i in to_remove.into_iter().rev() {
-        messages.remove(i);
-    }
+        msg["tool_call_id"].as_str().is_none_or(|id| seen.insert(id.to_owned()))
+    });
+    messages.reverse();
 }
 
-/// Remove tool_call entries from assistant messages that have no corresponding tool result.
+/// Only the results following this assistant message can answer its calls.
 fn clean_orphaned_tool_calls(messages: &mut [Value], retain_empty_name_tool_calls: bool) {
-    let answered_ids: HashSet<String> = messages
-        .iter()
-        .filter(|m| m["role"].as_str() == Some("tool"))
-        .filter_map(|m| m["tool_call_id"].as_str().map(String::from))
-        .collect();
+    let mut answered_ids = HashSet::new();
+    for msg in messages.iter_mut().rev() {
+        if msg["role"] == "tool" {
+            if let Some(id) = msg["tool_call_id"].as_str() {
+                answered_ids.insert(id.to_owned());
+            }
+            continue;
+        }
 
-    for msg in messages.iter_mut() {
         if msg["role"].as_str() == Some("assistant")
             && let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut)
         {
@@ -387,6 +373,7 @@ fn clean_orphaned_tool_calls(messages: &mut [Value], retain_empty_name_tool_call
                 }
             }
         }
+        answered_ids.clear();
     }
 }
 
