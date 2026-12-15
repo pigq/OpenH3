@@ -349,6 +349,11 @@ pub(crate) async fn execute_tool_calls_with_progress(
             continue;
         };
 
+        // Auto-approved tools can complete entirely within one poll. Let
+        // the host's biased select observe Stop before the next approval
+        // decision or dispatch, while that call is still marked unstarted.
+        tokio::task::yield_now().await;
+
         let tool = registry.get(name);
         let category = tool.map(|t| t.category()).unwrap_or(ToolCategory::Exec);
         let description = tool.map(|t| t.describe(input)).unwrap_or_default();

@@ -1077,6 +1077,36 @@ mod tests_compact {
         }
 
         #[tokio::test]
+        async fn stop_signalled_by_a_synchronous_auto_approved_write_prevents_the_next_dispatch() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                finish: true,
+                ..Default::default()
+            });
+            batch.approvals.set_mode(aion_protocol::commands::SessionMode::Yolo);
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            // Match the host's cancellation priority. All tool futures are
+            // immediately ready, and the first write signals Stop inline.
+            tokio::select! {
+                biased;
+                _ = batch.first_returned.notified() => {}
+                result = agent.run("write parts", "msg") => panic!("ran past Stop: {result:?}"),
+            }
+            agent.abort_current_turn("canceled by user");
+            assert_eq!(*batch.writes.lock().unwrap(), ["first"]);
+            assert_eq!(batch.requests.lock().unwrap().len(), 1);
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            assert!(matches!(&saved.messages[2].content[0], ContentBlock::ToolResult {
+                tool_use_id, is_error:false, content
+            } if tool_use_id == "first" && content == "saved first"));
+            for result in &saved.messages[2].content[1..] {
+                assert!(matches!(result, ContentBlock::ToolResult { is_error:true, content, .. }
+                    if content.contains("not started")));
+            }
+            assert_eq!(saved.messages[3].content.len(), 1);
+        }
+
+        #[tokio::test]
         async fn cancellation_preserves_completed_calls_and_marks_only_in_flight_unknown() {
             let dir = tempdir().unwrap();
             let batch = Arc::new(Batch::default());
