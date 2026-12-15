@@ -21,6 +21,15 @@ pub struct ManagedStreamFailure {
 }
 
 impl ManagedStreamFailure {
+    pub(crate) fn into_provider_error(self) -> ProviderError {
+        let mut detail = format!("{MANAGED_STREAM}{} kind={}", self.stage, self.kind);
+        if let Some(id) = self.request_id {
+            detail.push_str(" request_id=");
+            detail.push_str(&id);
+        }
+        ProviderError::Parse(detail)
+    }
+
     /// Validate the entire event, including optional gateway correlation.
     pub fn parse(event: &str) -> Option<Self> {
         let detail = event.strip_prefix("SSE parse error: ")?.strip_prefix(MANAGED_STREAM)?;
@@ -164,7 +173,7 @@ pub(crate) fn provider_error_from_json_body(body: &Value, body_bytes: &[u8]) -> 
     }
 }
 
-fn json_http_status_code(value: &Value) -> Option<u16> {
+pub(crate) fn json_http_status_code(value: &Value) -> Option<u16> {
     value
         .as_u64()
         .and_then(|status| u16::try_from(status).ok())

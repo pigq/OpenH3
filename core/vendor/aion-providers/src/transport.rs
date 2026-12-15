@@ -6,6 +6,7 @@ use futures::StreamExt;
 use reqwest::ResponseBuilderExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::bedrock::BedrockTransportState;
 use crate::error::{MANAGED_REJECTION, ProviderError, gateway_request_id, provider_error_from_json_body};
@@ -24,10 +25,23 @@ use crate::stream_runner::RetryPolicy;
 use crate::vertex::VertexTransportState;
 
 const MAX_JSON_ERROR_INSPECTION_BYTES: usize = 64 * 1024;
+// One clock spans admission, first output, generation and byte-exact reconnects.
+// The gateway owns the 300s inference limit. Allow one heartbeat plus 10s for transit.
+pub(crate) const MANAGED_REQUEST_LIMIT: Duration = Duration::from_secs(330);
 
 /// Private response marker: never selected by upstream payload or headers.
 #[derive(Clone, Copy)]
-pub(crate) struct ManagedResponse;
+pub(crate) struct ManagedResponse {
+    pub(crate) deadline: Instant,
+}
+
+pub(crate) fn managed_request_id(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-oneapi-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| gateway_request_id(id))
+        .map(str::to_owned)
+}
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,9 +108,7 @@ impl OpenAiTransport {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .connect_timeout(std::time::Duration::from_secs(15))
-            // Per-read idle timeout, not a total generation deadline.
-            .read_timeout(std::time::Duration::from_secs(120))
+            .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|_| ProviderError::Api {
                 status: 400,
@@ -156,7 +168,6 @@ impl OpenAiTransport {
                     {
                         response.extensions_mut().insert(resume);
                     }
-                    response.extensions_mut().insert(ManagedResponse);
                     response
                 })
                 .map_err(ProviderError::managed);
@@ -385,13 +396,15 @@ async fn send_managed_request(
     builder: reqwest::RequestBuilder,
     tool_wire_shape: ResolvedToolWireShape,
 ) -> Result<reqwest::Response, ProviderError> {
-    let retries = ManagedInitialRetry::new();
-    tokio::time::timeout_at(
-        retries.deadline(),
-        send_managed_request_with_retry(builder, tool_wire_shape, retries),
+    let deadline = Instant::now() + MANAGED_REQUEST_LIMIT;
+    let mut response = tokio::time::timeout_at(
+        deadline,
+        send_managed_request_with_retry(builder, tool_wire_shape, ManagedInitialRetry::new()),
     )
     .await
-    .unwrap_or_else(|_| Err(map_common_status(408, String::new(), tool_wire_shape)))
+    .map_err(|_| map_common_status(408, String::new(), tool_wire_shape))??;
+    response.extensions_mut().insert(ManagedResponse { deadline });
+    Ok(response)
 }
 
 /// Each repair removes a different piece of optional provider metadata.
@@ -476,10 +489,12 @@ async fn send_managed_request_with_retry(
     let mut prior_repair = None;
     loop {
         let next_builder = builder.try_clone();
+        let mut request_id = None;
         let (mut failure, retry_after, gateway_exhausted) = match builder.send().await {
             Ok(response) => {
                 let status = response.status().as_u16();
                 let retry_after = managed_retry_after(response.headers());
+                request_id = managed_request_id(response.headers());
                 if response.status().is_success() {
                     // Header success can still contain a canonical JSON error. Keep its
                     // inspection inside this same budget, before any stream is exposed.
@@ -497,12 +512,6 @@ async fn send_managed_request_with_retry(
                             .get("x-openh3-failover")
                             .is_some_and(|value| value == "exhausted");
                     if status == 400 {
-                        let request_id = response
-                            .headers()
-                            .get("x-oneapi-request-id")
-                            .and_then(|v| v.to_str().ok())
-                            .filter(|id| gateway_request_id(id))
-                            .map(str::to_owned);
                         // Only repair before a stream is exposed. Charge every corrected
                         // request to the same finite budget as 429 and transient errors.
                         if !retried_gateway_exhaustion
@@ -555,8 +564,20 @@ async fn send_managed_request_with_retry(
                     )
                 }
             }
+            // Once a POST may have reached the gateway, losing the headers is
+            // ambiguous. Only an actual connect failure precedes submission.
+            Err(error) if !error.is_connect() && !is_managed_transport_configuration_error(&error) => {
+                return Err(ProviderError::Http(error));
+            }
             Err(error) => (ProviderError::Http(error), None, false),
         };
+        // Never accept correlation or account error text from an upstream body.
+        let diagnostic = request_id.map(|id| format!("{MANAGED_REJECTION}{id}"));
+        match &mut failure {
+            ProviderError::Api { message, .. } => *message = diagnostic.unwrap_or_default(),
+            ProviderError::RateLimited { body, .. } => *body = diagnostic,
+            _ => {}
+        }
         let retryable = match &failure {
             ProviderError::Api { status, .. } => is_retryable_managed_status(*status),
             ProviderError::RateLimited { .. } => true,

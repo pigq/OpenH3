@@ -13,6 +13,67 @@ mod tests {
 
     use crate::test_support::SharedLogWriter;
 
+    #[tokio::test(start_paused = true)]
+    async fn managed_heartbeat_neither_emits_content_nor_resets_the_absolute_deadline() {
+        use crate::error::ManagedStreamFailure;
+        use crate::transport::MANAGED_REQUEST_LIMIT;
+        use bytes::Bytes;
+        use futures::stream;
+        use tokio::time::{Duration, Instant, advance, sleep};
+
+        for decoder in [
+            StreamDecoder::OpenAiSseLine { auto_tool_id: false },
+            StreamDecoder::OpenAiResponsesSse,
+        ] {
+            for complete in [true, false] {
+                let started = Instant::now();
+                // Include time spent waiting for headers in the same request.
+                advance(Duration::from_secs(45)).await;
+                let chunks = stream::unfold(0, move |n| async move {
+                    sleep(Duration::from_secs(20)).await;
+                    let frame = if complete && n == 12 {
+                        match decoder {
+                            StreamDecoder::OpenAiSseLine { .. } => {
+                                "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                            }
+                            _ => {
+                                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"
+                            }
+                        }
+                    } else {
+                        ": ping\r\n\r\n"
+                    };
+                    Some((Ok::<_, std::io::Error>(Bytes::from_static(frame.as_bytes())), n + 1))
+                });
+                let mut response = reqwest::Response::from(
+                    http::Response::builder()
+                        .body(reqwest::Body::wrap_stream(chunks))
+                        .unwrap(),
+                );
+                response.extensions_mut().insert(ManagedResponse {
+                    deadline: started + MANAGED_REQUEST_LIMIT,
+                });
+                let (tx, mut rx) = mpsc::channel(4);
+                let outcome = decoder.process(response, &tx).await;
+                if complete {
+                    assert!(started.elapsed() >= Duration::from_secs(305));
+                    assert!(matches!(outcome, StreamOutcome::Ok));
+                    assert!(matches!(rx.try_recv(), Ok(LlmEvent::TextDelta(delta)) if delta == "answer"));
+                    assert!(matches!(rx.try_recv(), Ok(LlmEvent::Done { .. })));
+                } else {
+                    assert!(started.elapsed() >= Duration::from_secs(330));
+                    assert!(started.elapsed() < Duration::from_secs(331));
+                    let StreamOutcome::FailedEmpty(error) = outcome else {
+                        panic!("{outcome:?}")
+                    };
+                    let detail = ManagedStreamFailure::parse(&error.to_string()).unwrap();
+                    assert_eq!((detail.stage, detail.kind), ("awaiting_output", "timeout"));
+                }
+                assert!(rx.try_recv().is_err());
+            }
+        }
+    }
+
     fn aws_event_message(payload: &[u8]) -> Vec<u8> {
         let total_len = 12 + payload.len() + 4;
         let mut message = Vec::with_capacity(total_len);

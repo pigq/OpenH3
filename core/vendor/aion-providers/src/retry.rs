@@ -14,7 +14,8 @@ const MAX_MANAGED_INITIAL_RETRIES: u32 = 5;
 const MAX_MANAGED_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_MANAGED_RETRY_WAIT: Duration = Duration::from_secs(120);
 
-/// One budget for all failures before a managed response starts streaming.
+/// How long rejected requests may schedule another attempt. This does not
+/// cut off a request already in flight or limit generation after acceptance.
 pub(crate) struct ManagedInitialRetry {
     retries: u32,
     jitter: RandomState,
@@ -51,10 +52,6 @@ impl ManagedInitialRetry {
 
     pub(crate) fn can_start_retry(&self) -> bool {
         Instant::now() < self.deadline
-    }
-
-    pub(crate) fn deadline(&self) -> Instant {
-        self.deadline
     }
 }
 

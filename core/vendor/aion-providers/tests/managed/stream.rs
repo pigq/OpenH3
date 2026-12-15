@@ -1,0 +1,255 @@
+use super::*;
+
+const REQUEST_ID: &str = "20261214093354123000000aabbccddAb12Cd34";
+
+#[tokio::test]
+async fn only_validated_gateway_headers_correlate_http_and_stream_failures() {
+    for (header, expected) in [(REQUEST_ID, Some(REQUEST_ID)), (SENTINEL, None)] {
+        for status in [401, 403, 429, 503] {
+            let server = server(
+                ResponseTemplate::new(status)
+                    .insert_header("x-oneapi-request-id", header)
+                    .insert_header("retry-after", "180")
+                    .set_body_json(json!({"error":{"message": format!("Managed provider request failed, request ID {REQUEST_ID}")}})),
+            )
+            .await;
+            let failure = collect(&provider(&server.uri(), OpenAiApiMode::Responses))
+                .await
+                .unwrap_err();
+            assert_eq!(failure.managed_request_id(), expected);
+            assert_safe(&format!("{failure:?} {failure}"));
+            assert_one(&server).await;
+        }
+        let server = server(
+            ResponseTemplate::new(200)
+                .insert_header("x-oneapi-request-id", header)
+                .insert_header("x-request-id", SENTINEL)
+                .set_body_raw(format!(": ping\n\nevent: error\ndata: {{\"message\":\"{SENTINEL}\",\"request_id\":\"{REQUEST_ID}\"}}\n\n"), "text/event-stream"),
+        )
+        .await;
+        let events = collect(&provider(&server.uri(), OpenAiApiMode::Responses))
+            .await
+            .unwrap();
+        let [LlmEvent::Error(detail)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        let diagnostic = aion_providers::error::ManagedStreamFailure::parse(detail).unwrap();
+        assert_eq!(diagnostic.request_id.as_deref(), expected);
+        assert_eq!((diagnostic.stage, diagnostic.kind), ("awaiting_output", "gateway"));
+        assert_safe(detail);
+        assert_one(&server).await;
+    }
+}
+
+#[tokio::test]
+async fn chat_interleaved_tool_ids_survive_once_and_conflicting_calls_are_never_exposed() {
+    let start = json!({"choices":[{"delta":{"tool_calls":[
+        {"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"path\":"}},
+        {"index":1,"id":"call_b","function":{"name":"read","arguments":"{\"path\":"}}
+    ]}}]});
+    let end = json!({"choices":[{"delta":{"tool_calls":[
+        {"index":1,"function":{"arguments":"\"b\"}"}},
+        {"index":0,"function":{"arguments":"\"a\"}"}}
+    ]},"finish_reason":"tool_calls"}]});
+    let body = sse(&[start.clone(), end.clone()]);
+    let events = from_stream(OpenAiApiMode::ChatCompletions, body).await;
+    assert!(
+        matches!(events.as_slice(), [LlmEvent::ToolUse {id:a,input:first,..},LlmEvent::ToolUse {id:b,input:second,..},LlmEvent::Done {stop_reason: StopReason::ToolUse,..}]
+        if a=="call_a" && b=="call_b" && first["path"]=="a" && second["path"]=="b")
+    );
+    for (key, value) in [("id", json!("call_a")), ("index", json!(u64::MAX))] {
+        let mut invalid = start.clone();
+        invalid["choices"][0]["delta"]["tool_calls"][1][key] = value;
+        let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&[invalid, end.clone()])).await;
+        failure(&events, "streaming", "invalid");
+    }
+}
+
+#[tokio::test]
+async fn responses_completed_snapshot_text_is_preserved_once_without_private_reasoning() {
+    let completed = json!({"type":"response.completed","response":{"status":"completed","output":[
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"中文"}]}
+    ]}});
+    for streamed in [false, true] {
+        let mut body =
+            ": ping\r\nevent: response.created\r\ndata: {\"response\":\r\ndata:{\"status\":\"in_progress\"}}\r\n\r\n"
+                .to_owned();
+        if streamed {
+            body.push_str("event: response.output_text.delta\r\ndata:{\"delta\":\"中文\"}\r\n\r\n");
+        }
+        body.push_str(&sse(&[completed.clone()]));
+        let events = from_stream(OpenAiApiMode::Responses, body).await;
+        assert!(matches!(events.as_slice(), [LlmEvent::TextDelta(delta),LlmEvent::Done { .. }] if delta=="中文"));
+    }
+}
+
+#[tokio::test]
+async fn unfinished_tool_streams_and_partial_text_end_with_interruption() {
+    for (mode, partial, call) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            json!({"choices":[{"delta":{"content":"partial"}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]}}]}),
+        ),
+        (
+            OpenAiApiMode::Responses,
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+            json!({"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{}"}}),
+        ),
+    ] {
+        let events = from_stream(mode, sse(&[partial, call])).await;
+        failure(&events, "streaming", "interrupted");
+        assert!(matches!(&events[0], LlmEvent::TextDelta(delta) if delta == "partial"));
+    }
+}
+
+async fn from_stream(mode: OpenAiApiMode, body: String) -> Vec<LlmEvent> {
+    let server = server(
+        ResponseTemplate::new(200)
+            .insert_header("x-oneapi-request-id", REQUEST_ID)
+            .insert_header("x-request-id", SENTINEL)
+            .set_body_raw(body, "text/event-stream"),
+    )
+    .await;
+    let events = timeout(DEADLINE, collect(&provider(&server.uri(), mode)))
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method.as_str(), "POST");
+    assert_eq!(
+        requests[0].url.path(),
+        match mode {
+            OpenAiApiMode::ChatCompletions => "/v1/chat/completions",
+            OpenAiApiMode::Responses => "/v1/responses",
+        }
+    );
+    assert_eq!(requests[0].body_json::<Value>().unwrap()["stream"], true);
+    assert_safe(&format!("{events:?}"));
+    events
+}
+
+fn failure(events: &[LlmEvent], stage: &str, kind: &str) {
+    let Some(LlmEvent::Error(message)) = events.last() else {
+        panic!("expected a terminal stream error, got {events:?}");
+    };
+    assert_eq!(
+        message,
+        &format!("SSE parse error: Managed provider stream failed stage={stage} kind={kind} request_id={REQUEST_ID}")
+    );
+    assert!(!events[..events.len() - 1].iter().any(|event| {
+        matches!(
+            event,
+            LlmEvent::Error(_) | LlmEvent::Done { .. } | LlmEvent::ToolUse { .. }
+        )
+    }));
+}
+
+#[tokio::test]
+async fn comments_do_not_count_as_output_and_errors_cancel_even_with_trailing_success() {
+    for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
+        let trailing = match mode {
+            OpenAiApiMode::ChatCompletions => {
+                sse(&[json!({"choices":[{"delta":{"content":"wrong"},"finish_reason":"stop"}]})])
+            }
+            OpenAiApiMode::Responses => sse(&[
+                json!({"type":"response.output_text.delta","delta":"wrong"}),
+                json!({"type":"response.completed"}),
+            ]),
+        };
+        for (error, kind) in [
+            (json!({"error":{"status":429,"message":SENTINEL}}), "rate_limited"),
+            (json!({"status":"429","message":SENTINEL}), "rate_limited"),
+            (json!({"code":504,"message":SENTINEL}), "timeout"),
+            (json!({"type":"error","code":503,"message":SENTINEL}), "gateway"),
+            (
+                json!({"type":"response.failed","response":{"error":{"code":"server_error","message":SENTINEL}}}),
+                "gateway",
+            ),
+            (json!({"type":"response.cancelled"}), "cancelled"),
+        ] {
+            let body = format!(": ping\r\n\r\ndata:{error}\r\n\r\n{trailing}data: [DONE]\n\n");
+            let events = from_stream(mode, body).await;
+            failure(&events, "awaiting_output", kind);
+            assert_eq!(events.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn partial_tool_calls_stay_private_until_a_valid_terminal() {
+    for (mode, first, tool) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            json!({"choices":[{"delta":{"content":"partial"}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
+        ),
+        (
+            OpenAiApiMode::Responses,
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+            json!({"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{}"}}),
+        ),
+    ] {
+        let frames = sse(&[first, tool, json!({"error":{"code":503,"message":SENTINEL}})]);
+        let events = from_stream(mode, frames).await;
+        failure(&events, "streaming", "gateway");
+        assert!(matches!(&events[0], LlmEvent::TextDelta(delta) if delta == "partial"));
+        assert_eq!(events.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn terminal_with_no_visible_answer_fails_even_after_reasoning_or_usage() {
+    for (mode, body) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            sse(&[json!({"choices":[{"delta":{"reasoning":"thinking"},"finish_reason":"stop"}]})]),
+        ),
+        (
+            OpenAiApiMode::Responses,
+            sse(&[json!({"type":"response.completed","response":{"usage":{"output_tokens":1}}})]),
+        ),
+    ] {
+        let events = from_stream(mode, format!(": ping\n\n{body}data: [DONE]\n\n")).await;
+        failure(&events, "awaiting_output", "invalid");
+    }
+}
+
+#[tokio::test]
+async fn responses_reassembles_interleaved_arguments_and_preserves_output_order_once() {
+    let frames = sse(&[
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_a","name":"read","call_id":"call_a","arguments":""}}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_b","name":"read","call_id":"call_b","arguments":""}}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"fc_a","output_index":0,"delta":"{\"path\":"}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"fc_b","output_index":1,"delta":"{\"path\":\"b\"}"}),
+        json!({"type":"response.function_call_arguments.done","item_id":"fc_b","output_index":1,"arguments":"{\"path\":\"b\"}"}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"fc_a","output_index":0,"delta":"\"a\"}"}),
+        json!({"type":"response.function_call_arguments.done","item_id":"fc_a","output_index":0,"arguments":"{\"path\":\"a\"}"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[]}}),
+    ]);
+    let events = from_stream(OpenAiApiMode::Responses, frames).await;
+    assert!(
+        matches!(events.as_slice(),
+            [LlmEvent::ToolUse {id: a, input: first, ..}, LlmEvent::ToolUse {id: b, input: second, ..},
+             LlmEvent::Done { stop_reason: StopReason::ToolUse, .. }]
+             if a == "call_a" && first["path"] == "a" && b == "call_b" && second["path"] == "b"
+        ),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn responses_rejects_conflicting_terminal_call_identity_or_arguments() {
+    let item = json!({"type":"function_call","id":"fc_a","name":"read","call_id":"call_a","arguments":"{}"});
+    for (key, changed) in [("call_id", "call_b"), ("arguments", "{\"path\":\"b\"}"), ("id", "fc_b")] {
+        let mut other = item.clone();
+        other[key] = json!(changed);
+        let frames = sse(&[
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
+            json!({"type":"response.completed","response":{"output":[other]}}),
+        ]);
+        let events = from_stream(OpenAiApiMode::Responses, frames).await;
+        failure(&events, "streaming", "invalid");
+    }
+}

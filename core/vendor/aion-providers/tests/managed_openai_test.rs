@@ -16,6 +16,11 @@ use tokio::time::timeout;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+#[path = "managed/stream.rs"]
+mod stream;
+#[path = "managed/timing.rs"]
+mod timing;
+
 const SENTINEL: &str = "PRIVATE-UPSTREAM-SENTINEL";
 const DEADLINE: Duration = Duration::from_secs(2);
 
@@ -1144,11 +1149,10 @@ async fn managed_connection_error_values_omit_url() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let requests = tokio::spawn(async move {
-        for _ in 0..6 {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            read_request(&mut socket).await;
-            drop(socket);
-        }
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        drop(socket);
+        assert!(timeout(Duration::from_secs(1), listener.accept()).await.is_err());
     });
     let error = timeout(
         Duration::from_secs(22),
@@ -1318,34 +1322,22 @@ async fn managed_chat_limits_reconnections_and_never_replays_the_post() {
 }
 
 #[tokio::test]
-async fn managed_recovers_a_lost_initial_response_before_stream_consumption() {
+async fn managed_lost_headers_after_post_are_not_proof_that_inference_was_rejected() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let observed_requests = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
         drop(socket);
-        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
-        read_request(&mut socket).await;
-        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-        2
+        assert!(timeout(Duration::from_secs(1), listener.accept()).await.is_err());
     });
-    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
+    let error = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::Responses)))
         .await
         .unwrap()
-        .unwrap();
-    assert!(matches!(events.as_slice(), [LlmEvent::TextDelta(text), LlmEvent::Done { .. }] if text == "recovered"));
-    assert_eq!(observed_requests.await.unwrap(), 2);
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Connection(ref text) if text == "Managed transport failure"));
+    assert_safe(&format!("{error:?} {error}"));
+    observed_requests.await.unwrap();
 }
 
 #[tokio::test]
@@ -1381,10 +1373,7 @@ async fn managed_done_without_finish_reason_does_not_invent_terminal_event() {
     let events = collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions))
         .await
         .unwrap();
-    assert!(
-        events.is_empty(),
-        "the higher-level wrapper must reject a missing terminal: {events:?}"
-    );
+    assert!(matches!(events.as_slice(), [LlmEvent::Error(detail)] if detail.ends_with("kind=invalid")));
     assert_one(&server).await;
 }
 

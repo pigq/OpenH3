@@ -1,0 +1,180 @@
+use aion_types::llm::LlmEvent;
+use serde_json::{Value, json};
+
+use crate::openai_responses;
+
+pub(super) struct Responses {
+    state: openai_responses::StreamState,
+    calls: Vec<Call>,
+}
+
+/// A function may occur as deltas, as a finished output item, and again in
+/// the terminal snapshot. All three must describe the same call.
+#[derive(Default)]
+struct Call {
+    index: Option<u64>,
+    item_id: Option<String>,
+    item: Option<Value>,
+    arguments: String,
+    finished: bool,
+}
+
+impl Responses {
+    pub(super) fn new() -> Self {
+        let mut state = openai_responses::StreamState::new();
+        state.managed = true;
+        Self {
+            state,
+            calls: Vec::new(),
+        }
+    }
+
+    pub(super) fn parse(&mut self, mut event: Value, text: bool) -> Result<Vec<LlmEvent>, &'static str> {
+        let index = event["output_index"].as_u64();
+        let kind = event["type"].as_str().ok_or("invalid")?;
+        match kind {
+            "response.output_item.added" | "response.output_item.done" if event["item"]["type"] == "function_call" => {
+                self.observe_item(index, &event["item"], kind == "response.output_item.done")?;
+                return Ok(Vec::new());
+            }
+            "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
+                let call = self.call(index, event["item_id"].as_str(), None)?;
+                if kind.ends_with(".delta") {
+                    if call.finished {
+                        return Err("invalid");
+                    }
+                    call.arguments.push_str(event["delta"].as_str().ok_or("invalid")?);
+                } else {
+                    call.finish(event["arguments"].as_str().ok_or("invalid")?)?;
+                }
+                return Ok(Vec::new());
+            }
+            "response.completed" => return self.complete(&mut event, text),
+            "response.incomplete" if !self.calls.is_empty() => return Err("interrupted"),
+            "response.output_text.delta" | "response.refusal.delta" if !event["delta"].is_string() => {
+                return Err("invalid");
+            }
+            _ => {}
+        }
+        Ok(openai_responses::parse_sse_value(&event, &mut self.state))
+    }
+
+    fn call(&mut self, index: Option<u64>, id: Option<&str>, call_id: Option<&str>) -> Result<&mut Call, &'static str> {
+        if index.is_none() && id.is_none() && call_id.is_none() {
+            return Err("invalid");
+        }
+        let mut matches = self.calls.iter().enumerate().filter(|(_, call)| {
+            (index.is_some() && call.index == index)
+                || (id.is_some() && call.item_id.as_deref() == id)
+                || (call_id.is_some() && call.item.as_ref().and_then(|item| item["call_id"].as_str()) == call_id)
+        });
+        let position = match matches.next() {
+            Some((pos, _)) if matches.next().is_none() => pos,
+            Some(_) => return Err("invalid"),
+            None => {
+                self.calls.push(Call::default());
+                self.calls.len() - 1
+            }
+        };
+        let call = &mut self.calls[position];
+        if index.zip(call.index).is_some_and(|(a, b)| a != b)
+            || id.zip(call.item_id.as_deref()).is_some_and(|(a, b)| a != b)
+        {
+            return Err("invalid");
+        }
+        call.index = call.index.or(index);
+        if let Some(id) = id {
+            call.item_id = Some(id.to_owned());
+        }
+        Ok(call)
+    }
+
+    fn observe_item(&mut self, index: Option<u64>, item: &Value, done: bool) -> Result<(), &'static str> {
+        let call = self.call(index, item["id"].as_str(), item["call_id"].as_str())?;
+        if let Some(previous) = &call.item
+            && (!done
+                || ["name", "call_id"].into_iter().any(|field| {
+                    previous[field].as_str().is_some_and(|s| !s.is_empty()) && previous[field] != item[field]
+                }))
+        {
+            return Err("invalid");
+        }
+        if done {
+            if !item["status"].is_null() && item["status"] != "completed" {
+                return Err("interrupted");
+            }
+            call.finish(item["arguments"].as_str().ok_or("invalid")?)?;
+        } else if let Some(prefix) = item["arguments"].as_str().filter(|args| !args.is_empty()) {
+            call.arguments.push_str(prefix);
+        }
+        call.item = Some(item.clone());
+        Ok(())
+    }
+
+    fn complete(&mut self, event: &mut Value, text: bool) -> Result<Vec<LlmEvent>, &'static str> {
+        let response = if event.get("response").is_some() {
+            &mut event["response"]
+        } else {
+            &mut *event
+        };
+        if !response.is_object() || (!response["status"].is_null() && response["status"] != "completed") {
+            return Err("invalid");
+        }
+        if response["output"].is_null() {
+            response["output"] = json!([]);
+        }
+        let output = response["output"].as_array_mut().ok_or("invalid")?;
+        let mut events = Vec::new();
+        for (index, item) in output.iter().enumerate() {
+            if item["type"] == "function_call" {
+                self.observe_item(Some(index as u64), item, true)?;
+            } else if !text && item["type"] == "message" {
+                for part in item["content"].as_array().into_iter().flatten() {
+                    let value = match part["type"].as_str() {
+                        Some("output_text") => part["text"].as_str(),
+                        Some("refusal") => part["refusal"].as_str(),
+                        _ => None,
+                    };
+                    if let Some(value) = value.filter(|s| !s.is_empty()) {
+                        events.push(LlmEvent::TextDelta(value.to_owned()));
+                    }
+                }
+            }
+        }
+        // Reuse the pinned parser for usage, provider metadata, function input
+        // validation and stop reasons. Feed it one canonical item per call.
+        output.retain(|item| item["type"] != "function_call");
+        self.calls.sort_by_key(|call| call.index.unwrap_or(u64::MAX));
+        let count = self.calls.len();
+        for call in self.calls.drain(..) {
+            if !call.finished {
+                return Err("interrupted");
+            }
+            let mut item = call.item.ok_or("invalid")?;
+            item["arguments"] = Value::String(call.arguments);
+            if item["status"] == "in_progress" {
+                item["status"] = json!("completed");
+            }
+            output.push(item);
+        }
+        events.extend(openai_responses::parse_sse_value(event, &mut self.state));
+        if events.iter().filter(|e| matches!(e, LlmEvent::ToolUse { .. })).count() != count {
+            return Err("invalid");
+        }
+        Ok(events)
+    }
+}
+
+impl Call {
+    fn finish(&mut self, args: &str) -> Result<(), &'static str> {
+        if !self.arguments.is_empty() && self.arguments != args {
+            let previous: Value = serde_json::from_str(&self.arguments).map_err(|_| "invalid")?;
+            if previous != serde_json::from_str::<Value>(args).map_err(|_| "invalid")? {
+                return Err("invalid");
+            }
+        }
+        self.arguments = args.to_owned();
+        self.finished = true;
+        Ok(())
+    }
+}
