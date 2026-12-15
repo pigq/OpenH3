@@ -419,11 +419,8 @@ fn block_is_error(block: &ContentBlock) -> bool {
     matches!(block, ContentBlock::ToolResult { is_error: true, .. })
 }
 
-/// When a deferred tool fails AND the input is missing required fields from
-/// its full schema, append a hint telling the LLM to call ToolSearch first.
-/// If required fields are all present (or the schema has none), the original
-/// error is returned unchanged — the failure is a runtime issue, not a
-/// missing-schema problem.
+/// The registry's deferred flag does not say whether the current request
+/// already includes the full schema. Report only the missing fields.
 fn maybe_append_deferred_hint(original_error: &str, schema: serde_json::Value, input: &serde_json::Value) -> String {
     let missing: Vec<&str> = schema["required"]
         .as_array()
@@ -439,11 +436,7 @@ fn maybe_append_deferred_hint(original_error: &str, schema: serde_json::Value, i
         return original_error.to_string();
     }
 
-    format!(
-        "{}\n\nThis is a deferred tool — its full parameter schema was not loaded. \
-         Call ToolSearch to load the schema, then retry.",
-        original_error
-    )
+    format!("{original_error}\n\nMissing required fields: {}.", missing.join(", "))
 }
 
 fn truncate_result(content: &str, max_chars: usize) -> String {

@@ -68,7 +68,8 @@ mod tests {
         let input = json!({});
         let result = maybe_append_deferred_hint("Missing or invalid 'tasks' array", schema, &input);
         assert!(result.contains("Missing or invalid 'tasks' array"));
-        assert!(result.contains("ToolSearch"));
+        assert!(result.contains("Missing required fields: tasks"));
+        assert!(!result.contains("ToolSearch"));
     }
 
     #[test]
@@ -119,7 +120,8 @@ mod tests {
         });
         let input = json!({"a": "present"});
         let result = maybe_append_deferred_hint("validation failed", schema, &input);
-        assert!(result.contains("ToolSearch"));
+        assert!(result.contains("Missing required fields: b"));
+        assert!(!result.contains("not loaded"));
     }
 
     // -- execute_single integration tests (deferred tool hint) ----------------
@@ -230,7 +232,8 @@ mod tests {
         if let ContentBlock::ToolResult { content, is_error, .. } = &result {
             assert!(is_error);
             assert!(content.contains("Missing or invalid 'tasks' array"));
-            assert!(content.contains("ToolSearch"));
+            assert!(content.contains("Missing required fields: tasks"));
+            assert!(!content.contains("ToolSearch"));
         } else {
             panic!("expected ToolResult");
         }
