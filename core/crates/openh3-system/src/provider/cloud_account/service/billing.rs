@@ -247,15 +247,28 @@ impl CloudAccountService {
     /// At a turn boundary, resolve the latest verified metadata under the
     /// original grant. A cold process must refresh before trusting SQLite.
     pub async fn current_model(&self, owner: &str, provider: &str, model: &str) -> Result<CloudAccountModel> {
+        let (entry, _reservation) = self.reserve_model(owner, provider, model).await?;
+        Ok(entry)
+    }
+
+    /// Freeze only this grant's catalog while handing off a verified selection
+    /// for dispatch. Drop before waiting on HTTP or re-entering catalog APIs.
+    /// Grant cancellation is independent and must still be observed at dispatch.
+    pub async fn reserve_model(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<(CloudAccountModel, impl Send + Sync + 'static + use<>)> {
         let started = self.catalog_sequence.load(Ordering::Relaxed);
         let s = self.model_grant(owner, provider, model).await?;
         let flight = self.catalog_flight(owner).await;
-        let mut slot = flight.lock().await;
+        let mut slot = flight.lock_owned().await;
         let mut catalog = self.catalog_snapshot(&s, &mut slot, started, false).await?;
         loop {
             let verified = verified_model(&catalog, model)?;
             if self.text_model_admitted(&s, verified).await? {
-                return Ok(verified.clone());
+                return Ok((verified.clone(), slot));
             }
             // Only a previously cached snapshot can trigger a second lookup.
             // A request that already shared or performed a refresh must stop.

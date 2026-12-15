@@ -15,6 +15,98 @@ async fn serve_catalog(server: &MockServer, response: ResponseTemplate) {
 }
 
 #[tokio::test]
+async fn reservation_excludes_refresh_until_dispatch_then_coalesces_pending_reads() {
+    let (server, _, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    let (selected, reservation) = svc.reserve_model(&owner, &provider, "opaque").await.unwrap();
+    assert_eq!(selected.protocol, "ChatCompletions");
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "Responses")]))).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let flight = svc.catalog_flights.lock().await.get(&owner).unwrap().clone();
+    assert!(flight.try_lock().is_err(), "dispatch must hold the catalog admission");
+    let manual = tokio::spawn({
+        let owner = owner.clone();
+        let svc = svc.clone();
+        async move { svc.models(&owner).await }
+    });
+    let automatic = tokio::spawn({
+        let owner = owner.clone();
+        let svc = svc.clone();
+        async move { svc.fresh_models(&owner).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // Map + test + reservation + two queued readers.
+        while Arc::strong_count(&flight) < 5 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!manual.is_finished() && !automatic.is_finished());
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/models"))
+            .count(),
+        1
+    );
+    drop(reservation);
+    let (manual, automatic) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(manual, automatic) })
+        .await
+        .unwrap();
+    let updated = manual.unwrap().unwrap();
+    assert_eq!(updated, automatic.unwrap().unwrap());
+    assert_eq!(updated.models[0].protocol, "Responses");
+    let current = svc.current_model(&owner, &provider, "opaque").await.unwrap();
+    assert_eq!(current, updated.models[0]);
+    assert!(
+        flight.try_lock().is_ok(),
+        "non-reserving callers must release admission"
+    );
+}
+
+#[tokio::test]
+async fn reserved_catalog_never_blocks_logout_or_a_replacement_grant() {
+    let (server, _, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    let lifetime = svc.inference_lifetime(&owner, &provider).await.unwrap();
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    let (_, reservation) = svc.reserve_model(&owner, &provider, "opaque").await.unwrap();
+    Mock::given(path("/api/openh3/revoke"))
+        .respond_with(ok(json!({"state":"revoked"})))
+        .mount(&server)
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), svc.logout(&owner))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(*lifetime.borrow());
+    mount_login(&server).await;
+    svc.login(&owner, login()).await.unwrap();
+    let replacement = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "Responses")]))).await;
+    let current = tokio::time::timeout(
+        Duration::from_secs(5),
+        svc.current_model(&owner, &replacement, "opaque"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(current.protocol, "Responses");
+    drop(reservation);
+    assert_eq!(
+        svc.current_model(&owner, &provider, "opaque").await,
+        Err(CloudAccountError::Conflict)
+    );
+}
+
+#[tokio::test]
 async fn rate_limited_token_preparation_is_coalesced_and_denies_stale_tool_access() {
     let (server, db, svc, owner) = connected().await;
     let grant = svc.read(&owner).await.unwrap().unwrap();
