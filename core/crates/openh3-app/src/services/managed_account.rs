@@ -100,6 +100,34 @@ impl ManagedCredentialResolver for AccountCredentials {
         true
     }
 
+    async fn authorize_retry(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        selection: ManagedModelSelection,
+    ) -> Result<Box<dyn Send + Sync>, ProviderError> {
+        let protocol = match selection.mode {
+            OpenAiApiMode::ChatCompletions => "ChatCompletions",
+            OpenAiApiMode::Responses => "Responses",
+        };
+        let (caps, permit) = self
+            .0
+            .reserve_pinned_model(owner, provider, model, protocol)
+            .await
+            .map_err(selection_error)?;
+        if caps.supports_tools != selection.supports_tools {
+            return Err(openh3_ai_agent::managed::tool_capability_error());
+        }
+        if caps.image_input != selection.supports_images {
+            return Err(ProviderError::Api {
+                status: 422,
+                message: "Managed image input unavailable".into(),
+            });
+        }
+        Ok(Box::new(permit))
+    }
+
     async fn reserve_dispatch(
         &self,
         owner: &str,

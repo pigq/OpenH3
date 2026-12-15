@@ -226,6 +226,10 @@ pub struct PreparedAgentTurn {
 }
 
 impl PreparedAgentTurn {
+    pub fn is_managed(&self) -> bool {
+        self.managed.is_some()
+    }
+
     pub fn historical_source(&self) -> Option<openh3_common::HistoricalModelSource> {
         self.source.clone()
     }

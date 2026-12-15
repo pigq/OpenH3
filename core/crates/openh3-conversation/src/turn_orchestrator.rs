@@ -354,20 +354,6 @@ impl ConversationTurnOrchestrator {
             }
             // Prepare the actual engine before stamping either side of this
             // exchange. A managed reservation pins this selection through send.
-            if runtime_state.is_cancelling(&input.conv_id)
-                || runtime_state.take_deferred_cancel(&input.conv_id, &input.turn_id)
-            {
-                self.service.broadcast_turn_settled_without_relay(
-                    &input.user_id,
-                    &input.conv_id,
-                    &input.turn_id,
-                    &msg_id,
-                );
-                return Err(ConversationTurnResult {
-                    status: ConversationTurnStatus::Completed,
-                    error_message: None,
-                });
-            }
             let prepared = match agent.prepare_turn(&input.user_id, &input.turn_id).await {
                 Ok(turn) => turn,
                 Err(error) => {
@@ -388,6 +374,23 @@ impl ConversationTurnOrchestrator {
                     });
                 }
             };
+            // Only a managed turn can spend time waiting for catalog admission.
+            // Other backends own their cancellation and timeout lifecycles.
+            if prepared.is_managed()
+                && (runtime_state.take_deferred_cancel(&input.conv_id, &input.turn_id)
+                    || runtime_state.is_cancelling(&input.conv_id))
+            {
+                self.service.broadcast_turn_settled_without_relay(
+                    &input.user_id,
+                    &input.conv_id,
+                    &input.turn_id,
+                    &msg_id,
+                );
+                return Err(ConversationTurnResult {
+                    status: ConversationTurnStatus::Completed,
+                    error_message: None,
+                });
+            }
             let model_source = prepared.historical_source();
             if let (Some(id), Some(source)) = (input.persisted_user_message_id.as_deref(), model_source.as_ref()) {
                 match self

@@ -72,7 +72,7 @@ pub(super) async fn build_managed_content_blocks(
     }
     if !supports_images {
         if let Some(ContentBlock::Text { text }) = blocks.first_mut() {
-            text.push_str("\n[This cloud endpoint accepts text only. For text in an image, use local ReadDocument OCR if available. Report its limitations. Do not claim to have seen visual details or infer them from the file name.]");
+            text.push_str("\n[No image pixels are attached to this message. For text in this image, use local ReadDocument OCR if available. Report its limitations. Do not infer visual details from file names.]");
         }
         return Ok(blocks);
     }
