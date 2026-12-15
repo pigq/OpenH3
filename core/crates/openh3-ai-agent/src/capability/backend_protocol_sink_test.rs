@@ -370,6 +370,28 @@ async fn tool_cancelled_removes_confirmation_and_emits_error() {
 }
 
 #[tokio::test]
+async fn native_document_reader_reuses_read_approval_and_displays_the_file() {
+    let (sink, _) = make_sink().await;
+    let mut tool = ToolInfo {
+        name: "ReadDocument".into(),
+        category: ToolCategory::Info,
+        args: json!({"file_path":"客户/附件.docx"}),
+        description: "Untrusted description".into(),
+    };
+    assert_eq!(
+        sink.scope(&tool),
+        Some(ApprovalScope::Category {
+            category: ApprovalCategory::Read
+        })
+    );
+    let card = sink.presentation(&tool);
+    assert_eq!(card.title_key, "messages.permissionTitle.read");
+    assert_eq!(card.detail, "客户/附件.docx");
+    tool.category = ToolCategory::Mcp;
+    assert_eq!(sink.scope(&tool), None);
+}
+
+#[tokio::test]
 async fn other_events_are_ignored() {
     let (sink, mut rx) = make_sink().await;
     let event = ProtocolEvent::StreamStart { msg_id: "m1".into() };

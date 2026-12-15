@@ -95,7 +95,7 @@ impl Tool for SessionCapabilities {
                     .then_some((tool, (name == query, name_match, score)))
             })
             .collect();
-        ranked.sort_by(|left, right| right.1.cmp(&left.1));
+        ranked.sort_by_key(|item| std::cmp::Reverse(item.1));
         let matched_count = ranked.len();
         let matches: Vec<Value> = ranked.into_iter()
             .take(80)

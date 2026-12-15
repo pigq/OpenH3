@@ -424,6 +424,36 @@ fn make_test_config() -> AionrsResolvedConfig {
 }
 
 #[tokio::test]
+async fn native_document_reader_is_registered_for_text_only_models() {
+    let work = tempfile::tempdir().unwrap();
+    let mut config = make_test_config();
+    config.session_directory = work.path().join("sessions");
+    config.compat_overrides.image_input = Some(aion_types::message::ImageInputCapability::Unsupported);
+    let manager = AionrsAgentManager::new(
+        "documents".into(),
+        work.path().to_string_lossy().into_owned(),
+        config,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut engine = manager.engine.lock().await;
+    let tool = engine
+        .registry_mut()
+        .get("ReadDocument")
+        .expect("registered document tool");
+    assert!(!tool.requires_image_input());
+    assert_eq!(tool.category(), aion_protocol::events::ToolCategory::Info);
+    assert_eq!(tool.input_schema()["required"], serde_json::json!(["file_path"]));
+    let result = tool.execute(serde_json::json!({"file_path":"missing.docx"})).await;
+    assert!(
+        result.is_error && result.content.contains("DOCUMENT_NOT_FOUND"),
+        "{}",
+        result.content
+    );
+}
+
+#[tokio::test]
 async fn native_skill_tool_loads_materialized_session_skills_and_preserves_resume() {
     use aion_agent::session::SessionManager;
     use aion_types::message::{ContentBlock, Message, Role};

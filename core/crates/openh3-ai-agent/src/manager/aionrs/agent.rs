@@ -38,6 +38,7 @@ use crate::dev_prompt_dump::{AgentFinalInputDump, dump_agent_final_input};
 use crate::error::AgentError;
 use crate::protocol::events::AgentStreamEvent;
 use crate::protocol::send_error::AgentSendError;
+use crate::services::document::ReadDocument;
 use crate::services::managed::ManagedProvider;
 use crate::services::provider_stream::RecoveringProvider;
 use crate::types::{AionrsResolvedConfig, SendMessageData};
@@ -368,6 +369,12 @@ impl AionrsAgentManager {
             .collect();
 
         let mut engine = result.engine;
+        if engine.registry_mut().get(ReadDocument::NAME).is_some() {
+            return Err(AgentError::internal("ReadDocument tool name conflict"));
+        }
+        engine
+            .registry_mut()
+            .register(Box::new(ReadDocument(PathBuf::from(&workspace))));
         engine
             .registry_mut()
             .register(Box::new(SessionCapabilities(capability_snapshot.clone())));
@@ -759,9 +766,11 @@ impl AionrsAgentManager {
 
     pub fn check_approval(&self, action: &str, command_type: Option<&str>) -> bool {
         let scope = match (action, command_type) {
-            ("read" | "Read" | "Glob" | "Grep" | "ViewImage", _) => Some(ApprovalScope::Category {
-                category: ApprovalCategory::Read,
-            }),
+            ("read" | "Read" | ReadDocument::NAME | "Glob" | "Grep" | "ViewImage", _) => {
+                Some(ApprovalScope::Category {
+                    category: ApprovalCategory::Read,
+                })
+            }
             ("edit" | "Write" | "Edit", _) => Some(ApprovalScope::Category {
                 category: ApprovalCategory::Edit,
             }),
