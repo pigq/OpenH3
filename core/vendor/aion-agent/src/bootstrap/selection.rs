@@ -190,15 +190,24 @@ impl Catalog {
                     continue;
                 }
                 for block in &pair[0].content {
-                    let ContentBlock::ToolUse { name, id, .. } = block else {
+                    let ContentBlock::ToolUse { name, id, input, .. } = block else {
                         continue;
                     };
+                    // Profiles also supports registration, repair and revalidation.
+                    // Only an explicit list operation is known to be a read.
                     if self.read_only.contains(name)
-                        && pair[1].content.iter().any(|result|
-                            matches!(result, ContentBlock::ToolResult{tool_use_id,is_error:false,..} if tool_use_id==id))
-                        && self.wanted.insert(name.clone()) {
-                        count+=1;
-                        if count==3 { return; }
+                        && (!name.ends_with("_comfy_profiles")
+                            || input.get("action").and_then(|v| v.as_str()) == Some("list"))
+                        && pair[1].content.iter().any(|result| {
+                            matches!(result,
+                            ContentBlock::ToolResult{tool_use_id,is_error:false,..} if tool_use_id==id)
+                        })
+                        && self.wanted.insert(name.clone())
+                    {
+                        count += 1;
+                        if count == 3 {
+                            return;
+                        }
                     }
                 }
             }
@@ -224,4 +233,59 @@ fn user_text(input: &[ContentBlock]) -> String {
 
 fn task_key(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_successful_list_calls_seed_profile_hints_and_removed_tools_stay_removed() {
+        let input = vec![ContentBlock::Text {
+            text: "查看本地模型列表".into(),
+        }];
+        for name in ["openh3_comfy_profiles", "aionui_comfy_profiles"] {
+            for action in ["register", "list", "revalidate", "adopt-repair", ""] {
+                let mut catalog = Catalog {
+                    discovery: Some(Discovery::default()),
+                    ..Default::default()
+                };
+                let name = name.to_owned();
+                catalog.register(&HashMap::from([(
+                    name.clone(),
+                    ("openh3-video-media".into(), name.clone()),
+                )]));
+                let call = ContentBlock::ToolUse {
+                    id: "a".into(),
+                    name: name.clone(),
+                    input: if action.is_empty() {
+                        json!({})
+                    } else {
+                        json!({"action":action})
+                    },
+                    extra: None,
+                };
+                let result = ContentBlock::ToolResult {
+                    tool_use_id: "a".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                };
+                let mut prior = vec![
+                    Message::now(Role::User, input.clone()),
+                    Message::now(Role::Assistant, vec![call]),
+                    Message::now(Role::User, vec![result]),
+                    Message::now(Role::Assistant, vec![ContentBlock::Text { text: "done".into() }]),
+                ];
+                for msg in &mut prior {
+                    msg.turn_id = Some("previous".into());
+                }
+                catalog.begin(&input, &prior);
+                assert_eq!(catalog.wanted.contains(&name), action == "list", "{name} {action}");
+                catalog.register(&HashMap::new());
+                catalog.begin(&input, &prior);
+                assert!(catalog.wanted.is_empty());
+            }
+        }
+    }
 }

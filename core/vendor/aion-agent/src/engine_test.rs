@@ -2949,7 +2949,13 @@ mod tests_tool_policy_enforcement {
             "openh3_comfy_model_guide",
         ] {
             let id = format!("call_{name}");
-            engine.push_history(Role::Assistant, vec![tool_use(&id, name)]);
+            let mut call = tool_use(&id, name);
+            if name == "openh3_comfy_profiles"
+                && let ContentBlock::ToolUse { input, .. } = &mut call
+            {
+                *input = json!({"action":"list"});
+            }
+            engine.push_history(Role::Assistant, vec![call]);
             engine.push_history(
                 Role::User,
                 vec![ContentBlock::ToolResult {
