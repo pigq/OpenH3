@@ -13,8 +13,6 @@ use super::*;
 use crate::agent_task::IAgentTask;
 use crate::protocol::events::FinishEventData;
 
-static NEXT_TEST_SESSION_DIR: AtomicU64 = AtomicU64::new(0);
-
 /// Opt-in desktop smoke test. A local provider drives the real MCP process
 /// and checks the next request, without sending any prompt to a model service.
 #[tokio::test]
@@ -422,7 +420,9 @@ async fn assert_no_stop_signal(agent: &AionrsAgentManager) {
 }
 
 fn make_test_config() -> AionrsResolvedConfig {
-    let test_session_id = NEXT_TEST_SESSION_DIR.fetch_add(1, Ordering::Relaxed);
+    // Session files outlive the test process. Recycled Windows PIDs must
+    // not make a new test load a previous run's conversation.
+    let test_session_id = uuid::Uuid::now_v7();
     AionrsResolvedConfig {
         thought_level: None,
         provider: "anthropic".into(),
@@ -435,8 +435,7 @@ fn make_test_config() -> AionrsResolvedConfig {
         max_tool_call_malformed_turns: None,
         max_tool_call_failure_turns: None,
         compat_overrides: Default::default(),
-        session_directory: env::temp_dir()
-            .join(format!("aionrs-test-sessions-{}-{test_session_id}", std::process::id())),
+        session_directory: env::temp_dir().join(format!("aionrs-test-sessions-{test_session_id}")),
         session_mode: None,
         skills: Vec::new(),
         extra_mcp_servers: HashMap::new(),

@@ -25,7 +25,7 @@ use openh3_common::{
     AgentKillReason, AgentType, Confirmation, ConversationStatus, ErrorChain, TimestampMs, generate_short_id, now_ms,
 };
 use serde_json::Value;
-use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, broadcast, futures::OwnedNotified};
 use tokio::time::timeout;
 use tracing::{debug, error, info, warn};
 
@@ -45,7 +45,7 @@ use crate::types::{AionrsResolvedConfig, SendMessageData};
 
 use super::capabilities::{CapabilityProvider, SessionCapabilities};
 use super::content::build_content_blocks;
-use super::error::{aionrs_engine_error_to_send_error, aionrs_runtime_error_summary};
+use super::error::{aionrs_engine_error_to_send_error, aionrs_runtime_error_summary, managed_send_error};
 
 fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     let mut config =
@@ -123,13 +123,27 @@ fn build_aionrs_final_input_dump_value(
     })
 }
 
+/// The relay stamps provenance and starts the send in separate async steps.
+/// Hold the same lock and cancellation registration across that gap.
+pub(crate) struct ManagedTurn {
+    pub(crate) turn_id: String,
+    engine: Option<OwnedMutexGuard<AgentEngine>>,
+    cancel: Pin<Box<OwnedNotified>>,
+}
+
+impl ManagedTurn {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.engine.is_none()
+    }
+}
+
 pub struct AionrsAgentManager {
     managed_provider: Option<Arc<ManagedProvider>>,
     byok_source: Option<(String, openh3_common::HistoricalModelSource)>,
     resolved_model: String,
     resolved_protocol: String,
     runtime: AgentRuntime,
-    engine: Mutex<AgentEngine>,
+    engine: Arc<Mutex<AgentEngine>>,
     /// Static slash command metadata captured at bootstrap so UI lookups do
     /// not wait behind an active `engine.run()` turn.
     slash_commands: Vec<SlashCommandItem>,
@@ -166,7 +180,10 @@ impl Drop for AionrsAgentManager {
 
 impl AionrsAgentManager {
     pub(crate) fn with_paperbanana(mut self, tool: Box<dyn aion_tools::Tool>) -> Result<Self, AgentError> {
-        let registry = self.engine.get_mut().registry_mut();
+        let registry = Arc::get_mut(&mut self.engine)
+            .ok_or_else(|| AgentError::internal("Aionrs engine in use during bootstrap"))?
+            .get_mut()
+            .registry_mut();
         if registry.get(tool.name()).is_some() {
             return Err(AgentError::internal("PaperBanana tool name conflict"));
         }
@@ -194,6 +211,37 @@ impl AionrsAgentManager {
             .as_ref()
             .filter(|(bound_owner, _)| bound_owner == owner)
             .map(|(_, source)| source.clone())
+    }
+
+    pub(crate) fn accepts_selection(&self, model: &openh3_common::ProviderWithModel) -> bool {
+        self.managed_provider
+            .as_ref()
+            .is_none_or(|provider| provider.matches(model) && !provider.revoked())
+    }
+
+    pub(crate) async fn reserve_turn(&self, owner: &str, turn_id: &str) -> Result<Option<ManagedTurn>, AgentError> {
+        let Some(provider) = &self.managed_provider else {
+            return Ok(None);
+        };
+        if owner != provider.owner() || turn_id.trim().is_empty() {
+            return Err(AgentError::bad_request("Mismatched managed turn identity"));
+        }
+        let mut cancel = Box::pin(self.cancel_notify.clone().notified_owned());
+        let engine = tokio::select! {
+            biased;
+            _ = &mut cancel => None,
+            _ = provider.cancelled() => return Err(AgentError::unauthorized("Managed account authentication required")),
+            result = async {
+                let mut engine = self.engine.clone().lock_owned().await;
+                provider.prepare(&mut engine, turn_id).await?;
+                Ok::<_, AgentError>(engine)
+            } => Some(result?),
+        };
+        Ok(Some(ManagedTurn {
+            turn_id: turn_id.into(),
+            engine,
+            cancel,
+        }))
     }
 
     pub async fn new(
@@ -256,6 +304,7 @@ impl AionrsAgentManager {
         approval_context: Option<crate::approval::ApprovalContext>,
         server_ids: HashMap<String, String>,
     ) -> Result<Self, AgentError> {
+        let managed_provider = managed_provider.map(|provider| provider.for_engine());
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
         let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
         let runtime_env = config_extra.runtime_env.clone();
@@ -356,8 +405,8 @@ impl AionrsAgentManager {
             .structured_children(managed_provider.is_some())
             .runtime_env(runtime_env)
             .extra_skill_dirs(_skill_dirs);
-        if let Some(provider) = &managed_provider {
-            bootstrap = bootstrap.tool_policy(provider.tool_policy());
+        if managed_provider.is_some() {
+            bootstrap = bootstrap.switchable_tools();
         }
         if let Some(session) = resume_session {
             info!(
@@ -382,6 +431,9 @@ impl AionrsAgentManager {
             .collect();
 
         let mut engine = result.engine;
+        if let Some(provider) = &managed_provider {
+            provider.selected().apply(&mut engine);
+        }
         if engine.registry_mut().get(ReadDocument::NAME).is_some() {
             return Err(AgentError::internal("ReadDocument tool name conflict"));
         }
@@ -479,7 +531,7 @@ impl AionrsAgentManager {
             resolved_model,
             resolved_protocol,
             runtime,
-            engine: Mutex::new(engine),
+            engine: Arc::new(Mutex::new(engine)),
             slash_commands,
             mcp_managers: result.mcp_managers,
             mcp_statuses,
@@ -501,6 +553,10 @@ impl AionrsAgentManager {
             self.cancel_notify.notify_waiters();
         } else {
             self.permission_sink.clear();
+            if self.managed_provider.is_some() {
+                // The relay can still be preparing the turn without a Running event.
+                self.cancel_notify.notify_waiters();
+            }
         }
 
         info!(
@@ -591,7 +647,53 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.subscribe()
     }
 
-    async fn send_message(&self, data: SendMessageData) -> Result<(), AgentSendError> {
+    async fn send_message(&self, mut data: SendMessageData) -> Result<(), AgentSendError> {
+        // Direct native callers bypass the conversation relay but still need
+        // the same preflight, including when they do not mint a turn id.
+        let prepared = if let Some(provider) = &self.managed_provider {
+            let turn = data
+                .turn_id
+                .get_or_insert_with(|| format!("turn_{}", generate_short_id()));
+            match self.reserve_turn(provider.owner(), turn).await {
+                Ok(prepared) => prepared,
+                Err(_) if provider.revoked() => {
+                    self.runtime.reset_for_new_turn(ConversationStatus::Running);
+                    self.runtime.emit_finish(None);
+                    return Ok(());
+                }
+                Err(error) => {
+                    let error = AgentSendError::from_agent_error(error);
+                    self.runtime.reset_for_new_turn(ConversationStatus::Running);
+                    self.runtime.emit_error_data(error.stream_error().clone());
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        self.send_prepared(data, prepared).await
+    }
+
+    async fn cancel(&self) -> Result<(), AgentError> {
+        self.request_stop(None, "cancel");
+        Ok(())
+    }
+
+    fn kill(&self, reason: Option<AgentKillReason>) -> Result<(), AgentError> {
+        if let Some(provider) = &self.managed_provider {
+            provider.retire();
+        }
+        self.request_stop(reason, "kill");
+        Ok(())
+    }
+}
+
+impl AionrsAgentManager {
+    pub(crate) async fn send_prepared(
+        &self,
+        data: SendMessageData,
+        prepared: Option<ManagedTurn>,
+    ) -> Result<(), AgentSendError> {
         let started_at = now_ms();
         info!(
             conversation_id = %self.runtime.conversation_id(),
@@ -602,7 +704,15 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.bump_activity();
         // Register before publishing Running. notify_waiters wakes this turn
         // even while it is queued on the engine, without a permit for the next.
-        let cancelled = self.cancel_notify.notified();
+        let (mut engine, cancelled) = match prepared {
+            Some(turn) if turn.cancelled() => {
+                self.runtime.reset_for_new_turn(ConversationStatus::Running);
+                self.runtime.emit_finish(None);
+                return Ok(());
+            }
+            Some(turn) => (turn.engine, turn.cancel),
+            None => (None, Box::pin(self.cancel_notify.clone().notified_owned())),
+        };
         self.runtime.reset_for_new_turn(ConversationStatus::Running);
         self.dump_aionrs_final_input(&data);
 
@@ -632,7 +742,6 @@ impl IAgentTask for AionrsAgentManager {
             .event_sender()
             .send(AgentStreamEvent::BackendTurnBound(turn_anchor.clone()));
 
-        let mut engine = None;
         let result = tokio::select! {
             biased;
             _ = cancelled => Err("Tool execution canceled by user"),
@@ -643,7 +752,10 @@ impl IAgentTask for AionrsAgentManager {
                 }
             } => Err("Managed account invocation cancelled"),
             res = async {
-                let engine = engine.insert(self.engine.lock().await);
+                let engine = match &mut engine {
+                    Some(guard) => guard,
+                    None => engine.insert(self.engine.clone().lock_owned().await),
+                };
                 engine.set_next_turn_id(Some(turn_anchor));
                 engine.run_with_blocks_and_command_input(
                     content_blocks,
@@ -692,7 +804,11 @@ impl IAgentTask for AionrsAgentManager {
                     failure_limit = summary.failure_limit,
                     "feedback.runtime.aionrs_error"
                 );
-                let send_error = aionrs_engine_error_to_send_error(&e);
+                let send_error = self
+                    .managed_provider
+                    .as_ref()
+                    .and_then(|provider| managed_send_error(&e, &self.resolved_model, provider.selected().mode))
+                    .unwrap_or_else(|| aionrs_engine_error_to_send_error(&e));
                 self.runtime.emit_error_data(send_error.stream_error().clone());
                 Err(send_error)
             }
@@ -710,18 +826,6 @@ impl IAgentTask for AionrsAgentManager {
         send_result
     }
 
-    async fn cancel(&self) -> Result<(), AgentError> {
-        self.request_stop(None, "cancel");
-        Ok(())
-    }
-
-    fn kill(&self, reason: Option<AgentKillReason>) -> Result<(), AgentError> {
-        self.request_stop(reason, "kill");
-        Ok(())
-    }
-}
-
-impl AionrsAgentManager {
     /// Return the safe MCP bootstrap snapshot. The method is intentionally
     /// read-only: it never reconnects a server or starts a conversation task.
     pub fn mcp_statuses(&self) -> Vec<ConversationMcpRuntimeStatus> {
@@ -729,6 +833,9 @@ impl AionrsAgentManager {
     }
 
     pub fn kill_and_wait(&self, reason: Option<AgentKillReason>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        if let Some(provider) = &self.managed_provider {
+            provider.retire();
+        }
         let was_running = self.request_stop(reason, "kill");
         let turn_finished_notify = Arc::clone(&self.turn_finished_notify);
         let runtime = self.runtime.clone();

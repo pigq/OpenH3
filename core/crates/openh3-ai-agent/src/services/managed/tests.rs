@@ -10,6 +10,8 @@ use std::time::Duration;
 
 #[path = "children_test.rs"]
 mod children_test;
+#[path = "turn_test.rs"]
+mod turn_test;
 
 #[derive(Clone, Default)]
 struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -739,9 +741,18 @@ async fn managed_malformed_payloads_fail_before_normalization() {
             let error = result.expect_err("malformed payload must fail before normalization");
             assert_eq!(
                 error.to_string(),
-                "The upstream Agent failed while handling the request",
+                "The account response could not be parsed",
                 "mode={mode:?} defect={defect}"
             );
+            assert_eq!(
+                error.code(),
+                Some(openh3_api_types::AgentErrorCode::UserAgentProtocolParseError)
+            );
+            let diagnostic: Value = serde_json::from_str(error.stream_error().detail.as_deref().unwrap()).unwrap();
+            assert_eq!(diagnostic["reason"], "invalid");
+            assert_eq!(diagnostic["stage"], "streaming");
+            assert_eq!(diagnostic["protocol"], protocol_name(mode));
+            assert!(!format!("{error:?}").contains("partial text"));
             assert_eq!(
                 calls.load(Ordering::SeqCst),
                 1,

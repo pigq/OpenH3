@@ -16,6 +16,12 @@ use crate::vertex;
 /// Unified interface for LLM API providers
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
+    /// Optional local revalidation immediately before executing tools. A
+    /// managed host can withdraw access while a request awaits approval.
+    async fn authorize_tool(&self) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError>;
 }
 

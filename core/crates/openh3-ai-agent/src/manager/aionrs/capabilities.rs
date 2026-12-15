@@ -20,6 +20,10 @@ pub(super) struct CapabilityProvider {
 
 #[async_trait]
 impl LlmProvider for CapabilityProvider {
+    async fn authorize_tool(&self) -> Result<(), ProviderError> {
+        self.inner.authorize_tool().await
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<tokio::sync::mpsc::Receiver<LlmEvent>, ProviderError> {
         if let Ok(mut tools) = self.snapshot.write() {
             *tools = request.tools.clone();

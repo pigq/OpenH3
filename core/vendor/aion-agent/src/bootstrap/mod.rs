@@ -78,6 +78,7 @@ pub struct AgentBootstrap {
     runtime_env: Vec<(String, String)>,
     tool_policy: ToolPolicy,
     structured_children: bool,
+    switchable_tools: bool,
 }
 
 struct BootstrapEnvironment {
@@ -117,6 +118,7 @@ impl AgentBootstrap {
             runtime_env: Vec::new(),
             tool_policy: ToolPolicy::default(),
             structured_children: false,
+            switchable_tools: false,
         }
     }
 
@@ -147,6 +149,13 @@ impl AgentBootstrap {
     /// Keep native Spawn children scoped to the parent turn's future.
     pub fn structured_children(mut self, enabled: bool) -> Self {
         self.structured_children = enabled;
+        self
+    }
+
+    /// Prepare a second prompt for hosts whose model can lose or regain
+    /// tool support. The normal tool policy remains the upper bound.
+    pub fn switchable_tools(mut self) -> Self {
+        self.switchable_tools = true;
         self
     }
 
@@ -185,7 +194,17 @@ impl AgentBootstrap {
         let mcp = self.connect_mcp(&mut registry, &builtin_names).await;
 
         let skills = self.load_skills(&environment.workspace, mcp.manager.as_deref()).await;
-        let prompt_usage = self.configure_system_prompt(&environment, &skills);
+        let mut cache = SystemPromptCache::new();
+        let (prompt, prompt_usage) = self.system_prompt(&environment, &skills, &self.tool_policy, &mut cache);
+        let text_only = self.switchable_tools.then(|| {
+            self.system_prompt(
+                &environment,
+                &skills,
+                &ToolPolicy::allow_only(Vec::<String>::new()),
+                &mut cache,
+            )
+        });
+        self.config.system_prompt = Some(prompt);
 
         self.register_agent_tools(&mut registry, &provider, &environment.workspace, skills);
         let plan_active_flag = self.register_plan_tools(&mut registry);
@@ -204,6 +223,9 @@ impl AgentBootstrap {
 
         engine.set_mcp_origins(&mcp.origins);
         engine.set_discovery(discovery, pinned);
+        if let Some((prompt, usage)) = text_only {
+            engine.set_text_only_prompt(prompt, usage);
+        }
         Ok(BootstrapResult {
             engine,
             provider,
@@ -304,11 +326,16 @@ impl AgentBootstrap {
         load_all_skills(workspace, &self.extra_skill_dirs, false, mcp_manager).await
     }
 
-    fn configure_system_prompt(&mut self, environment: &BootstrapEnvironment, skills: &[SkillMetadata]) -> PromptUsage {
-        let mut prompt_cache = SystemPromptCache::new();
+    fn system_prompt(
+        &self,
+        environment: &BootstrapEnvironment,
+        skills: &[SkillMetadata],
+        policy: &ToolPolicy,
+        prompt_cache: &mut SystemPromptCache,
+    ) -> (String, PromptUsage) {
         let workspace = self.workspace.to_string_lossy();
         let system_prompt = build_system_prompt_with_shell_and_tool_policy(
-            &mut prompt_cache,
+            prompt_cache,
             self.config.system_prompt.as_deref(),
             &workspace,
             &self.config.model,
@@ -318,7 +345,7 @@ impl AgentBootstrap {
             environment.memory_dir.as_deref(),
             false,
             self.config.compact.toon,
-            &self.tool_policy,
+            policy,
         );
         let memory_prompt = prompt_cache.sections.get("memory").map(String::as_str);
         let skills_prompt = prompt_cache.sections.get("skills").map(String::as_str);
@@ -336,7 +363,7 @@ impl AgentBootstrap {
         };
         let visible_skills = skills
             .iter()
-            .filter(|skill| self.tool_policy.allows("Skill") && !skill.disable_model_invocation)
+            .filter(|skill| policy.allows("Skill") && !skill.disable_model_invocation)
             .map(|skill| skill.name.clone())
             .collect();
         let prompt_usage = PromptUsage::from_sections(
@@ -346,8 +373,7 @@ impl AgentBootstrap {
             memory_files,
             visible_skills,
         );
-        self.config.system_prompt = Some(system_prompt);
-        prompt_usage
+        (system_prompt, prompt_usage)
     }
 
     fn register_agent_tools(

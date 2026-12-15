@@ -38,9 +38,30 @@ pub async fn execute_tool_calls(
     registry: &ToolRegistry,
     tool_calls: &[ContentBlock],
     confirmer: &Arc<Mutex<ToolConfirmer>>,
+    hooks: Option<&mut HookEngine>,
+    compaction_level: aion_compact::CompactLevel,
+    toon_enabled: bool,
+) -> Result<ToolCallOutcome, ExecutionControl> {
+    execute_authorized_calls(
+        registry,
+        tool_calls,
+        confirmer,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_authorized_calls(
+    registry: &ToolRegistry,
+    tool_calls: &[ContentBlock],
+    confirmer: &Arc<Mutex<ToolConfirmer>>,
     mut hooks: Option<&mut HookEngine>,
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
+    authorization: Option<&dyn aion_providers::LlmProvider>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
@@ -60,6 +81,11 @@ pub async fn execute_tool_calls(
                     }
                     None => approved.push(call),
                 }
+            }
+            if !approved.is_empty()
+                && let Some(gate) = authorization
+            {
+                gate.authorize_tool().await.map_err(ExecutionControl::Unauthorized)?;
             }
             // Reborrow as shared for concurrent execution.
             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
@@ -81,6 +107,9 @@ pub async fn execute_tool_calls(
                         modifiers.push(None);
                     }
                     None => {
+                        if let Some(gate) = authorization {
+                            gate.authorize_tool().await.map_err(ExecutionControl::Unauthorized)?;
+                        }
                         // Reborrow as shared for execute_single, then reclaim mut for merge.
                         let block;
                         let modifier;
@@ -115,6 +144,7 @@ pub async fn execute_tool_calls(
 pub enum ExecutionControl {
     Quit,
     CheckpointFailed,
+    Unauthorized(aion_providers::ProviderError),
 }
 
 impl From<std::io::Error> for ExecutionControl {
@@ -322,6 +352,7 @@ pub async fn execute_tool_calls_with_approval(
         compaction_level,
         toon_enabled,
         &mut ToolProgress::default(),
+        None,
     )
     .await
 }
@@ -341,6 +372,7 @@ pub(crate) async fn execute_tool_calls_with_progress(
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
     progress: &mut ToolProgress,
+    authorization: Option<&dyn aion_providers::LlmProvider>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut modifiers = Vec::new();
 
@@ -421,6 +453,9 @@ pub(crate) async fn execute_tool_calls_with_progress(
             }
         }
 
+        if let Some(gate) = authorization {
+            gate.authorize_tool().await.map_err(ExecutionControl::Unauthorized)?;
+        }
         // Only a dispatched call may have had side effects. Approval waits
         // and calls later in this batch remain explicitly unstarted.
         progress.record(ToolStep::Started)?;

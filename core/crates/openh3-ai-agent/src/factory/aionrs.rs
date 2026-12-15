@@ -45,47 +45,22 @@ fn merge_skill_index_into_system_prompt(system_prompt: Option<String>, index: &s
     }
 }
 
-fn managed_binding_error(error: crate::managed::ProviderError) -> AgentError {
-    use crate::managed::ProviderError;
-
-    let error = match error {
-        ProviderError::Api { status, message } => {
-            // Only exact adapter-owned classifications may describe account state.
-            let message = match (status, message.as_str()) {
-                (400, "Managed account request invalid") => "Managed account request invalid",
-                (401, "Managed account authentication required") => "Managed account authentication required",
-                (403, "Managed model selection unavailable") => "Managed model selection unavailable",
-                (409, "Managed account binding changed") => "Managed account binding changed",
-                (500, "Managed account storage unavailable") => "Managed account storage unavailable",
-                (503, "Managed account gateway temporarily unavailable") => {
-                    "Managed account gateway temporarily unavailable"
-                }
-                _ => "Managed account request failed",
-            };
-            ProviderError::Api {
-                status,
-                message: message.into(),
-            }
-        }
-        ProviderError::Connection(message) if message == "Managed account invocation cancelled" => ProviderError::Api {
-            status: 409,
-            message: "Managed account binding changed".into(),
-        },
-        ProviderError::Connection(_) | ProviderError::Http(_) => ProviderError::Api {
-            status: 503,
-            message: "Managed account gateway temporarily unavailable".into(),
-        },
-        ProviderError::RateLimited { retry_after_ms, .. } => ProviderError::RateLimited {
-            retry_after_ms,
-            body: None,
-        },
-        ProviderError::Parse(_) => ProviderError::Parse("Managed account response invalid".into()),
-        ProviderError::PromptTooLong(_) => {
-            ProviderError::PromptTooLong("Managed request exceeds provider limit".into())
-        }
-        ProviderError::ManagedInsufficientBalance => ProviderError::ManagedInsufficientBalance,
-    };
-    AgentError::bad_gateway(error.to_string())
+fn provider_session(
+    session_directory: &Path,
+    workspace: &str,
+    conversation_id: &str,
+    fork: Option<&ForkSpec>,
+    managed: bool,
+) -> Result<Option<Session>, AgentError> {
+    let mut session = resolve_build_session(session_directory, workspace, conversation_id, fork)?;
+    // Managed projections must see the untouched checkpoint. Only legacy
+    // custom providers continue to repair incomplete historical calls.
+    if let Some(session) = &mut session
+        && !managed
+    {
+        sanitize_session_messages(&mut session.messages);
+    }
+    Ok(session)
 }
 
 pub(super) async fn build(
@@ -200,7 +175,7 @@ pub(super) async fn build(
     }
 
     let provider_id = &model.provider_id;
-    let row = deps
+    let mut row = deps
         .provider_repo
         .find_by_id(&ctx.user_id, provider_id)
         .await
@@ -222,8 +197,44 @@ pub(super) async fn build(
         .unwrap_or(&model.model)
         .to_owned();
 
-    let model_overrides = resolve_model_compat_overrides(&model_id, &row.model_settings)?;
+    // An old managed settings document is only a hint. The resolver can
+    // replace it from the verified account catalog before admission.
+    let mut model_overrides = if managed {
+        resolve_model_compat_overrides(&model_id, &row.model_settings).unwrap_or_default()
+    } else {
+        resolve_model_compat_overrides(&model_id, &row.model_settings)?
+    };
     let managed_provider = if managed {
+        if row.managed_by.as_deref() != Some("cloud_account") || model.use_model.is_some() || !row.enabled {
+            return Err(AgentError::bad_request("Managed model selection is unavailable"));
+        }
+        let resolver = deps
+            .managed_credentials
+            .clone()
+            .ok_or_else(|| AgentError::bad_request("Managed account resolver unavailable"))?;
+        let previous = model_overrides.openai_api_mode;
+        let provider = crate::managed::ManagedProvider::bind_selected(
+            resolver,
+            ctx.user_id.clone(),
+            provider_id.clone(),
+            model_id.clone(),
+            previous,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::managed::ProviderError::Parse(ref message) if message == "Managed model protocol is unverified" => {
+                AgentError::bad_request("Managed model protocol is unverified")
+            }
+            _ => crate::managed::diagnostic::binding_error(error, &model_id, previous),
+        })?;
+        // Refresh may have admitted a newly added model, removed this one, or
+        // replaced the protocol. Never take the mode from the pre-refresh row.
+        row = deps
+            .provider_repo
+            .find_by_id(&ctx.user_id, provider_id)
+            .await
+            .map_err(|_| AgentError::internal("Failed to check managed provider config"))?
+            .ok_or_else(|| AgentError::bad_request("Managed model selection is unavailable"))?;
         let models: Vec<String> =
             serde_json::from_str(&row.models).map_err(|_| AgentError::bad_request("Invalid managed model catalog"))?;
         let enabled: HashMap<String, bool> = row
@@ -234,31 +245,18 @@ pub(super) async fn build(
             .map_err(|_| AgentError::bad_request("Invalid managed model permissions"))?
             .unwrap_or_default();
         if row.managed_by.as_deref() != Some("cloud_account")
-            || model.use_model.is_some()
             || !row.enabled
             || !models.contains(&model_id)
             || enabled.get(&model_id) == Some(&false)
+            || provider.revoked()
         {
             return Err(AgentError::bad_request("Managed model selection is unavailable"));
         }
-        let mode = model_overrides
-            .openai_api_mode
-            .ok_or_else(|| AgentError::bad_request("Managed model protocol is unverified"))?;
-        let resolver = deps
-            .managed_credentials
-            .clone()
-            .ok_or_else(|| AgentError::bad_request("Managed account resolver unavailable"))?;
-        Some(
-            crate::services::managed::ManagedProvider::bind(
-                resolver,
-                ctx.user_id.clone(),
-                provider_id.clone(),
-                model_id.clone(),
-                mode,
-            )
-            .await
-            .map_err(managed_binding_error)?,
-        )
+        model_overrides = resolve_model_compat_overrides(&model_id, &row.model_settings)?;
+        if model_overrides.openai_api_mode != Some(provider.selected().mode) {
+            return Err(AgentError::bad_request("Managed model protocol is unverified"));
+        }
+        Some(provider)
     } else {
         None
     };
@@ -309,11 +307,12 @@ pub(super) async fn build(
 
     let session_directory = deps.data_dir.join("aionrs-sessions");
 
-    let resume_session = resolve_build_session(
+    let resume_session = provider_session(
         &session_directory,
         &ctx.workspace,
         &ctx.conversation_id,
         overrides.fork.as_ref(),
+        managed,
     )?;
 
     let source_owner = ctx.user_id.clone();
@@ -400,7 +399,7 @@ pub(super) async fn build(
             // Another builder won the create race. Reload the persisted state
             // and construct a resumed engine so the successful retry retains
             // the same session id and future turns remain durable.
-            let persisted = resolve_build_session(&config.session_directory, &workspace, &conversation_id, None)?
+            let persisted = provider_session(&config.session_directory, &workspace, &conversation_id, None, managed)?
                 .ok_or_else(|| AgentError::internal("Aionrs session disappeared after a create race"))?;
             AionrsAgentManager::new_with_approvals(
                 conversation_id,
@@ -435,11 +434,8 @@ pub(super) async fn build(
 /// legacy in-workspace layout) → a fork materialized from `extra.fork` (first
 /// open of a forked conversation) → none (fresh session).
 ///
-/// Loaded histories are sanitized: orphaned assistant tool-calls left behind
-/// when the user pressed Stop mid-stream are dropped, because strict
-/// providers (Ollama-style, some OpenAI-compatible proxies) reject replayed
-/// assistants with `tool_calls != null` and `content == null` when no
-/// matching tool_result follows. See ELECTRON-1HV / ELECTRON-1J6.
+/// Leave recovered calls and results intact until the host selects its
+/// provider-specific validation policy.
 fn resolve_build_session(
     session_directory: &Path,
     workspace: &str,
@@ -448,13 +444,11 @@ fn resolve_build_session(
 ) -> Result<Option<Session>, AgentError> {
     let session_mgr = SessionManager::new(session_directory.to_path_buf(), 100);
     match session_mgr.load(conversation_id) {
-        Ok(mut session) => {
-            let dropped = sanitize_session_messages(&mut session.messages);
+        Ok(session) => {
             info!(
                 conversation_id = %conversation_id,
                 session_id = %session.id,
                 message_count = session.messages.len(),
-                sanitized_dropped = dropped,
                 "Loaded existing aionrs session for resume"
             );
             return Ok(Some(session));
@@ -474,13 +468,11 @@ fn resolve_build_session(
     let legacy_dir = Path::new(workspace).join(".aionrs/sessions");
     let legacy_mgr = SessionManager::new(legacy_dir.clone(), 100);
     match legacy_mgr.load(conversation_id) {
-        Ok(mut session) => {
-            let dropped = sanitize_session_messages(&mut session.messages);
+        Ok(session) => {
             info!(
                 conversation_id = %conversation_id,
                 session_id = %session.id,
                 message_count = session.messages.len(),
-                sanitized_dropped = dropped,
                 "Loaded legacy aionrs session from workspace"
             );
             return Ok(Some(session));
@@ -527,7 +519,7 @@ fn resolve_build_session(
             Some(anchor) => ForkBoundary::AtTurn(anchor),
             None => ForkBoundary::Head,
         };
-        let mut session = session_mgr
+        let session = session_mgr
             .fork_from(&parent, Some(conversation_id), boundary)
             .map_err(|error| {
                 warn!(
@@ -539,13 +531,11 @@ fn resolve_build_session(
                 );
                 AgentError::bad_request(format!("Cannot fork the parent session: {error}"))
             })?;
-        let dropped = sanitize_session_messages(&mut session.messages);
         info!(
             conversation_id = %conversation_id,
             parent_session_id = %fork.parent_session_id,
             last_turn_id = fork.last_turn_id.as_deref().unwrap_or("HEAD"),
             message_count = session.messages.len(),
-            sanitized_dropped = dropped,
             "Materialized aionrs fork session from parent"
         );
         return Ok(Some(session));

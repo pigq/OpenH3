@@ -3,9 +3,12 @@ use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 pub use aion_providers::ProviderError;
 use aion_providers::{LlmProvider, openai::OpenAIProvider};
 use aion_types::llm::{LlmEvent, LlmRequest};
-use aion_types::message::StopReason;
+use aion_types::message::{ContentBlock, Message, StopReason};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) mod diagnostic;
 
 pub const MANAGED_KEY_PLACEHOLDER: &str = "openh3-managed-credential-resolver";
 pub(crate) const TOOL_CAPABILITY_ERROR: &str = "Managed model tools changed or this text-only model cannot continue tool history; choose a tools-capable model or start a new conversation";
@@ -14,10 +17,21 @@ pub(crate) const TOOL_CAPABILITY_ERROR: &str = "Managed model tools changed or t
 pub struct ManagedCredentials {
     endpoint: String,
     key: String,
+    supports_tools: Option<bool>,
 }
 impl ManagedCredentials {
     pub fn new(endpoint: String, key: String) -> Self {
-        Self { endpoint, key }
+        Self {
+            endpoint,
+            key,
+            supports_tools: None,
+        }
+    }
+
+    /// The final local grant check takes place after any token recovery.
+    pub fn with_supports_tools(mut self, allowed: bool) -> Self {
+        self.supports_tools = Some(allowed);
+        self
     }
 }
 
@@ -34,9 +48,37 @@ pub struct ManagedAccountBinding {
     pub identity: Option<ManagedAccountIdentity>,
 }
 
+/// Only the verified, execution-relevant part of a catalog row. Prices and
+/// display metadata do not alter the running engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ManagedModelSelection {
+    pub mode: OpenAiApiMode,
+    pub supports_tools: bool,
+    pub context_limit: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+}
+
 /// The composition root bridges this port to the account domain.
 #[async_trait::async_trait]
 pub trait ManagedCredentialResolver: Send + Sync {
+    /// Called at build and at a new user turn, never by tool continuations.
+    /// Only the account adapter may refresh the catalog or change protocol.
+    async fn selection(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        previous: Option<OpenAiApiMode>,
+    ) -> Result<ManagedModelSelection, ProviderError> {
+        let mode = previous.ok_or_else(|| ProviderError::Parse("Managed model protocol is unverified".into()))?;
+        Ok(ManagedModelSelection {
+            mode,
+            supports_tools: self.supports_tools(owner, provider, model, mode).await?,
+            context_limit: None,
+            max_output_tokens: None,
+        })
+    }
+
     /// Read the verified capability under the same original grant as resolution.
     async fn supports_tools(
         &self,
@@ -45,6 +87,16 @@ pub trait ManagedCredentialResolver: Send + Sync {
         model: &str,
         mode: OpenAiApiMode,
     ) -> Result<bool, ProviderError>;
+    /// Local gate for a tool dispatch, including after an approval wait.
+    async fn authorize_tool(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        mode: OpenAiApiMode,
+    ) -> Result<bool, ProviderError> {
+        self.supports_tools(owner, provider, model, mode).await
+    }
     async fn subscribe(&self, owner: &str, provider: &str) -> Result<watch::Receiver<bool>, ProviderError>;
     /// Legacy/test resolvers without authenticated identity stay unavailable.
     async fn binding(&self, owner: &str, provider: &str) -> Result<ManagedAccountBinding, ProviderError> {
@@ -68,10 +120,10 @@ pub struct ManagedProvider {
     owner: String,
     provider: String,
     model: String,
-    mode: OpenAiApiMode,
+    selected: watch::Sender<ManagedModelSelection>,
     lifetime: watch::Receiver<bool>,
+    retired: CancellationToken,
     source: Option<openh3_common::HistoricalModelSource>,
-    supports_tools: bool,
 }
 impl ManagedProvider {
     pub async fn bind(
@@ -81,9 +133,19 @@ impl ManagedProvider {
         model: String,
         mode: OpenAiApiMode,
     ) -> Result<Arc<Self>, ProviderError> {
+        Self::bind_selected(resolver, owner, provider, model, Some(mode)).await
+    }
+
+    pub(crate) async fn bind_selected(
+        resolver: Arc<dyn ManagedCredentialResolver>,
+        owner: String,
+        provider: String,
+        model: String,
+        previous: Option<OpenAiApiMode>,
+    ) -> Result<Arc<Self>, ProviderError> {
         let binding = resolver.binding(&owner, &provider).await?;
         let lifetime = binding.lifetime;
-        let source = match binding.identity {
+        let identity = match binding.identity {
             Some(identity) => {
                 if identity.owner != owner
                     || identity.provider_id != provider
@@ -93,48 +155,159 @@ impl ManagedProvider {
                 {
                     return Err(cancelled_error());
                 }
-                Some(openh3_common::HistoricalModelSource::CloudAccount {
-                    issuer: identity.issuer,
-                    subject: identity.subject,
-                    provider_id: provider.clone(),
-                    model: model.clone(),
-                    protocol: protocol_name(mode).into(),
-                })
+                Some(identity)
             }
             None => None,
         };
-        if *lifetime.borrow() {
+        let selected = tokio::select! {
+            biased;
+            _ = cancelled(lifetime.clone()) => return Err(cancelled_error()),
+            result = resolver.selection(&owner, &provider, &model, previous) => result?.checked()?,
+        };
+        if *lifetime.borrow() || lifetime.has_changed().is_err() {
             return Err(cancelled_error());
         }
-        let supports_tools = resolver.supports_tools(&owner, &provider, &model, mode).await?;
+        let source = identity.map(|identity| openh3_common::HistoricalModelSource::CloudAccount {
+            issuer: identity.issuer,
+            subject: identity.subject,
+            provider_id: provider.clone(),
+            model: model.clone(),
+            protocol: protocol_name(selected.mode).into(),
+        });
         Ok(Arc::new(Self {
             resolver,
             owner,
             provider,
             model,
-            mode,
+            selected: watch::channel(selected).0,
             lifetime,
+            retired: CancellationToken::new(),
             source,
-            supports_tools,
         }))
     }
-    pub fn tool_policy(&self) -> aion_agent::tool_policy::ToolPolicy {
-        if self.supports_tools {
-            aion_agent::tool_policy::ToolPolicy::Unrestricted
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.owner
+    }
+    pub(crate) fn matches(&self, model: &openh3_common::ProviderWithModel) -> bool {
+        self.provider == model.provider_id && self.model == model.model && model.use_model.is_none()
+    }
+    pub(crate) fn revoked(&self) -> bool {
+        self.retired.is_cancelled() || *self.lifetime.borrow() || self.lifetime.has_changed().is_err()
+    }
+    /// A removed worker may still be referenced by a delayed orchestrator.
+    /// Retire this engine without affecting sibling sessions on the same grant.
+    pub(crate) fn retire(&self) {
+        self.retired.cancel();
+    }
+    pub(crate) fn selected(&self) -> ManagedModelSelection {
+        *self.selected.borrow()
+    }
+    /// Engine sessions have independent turn locks, even if a caller supplies
+    /// the same initial binding for a fork. Children share the parent's copy.
+    pub(crate) fn for_engine(&self) -> Arc<Self> {
+        Arc::new(Self {
+            resolver: self.resolver.clone(),
+            owner: self.owner.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            selected: watch::channel(self.selected()).0,
+            lifetime: self.lifetime.clone(),
+            retired: self.retired.child_token(),
+            source: self.source.clone(),
+        })
+    }
+    pub(crate) async fn prepare(
+        &self,
+        engine: &mut aion_agent::engine::AgentEngine,
+        turn_id: &str,
+    ) -> Result<(), crate::AgentError> {
+        let previous = self.selected();
+        let next = if engine.current_turn_id() == Some(turn_id) {
+            // A host continuation is still part of the same user turn.
+            previous
         } else {
-            aion_agent::tool_policy::ToolPolicy::allow_only(std::iter::empty::<String>())
+            self.resolver
+                .selection(&self.owner, &self.provider, &self.model, Some(previous.mode))
+                .await
+                .and_then(ManagedModelSelection::checked)
+                .map_err(|error| diagnostic::binding_error(error, &self.model, Some(previous.mode)))?
+        };
+        let reject = |error| diagnostic::binding_error(error, &self.model, Some(next.mode));
+        let history = engine
+            .turn_history()
+            .ok_or_else(|| reject(ProviderError::ManagedHistoryIncompatible))?;
+        aion_providers::validate_managed_history(history, next.mode).map_err(reject)?;
+        if !next.supports_tools && has_tool_history(history) {
+            return Err(reject(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into())));
         }
+        if self.revoked() {
+            return Err(reject(cancelled_error()));
+        }
+        if previous != next {
+            next.apply(engine);
+            self.selected.send_replace(next);
+            tracing::info!(
+                protocol = protocol_name(next.mode),
+                supports_tools = next.supports_tools,
+                "Updated managed model binding before user turn"
+            );
+        }
+        Ok(())
     }
     /// No account reads: only facts captured with this binding's lifetime.
     pub fn historical_source(&self, owner: &str) -> Option<openh3_common::HistoricalModelSource> {
-        if owner != self.owner || *self.lifetime.borrow() || self.lifetime.has_changed().is_err() {
+        if owner != self.owner || self.revoked() {
             return None;
         }
-        self.source.clone()
+        let mut source = self.source.clone()?;
+        if let openh3_common::HistoricalModelSource::CloudAccount { protocol, .. } = &mut source {
+            *protocol = protocol_name(self.selected().mode).into();
+        }
+        Some(source)
     }
     pub async fn cancelled(&self) {
-        cancelled(self.lifetime.clone()).await
+        tokio::select! {
+            _ = self.retired.cancelled() => {}
+            _ = cancelled(self.lifetime.clone()) => {}
+        }
     }
+}
+
+impl ManagedModelSelection {
+    fn checked(self) -> Result<Self, ProviderError> {
+        // Token arithmetic in the embedded engine uses usize percentages,
+        // while the outbound protocol accepts a u32 budget.
+        if self
+            .context_limit
+            .is_some_and(|n| n == 0 || n > (usize::MAX / 255) as u64)
+            || self.max_output_tokens.is_some_and(|n| {
+                n == 0 || n > u64::from(u32::MAX) || self.context_limit.is_some_and(|context| n > context)
+            })
+        {
+            return Err(ProviderError::Api {
+                status: 400,
+                message: "Managed model capabilities unsupported".into(),
+            });
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn apply(self, engine: &mut aion_agent::engine::AgentEngine) {
+        engine.bind_openai_turn(
+            self.mode,
+            self.supports_tools,
+            self.context_limit.and_then(|limit| usize::try_from(limit).ok()),
+            self.max_output_tokens.and_then(|limit| u32::try_from(limit).ok()),
+        );
+    }
+}
+
+fn has_tool_history(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }))
 }
 
 pub(crate) fn protocol_name(mode: OpenAiApiMode) -> &'static str {
@@ -160,45 +333,73 @@ async fn cancelled(mut lifetime: watch::Receiver<bool>) {
 
 #[async_trait::async_trait]
 impl LlmProvider for ManagedProvider {
+    async fn authorize_tool(&self) -> Result<(), ProviderError> {
+        let selected = self.selected();
+        if self.revoked() {
+            return Err(cancelled_error());
+        }
+        if !selected.supports_tools
+            || !self
+                .resolver
+                .authorize_tool(&self.owner, &self.provider, &self.model, selected.mode)
+                .await?
+        {
+            return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+        }
+        if self.revoked() {
+            return Err(cancelled_error());
+        }
+        Ok(())
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
         if request.model != self.model {
             return Err(ProviderError::Parse(
                 "Managed model differs from verified selection".into(),
             ));
         }
+        let selection = self.selected();
+        let mode = selection.mode;
         let supports_tools = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
-            result = self.resolver.supports_tools(&self.owner, &self.provider, &self.model, self.mode) => result?,
+            result = self.resolver.supports_tools(&self.owner, &self.provider, &self.model, mode) => result?,
         };
-        if supports_tools != self.supports_tools {
+        if supports_tools != selection.supports_tools {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
-        if !supports_tools
-            && (!request.tools.is_empty()
-                || request.messages.iter().any(|message| {
-                    message.content.iter().any(|block| {
-                        matches!(
-                            block,
-                            aion_types::message::ContentBlock::ToolUse { .. }
-                                | aion_types::message::ContentBlock::ToolResult { .. }
-                        )
-                    })
-                }))
-        {
+        if !supports_tools && (!request.tools.is_empty() || has_tool_history(&request.messages)) {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
         let credentials = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
-            result = self.resolver.resolve(&self.owner, &self.provider, &self.model, self.mode) => result?,
+            result = self.resolver.resolve(&self.owner, &self.provider, &self.model, mode) => result?,
         };
+        if credentials
+            .supports_tools
+            .is_some_and(|granted| granted != selection.supports_tools)
+        {
+            return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+        }
         let provider = OpenAIProvider::new_managed(
             &credentials.key,
             &credentials.endpoint,
-            self.mode,
+            mode,
             ProviderCompat::openai_defaults(),
         )?;
+        // Child agents and compaction can supply their own output budgets.
+        let bounded;
+        let request = match selection.max_output_tokens.and_then(|limit| u32::try_from(limit).ok()) {
+            Some(limit) if request.max_tokens.is_none_or(|max| max > limit) => {
+                bounded = LlmRequest {
+                    max_tokens: Some(limit),
+                    ..request.clone()
+                };
+                &bounded
+            }
+            _ => request,
+        };
         let mut upstream = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
@@ -206,6 +407,7 @@ impl LlmProvider for ManagedProvider {
         };
         let (tx, rx) = mpsc::channel(64);
         let lifetime = self.lifetime.clone();
+        let retired = self.retired.clone();
         tokio::spawn(async move {
             let forward_tx = tx.clone();
             let forwarding = async move {
@@ -216,14 +418,23 @@ impl LlmProvider for ManagedProvider {
                 while let Some(event) = upstream.recv().await {
                     match event {
                         LlmEvent::Done { .. } => terminal = Some(event),
-                        LlmEvent::Error(_) => {
-                            let _ = tx.send(LlmEvent::Error("Managed provider stream failed".into())).await;
+                        LlmEvent::Error(message) => {
+                            let message = if aion_providers::error::ManagedStreamFailure::parse(&message).is_some() {
+                                message
+                            } else {
+                                "Managed provider stream failed".into()
+                            };
+                            let _ = tx.send(LlmEvent::Error(message)).await;
                             return;
                         }
                         event => {
                             match &event {
                                 LlmEvent::TextDelta(delta) => text |= !delta.trim().is_empty(),
                                 LlmEvent::ToolUse { id, name, input, .. } => {
+                                    if !supports_tools {
+                                        let _ = tx.send(LlmEvent::Error(TOOL_CAPABILITY_ERROR.into())).await;
+                                        return;
+                                    }
                                     if id.trim().is_empty() || name.trim().is_empty() || !input.is_object() {
                                         let _ = tx
                                             .send(LlmEvent::Error(
@@ -257,7 +468,10 @@ impl LlmProvider for ManagedProvider {
             };
             tokio::select! {
                 biased;
-                _ = cancelled(lifetime) => {
+                _ = async { tokio::select! {
+                    _ = cancelled(lifetime) => {}
+                    _ = retired.cancelled() => {}
+                }} => {
                     // The forwarding future (and upstream receiver) is already
                     // dropped. Deliver an error even if buffered text filled the channel.
                     let _ = tx.send(LlmEvent::Error("Managed account invocation cancelled".into())).await;

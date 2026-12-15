@@ -17,7 +17,7 @@ use crate::context_usage::{
     estimate_tool_definitions_tokens,
 };
 use crate::error::AgentError;
-use crate::orchestration::{ExecutionControl, execute_tool_calls, execute_tool_calls_with_progress};
+use crate::orchestration::{ExecutionControl, execute_authorized_calls, execute_tool_calls_with_progress};
 use crate::output::OutputSink;
 use crate::plan::prompt::plan_mode_instructions;
 use crate::plan::state::PlanState;
@@ -32,7 +32,7 @@ use crate::tool_policy::ToolPolicy;
 use crate::turn::{FinalizationReason, ToolLoopWarning, TurnGuardAction, TurnGuards, TurnKind, TurnOutcome};
 use aion_compact::CompactLevel;
 use aion_config::compact::CompactConfig;
-use aion_config::compat::ProviderCompat;
+use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 use aion_config::config::Config;
 use aion_config::hooks::HookEngine;
 use aion_protocol::ToolApprovalManager;
@@ -64,6 +64,14 @@ pub struct AgentResult {
 /// (or the whole answer) inside reasoning content; a normal turn with tools
 /// still available lets them recover, unlike the tool-less finalization path.
 const EMPTY_FINAL_RETRY_PROMPT: &str = "The previous response contained no visible answer text. Respond again now: provide the answer as visible text, or issue the intended tool call as a proper tool call. Do not leave the answer or tool calls inside reasoning.";
+
+struct AlternateToolPrompt {
+    enabled: bool,
+    policy: ToolPolicy,
+    prompt: String,
+    usage: PromptUsage,
+    original_compact: CompactConfig,
+}
 
 pub struct AgentEngine {
     // Provider request configuration.
@@ -110,6 +118,7 @@ pub struct AgentEngine {
     tools: ToolRegistry,
     /// Runtime authorization applied to tool advertisement and execution.
     tool_policy: ToolPolicy,
+    alternate_tool_prompt: Option<Box<AlternateToolPrompt>>,
     /// Compatibility names remain callable by old histories, but do not consume
     /// a second full schema on every request when their replacement is available.
     legacy_aliases: HashMap<String, String>,
@@ -227,6 +236,7 @@ impl AgentEngine {
                 .unwrap_or(DEFAULT_MAX_TOOL_CALL_FAILURE),
             tools,
             tool_policy: ToolPolicy::default(),
+            alternate_tool_prompt: None,
             legacy_aliases: HashMap::new(),
             catalog: Default::default(),
             confirmer: Arc::new(Mutex::new(confirmer)),
@@ -328,6 +338,7 @@ impl AgentEngine {
                 .unwrap_or(DEFAULT_MAX_TOOL_CALL_FAILURE),
             tools,
             tool_policy: ToolPolicy::default(),
+            alternate_tool_prompt: None,
             legacy_aliases: HashMap::new(),
             catalog: Default::default(),
             confirmer: Arc::new(Mutex::new(confirmer)),
@@ -369,6 +380,59 @@ impl AgentEngine {
     /// Get a reference to the resolved compat settings
     pub fn compat(&self) -> &ProviderCompat {
         &self.compat
+    }
+
+    /// Hosts must check the unmodified checkpoint before adding the next user
+    /// message. An interrupted tool batch needs recovery first.
+    pub fn turn_history(&self) -> Option<&[Message]> {
+        self.tool_progress.is_none().then_some(&self.messages)
+    }
+
+    pub(crate) fn set_text_only_prompt(&mut self, prompt: String, usage: PromptUsage) {
+        self.alternate_tool_prompt = Some(Box::new(AlternateToolPrompt {
+            enabled: false,
+            policy: ToolPolicy::allow_only(Vec::<String>::new()),
+            prompt,
+            usage,
+            original_compact: self.compact_config.clone(),
+        }));
+    }
+
+    /// Update a switchable provider under the host's exclusive turn lock.
+    /// Keep the session, usage, approvals, tool registry, and MCP connections.
+    pub fn bind_openai_turn(
+        &mut self,
+        mode: OpenAiApiMode,
+        tools: bool,
+        context_limit: Option<usize>,
+        output: Option<u32>,
+    ) {
+        let Some(alternate) = self.alternate_tool_prompt.as_mut() else {
+            return;
+        };
+        self.compat.transport.openai_api_mode = Some(mode);
+        self.max_tokens = output;
+        self.compact_config = alternate.original_compact.clone();
+        if let Some(window) = context_limit {
+            let compact = &mut self.compact_config;
+            compact.context_window = window;
+            // The default reserves target a 200k window. Keep a usable input
+            // budget when the catalog advertises a much smaller context.
+            compact.output_reserve = compact
+                .output_reserve
+                .min(window / 8)
+                .min(output.unwrap_or(u32::MAX) as usize);
+            compact.autocompact_buffer = compact.autocompact_buffer.min(window / 16);
+            compact.emergency_buffer = compact.emergency_buffer.min(window / 64);
+        }
+        if alternate.enabled == tools {
+            alternate.enabled = !tools;
+            std::mem::swap(&mut self.system_prompt, &mut alternate.prompt);
+            std::mem::swap(&mut self.prompt_usage, &mut alternate.usage);
+            std::mem::swap(&mut self.tool_policy, &mut alternate.policy);
+            self.refresh_discovery();
+            self.refresh_local_context_estimate();
+        }
     }
 
     pub fn tool_names(&self) -> Vec<String> {
@@ -922,6 +986,7 @@ impl AgentEngine {
                 self.compact_level,
                 self.toon_enabled,
                 progress,
+                Some(self.provider.as_ref()),
             )
             .await
             {
@@ -933,6 +998,10 @@ impl AgentEngine {
                     self.abort_current_turn("Tool approval interrupted");
                     return Err(AgentError::UserAborted);
                 }
+                Err(ExecutionControl::Unauthorized(error)) => {
+                    self.abort_current_turn("Tool authorization changed");
+                    return Err(error.into());
+                }
                 Err(ExecutionControl::CheckpointFailed) => {
                     self.abort_current_turn("Could not save tool progress");
                     return Err(AgentError::ApiError("Could not save tool progress".into()));
@@ -940,17 +1009,19 @@ impl AgentEngine {
             }
         } else {
             // Terminal mode: use interactive confirmation
-            match execute_tool_calls(
+            match execute_authorized_calls(
                 &self.tools,
                 &executable_tool_calls,
                 &self.confirmer,
                 self.hooks.as_mut(),
                 self.compact_level,
                 self.toon_enabled,
+                Some(self.provider.as_ref()),
             )
             .await
             {
                 Ok(o) => (o.results, o.modifiers, o.follow_up_blocks),
+                Err(ExecutionControl::Unauthorized(error)) => return Err(error.into()),
                 Err(_) => {
                     self.save_session();
                     return Err(AgentError::UserAborted);
