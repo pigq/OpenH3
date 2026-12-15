@@ -1,5 +1,6 @@
 //! Domain adapter, assembled only by AppServices.
-use openh3_ai_agent::managed::{ManagedCredentialResolver, ManagedCredentials, ProviderError};
+use aion_config::compat::OpenAiApiMode;
+use openh3_ai_agent::managed::{ManagedCredentialResolver, ManagedCredentials, ManagedModelSelection, ProviderError};
 use openh3_system::provider::cloud_account::{CloudAccountError, CloudAccountService};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -12,6 +13,11 @@ fn account_error(error: CloudAccountError) -> ProviderError {
     };
     match error {
         CloudAccountError::Input => api(400, "Managed account request invalid"),
+        CloudAccountError::CatalogUnavailable => api(503, "Managed catalog unavailable"),
+        CloudAccountError::ModelUnavailable => api(403, "Managed model unavailable"),
+        CloudAccountError::ModelAmbiguous => api(409, "Managed model ambiguous"),
+        CloudAccountError::ModelUnsupported => api(422, "Managed model protocol unsupported"),
+        CloudAccountError::ModelCapabilityUnsupported => api(422, "Managed model capabilities unsupported"),
         CloudAccountError::Authentication => api(401, "Managed account authentication required"),
         CloudAccountError::Policy => api(403, "Managed model selection unavailable"),
         CloudAccountError::Conflict => api(409, "Managed account binding changed"),
@@ -51,6 +57,55 @@ fn account_error(error: CloudAccountError) -> ProviderError {
 }
 #[async_trait::async_trait]
 impl ManagedCredentialResolver for AccountCredentials {
+    async fn selection(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        _previous: Option<OpenAiApiMode>,
+    ) -> Result<ManagedModelSelection, ProviderError> {
+        let selected = self
+            .0
+            .current_model(owner, provider, model)
+            .await
+            .map_err(|err| match err {
+                CloudAccountError::Policy => ProviderError::Api {
+                    status: 403,
+                    message: "Managed account access denied".into(),
+                },
+                other => account_error(other),
+            })?;
+        let mode = match selected.protocol.as_str() {
+            "ChatCompletions" => OpenAiApiMode::ChatCompletions,
+            "Responses" => OpenAiApiMode::Responses,
+            _ => return Err(account_error(CloudAccountError::ModelUnsupported)),
+        };
+        Ok(ManagedModelSelection {
+            mode,
+            supports_tools: selected.supports_tools,
+            context_limit: Some(
+                selected
+                    .context_limit
+                    .try_into()
+                    .map_err(|_| account_error(CloudAccountError::ModelCapabilityUnsupported))?,
+            ),
+            max_output_tokens: Some(selected.max_output_tokens),
+        })
+    }
+
+    async fn authorize_tool(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        _mode: OpenAiApiMode,
+    ) -> Result<bool, ProviderError> {
+        self.0
+            .authorize_current_tools(owner, provider, model)
+            .await
+            .map_err(account_error)
+    }
+
     async fn supports_tools(
         &self,
         owner: &str,
@@ -59,7 +114,7 @@ impl ManagedCredentialResolver for AccountCredentials {
         mode: aion_config::compat::OpenAiApiMode,
     ) -> Result<bool, ProviderError> {
         self.0
-            .authorize_model(
+            .authorize_pinned_model(
                 owner,
                 provider,
                 model,
@@ -107,14 +162,15 @@ impl ManagedCredentialResolver for AccountCredentials {
             .inference_credentials(owner, provider)
             .await
             .map_err(account_error)?;
-        self.0
-            .authorize_model(owner, provider, model, protocol)
+        let supports_tools = self
+            .0
+            .authorize_pinned_model(owner, provider, model, protocol)
             .await
             .map_err(account_error)?;
-        Ok(ManagedCredentials::new(
-            credentials.endpoint().into(),
-            credentials.key().into(),
-        ))
+        Ok(
+            ManagedCredentials::new(credentials.endpoint().into(), credentials.key().into())
+                .with_supports_tools(supports_tools),
+        )
     }
 }
 

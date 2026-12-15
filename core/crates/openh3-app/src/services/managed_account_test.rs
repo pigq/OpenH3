@@ -91,6 +91,9 @@ fn account_adapter_rejects_protocol_and_unrelated_domain_failures_without_claimi
 #[derive(Default)]
 struct Gateway {
     actor: AtomicUsize,
+    catalogs: AtomicUsize,
+    price_version: AtomicUsize,
+    partial_error: AtomicBool,
     silent: AtomicBool,
     calls: Mutex<Vec<(String, Value)>>,
     refreshes: AtomicUsize,
@@ -148,6 +151,10 @@ async fn gateway(State(state): State<Arc<Gateway>>, request: Request) -> Respons
         }
         state.calls.lock().unwrap().push((auth, body));
         state.opened.notify_one();
+        if state.partial_error.swap(false, Ordering::SeqCst) {
+            return ([("content-type","text/event-stream"),("x-oneapi-request-id","20261215060507123456789abcdefghijklmnop")],
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"SECRET_SUPPLIER_DETAIL\"}}}\n\n").into_response();
+        }
         if state.silent.load(Ordering::SeqCst) {
             return (
                 [("content-type", "text/event-stream")],
@@ -186,18 +193,22 @@ async fn gateway(State(state): State<Arc<Gateway>>, request: Request) -> Respons
             json!({"credentials":credentials()})
         }
         "/api/openh3/models" => {
+            state.catalogs.fetch_add(1, Ordering::SeqCst);
             let protocol = if state.responses.load(Ordering::SeqCst) {
                 "Responses"
             } else {
                 "ChatCompletions"
             };
-            let models = if state.withdrawn.load(Ordering::SeqCst) {
+            let mut models = if state.withdrawn.load(Ordering::SeqCst) {
                 vec![]
             } else {
                 vec![
                     json!({"model_id":"verified-model","display_name":"Verified","provider":"Loopback","purpose":"text","protocol":protocol,"input_capabilities":["text"],"supports_tools":true,"context_limit":4096,"max_output_tokens":64,"compatibility_version":"fixture-v1","evidence":"loopback-only","quotes":[{"group":"default","kind":"request","unit":"USD_per_request","group_ratio":"1","cache_write_mode":"none","version":"v1","quota_per_usd":"500000","per_request":"0"}]}),
                 ]
             };
+            if let Some(model) = models.first_mut() {
+                model["quotes"][0]["per_request"] = json!(state.price_version.load(Ordering::SeqCst).to_string());
+            }
             json!({"status":"available","quote_semantics":"observed_rules_not_frozen_final_charge","models":models})
         }
         "/api/openh3/revoke" => {
@@ -1150,8 +1161,7 @@ async fn real_account_refresh_logout_closes_silent_socket_before_revoke_and_neve
         );
         manager.send_message(message()).await.unwrap();
         wait(&state.opened).await;
-        // This engine retains its old model and mode. A locally observed
-        // withdrawal must block its next invocation before HTTP is emitted.
+        // Observed withdrawal must block a reused engine before its next POST.
         state.withdrawn.store(true, Ordering::SeqCst);
         service.models(&owner).await.unwrap();
         let error = manager.send_message(message()).await.unwrap_err();
@@ -1159,7 +1169,9 @@ async fn real_account_refresh_logout_closes_silent_socket_before_revoke_and_neve
             error.code(),
             Some(openh3_api_types::AgentErrorCode::UserLlmProviderModelNotFound)
         );
-        assert!(format!("{error:?}").contains("API error 403: Managed model selection unavailable"));
+        let detail: Value = serde_json::from_str(error.stream_error().detail.as_deref().unwrap()).unwrap();
+        assert_eq!(detail["reason"], "model_unavailable");
+        assert_eq!(detail["status"], 403);
         assert_eq!(error.into_stream_error().retryable, Some(false));
         assert_eq!(state.calls.lock().unwrap().len(), 1);
         state.withdrawn.store(false, Ordering::SeqCst);
@@ -1450,8 +1462,10 @@ async fn historical_source_actual_turns_reuse_reload_fork_and_account_replacemen
             &owner,
             &conv.id,
             &ConversationRowUpdate {
+                // Keep the actual selected provider/model for the reuse case.
+                // A different selection must now invalidate a managed worker.
                 model: Some(Some(
-                    json!({"provider_id":"mutable-b","model":"mutable-model-b"}).to_string(),
+                    json!({"provider_id":provider,"model":"verified-model","use_model":null}).to_string(),
                 )),
                 extra: Some(json!({"workspace":dir.path(),"model_source":{"subject":"forged"}}).to_string()),
                 ..Default::default()
@@ -1503,6 +1517,113 @@ async fn historical_source_actual_turns_reuse_reload_fork_and_account_replacemen
                 "tool result must reach the follow-up native request"
             );
         }
+        // Exercise a live reused worker without changing the stored user selection.
+        // A refresh driven by another window changes the catalog between turns.
+        // Every send below crosses the real orchestrator, emitter and SQLite.
+        if mode == OpenAiApiMode::ChatCompletions {
+            let baseline = state.calls.lock().unwrap().len();
+            let original_count = state.catalogs.load(Ordering::SeqCst);
+            for (index, (responses, quote)) in [(true, 0), (true, 1), (false, 1)].into_iter().enumerate() {
+                state.responses.store(responses, Ordering::SeqCst);
+                state.price_version.store(quote, Ordering::SeqCst);
+                account.models(&owner).await.unwrap();
+                let mut request = turn_request();
+                request.content = format!("handover-round-{index}");
+                let outcome = service.run_agent_turn(request).await.unwrap();
+                assert!(
+                    matches!(
+                        outcome.status,
+                        openh3_conversation::ConversationAgentTurnStatus::Completed
+                    ),
+                    "{index}"
+                );
+                assert_eq!(builds.load(Ordering::SeqCst), 1);
+                let protocol = if responses { "responses" } else { "chat_completions" };
+                let rows:Vec<String>=sqlx::query_scalar("SELECT model_source FROM messages WHERE conversation_id=? AND model_source IS NOT NULL ORDER BY created_at DESC LIMIT 2")
+                    .bind(&conv.id).fetch_all(db.pool()).await.unwrap();
+                assert_eq!(rows.len(), 2);
+                for source in rows {
+                    let src: HistoricalModelSource = serde_json::from_str(&source).unwrap();
+                    assert!(
+                        matches!(src,HistoricalModelSource::CloudAccount{protocol:ref actual,ref model,..} if actual==protocol && model=="verified-model")
+                    );
+                }
+                let calls = state.calls.lock().unwrap();
+                assert_eq!(calls.len(), baseline + index + 1);
+                let body = &calls.last().unwrap().1;
+                assert_eq!(body["stream"], true);
+                assert_eq!(body["model"], "verified-model");
+                let turns = body[if responses { "input" } else { "messages" }].as_array().unwrap();
+                let tracked = turns
+                    .iter()
+                    .filter(|row| {
+                        row["call_id"] == "fixture-read" && row["type"] == "function_call_output"
+                            || row["tool_call_id"] == "fixture-read" && row["role"] == "tool"
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(tracked.len(), 1, "tool results must survive both switches");
+                assert!(tracked[0].to_string().contains("synthetic source fixture"));
+                assert!(turns.iter().any(|row| row.to_string().contains("Reply OK again")));
+                let path = if responses {
+                    "/v1/responses"
+                } else {
+                    "/v1/chat/completions"
+                };
+                println!(
+                    "PHASE2 reused=true same_conversation=true preserved_tool_results=1 round={} path={path} inference_posts=1 quote_changed={}",
+                    index + 1,
+                    index == 1
+                );
+            }
+            state.responses.store(true, Ordering::SeqCst);
+            account.models(&owner).await.unwrap();
+            state.partial_error.store(true, Ordering::SeqCst);
+            let before_error = state.calls.lock().unwrap().len();
+            let mut request = turn_request();
+            request.content = "interrupted handover".into();
+            let result = service.run_agent_turn(request).await.unwrap();
+            assert!(matches!(
+                result.status,
+                openh3_conversation::ConversationAgentTurnStatus::Failed
+            ));
+            assert_eq!(
+                state.calls.lock().unwrap().len(),
+                before_error + 1,
+                "partial output cannot start another POST"
+            );
+            let tips: Vec<String> = sqlx::query_scalar(
+                "SELECT content FROM messages WHERE conversation_id=? AND type='tips' ORDER BY created_at DESC",
+            )
+            .bind(&conv.id)
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+            let managed = tips
+                .iter()
+                .find(|t| t.contains("openh3_managed_v1"))
+                .expect("real persisted tip missing fixed diagnostics");
+            assert!(!managed.contains("SECRET_SUPPLIER_DETAIL"));
+            let tip: Value = serde_json::from_str(managed).unwrap();
+            let detail: Value = serde_json::from_str(tip["error"]["detail"].as_str().unwrap()).unwrap();
+            assert_eq!(detail["stage"], "streaming");
+            assert_eq!(detail["protocol"], "responses");
+            assert_eq!(detail["request_id"], "20261215060507123456789abcdefghijklmnop");
+            state.responses.store(false, Ordering::SeqCst);
+            account.models(&owner).await.unwrap();
+            assert_eq!(
+                state.catalogs.load(Ordering::SeqCst),
+                original_count + 5,
+                "no redundant model or tool-step catalog calls"
+            );
+            assert_eq!(
+                service
+                    .get_message(&owner, &conv.id, &sent.msg_id)
+                    .await
+                    .unwrap()
+                    .model_source,
+                Some(source_a.clone())
+            );
+        }
         // Hold an actual A build across logout/B login; its later publication must not adopt B.
         let delayed_conv = service
             .create(
@@ -1551,7 +1672,7 @@ async fn historical_source_actual_turns_reuse_reload_fork_and_account_replacemen
         let binding_b = ManagedProvider::bind(
             Arc::new(AccountCredentials(account.clone())),
             owner.clone(),
-            provider_b,
+            provider_b.clone(),
             "verified-model".into(),
             mode,
         )
@@ -1576,6 +1697,20 @@ async fn historical_source_actual_turns_reuse_reload_fork_and_account_replacemen
         service.run_agent_turn(turn_request()).await.unwrap();
         assert_eq!(state.calls.lock().unwrap().len(), requests_before);
         tasks.kill_and_wait(&conv.id, None).await;
+        // Account B is selected explicitly. Keeping the old provider ID
+        // would make the task manager retire the replacement on reuse.
+        repo.update(
+            &owner,
+            &conv.id,
+            &ConversationRowUpdate {
+                model: Some(Some(
+                    json!({"provider_id":provider_b,"model":"verified-model","use_model":null}).to_string(),
+                )),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let manager_b = Arc::new(
             AionrsAgentManager::new_with_managed_provider(
                 "historical-turn-b".into(),

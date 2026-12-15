@@ -352,9 +352,43 @@ impl ConversationTurnOrchestrator {
                     }
                 }
             }
-            // Read the concrete built/reused binding after cancellation/mode checks;
-            // never consult today's mutable conversation model or account here.
-            let model_source = agent.historical_source(&input.user_id);
+            // Prepare the actual engine before stamping either side of this
+            // exchange. A managed reservation pins this selection through send.
+            if runtime_state.is_cancelling(&input.conv_id)
+                || runtime_state.take_deferred_cancel(&input.conv_id, &input.turn_id)
+            {
+                self.service.broadcast_turn_settled_without_relay(
+                    &input.user_id,
+                    &input.conv_id,
+                    &input.turn_id,
+                    &msg_id,
+                );
+                return Err(ConversationTurnResult {
+                    status: ConversationTurnStatus::Completed,
+                    error_message: None,
+                });
+            }
+            let prepared = match agent.prepare_turn(&input.user_id, &input.turn_id).await {
+                Ok(turn) => turn,
+                Err(error) => {
+                    let top_level_code = agent_error_top_level_code(&error);
+                    let failure = AgentSendError::from_agent_error(error);
+                    self.service
+                        .persist_and_broadcast_send_failure_tip(
+                            &input.user_id,
+                            &input.conv_id,
+                            &input.turn_id,
+                            &failure,
+                            Some(top_level_code),
+                        )
+                        .await;
+                    return Err(ConversationTurnResult {
+                        status: ConversationTurnStatus::Failed,
+                        error_message: Some(failure.to_string()),
+                    });
+                }
+            };
+            let model_source = prepared.historical_source();
             if let (Some(id), Some(source)) = (input.persisted_user_message_id.as_deref(), model_source.as_ref()) {
                 match self
                     .service
@@ -407,7 +441,7 @@ impl ConversationTurnOrchestrator {
             let (send_error_tx, send_error_rx) = oneshot::channel();
 
             tokio::spawn(async move {
-                if let Err(e) = send_agent.send_message(current_send).await {
+                if let Err(e) = prepared.send_message(current_send).await {
                     let failure_message = send_error_display_message(&e);
                     record_agent_session_failure(
                         &feedback_service,

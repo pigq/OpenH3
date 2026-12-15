@@ -72,6 +72,9 @@ impl AgentSendError {
     }
 
     pub fn from_agent_error_ref(err: &AgentError) -> Self {
+        if let AgentError::Managed(error) = err {
+            return error.clone();
+        }
         let detail = err.public_message();
         let managed_detail = match err {
             AgentError::Unauthorized(message) if message == "Managed account authentication required" => {

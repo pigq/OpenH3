@@ -6,6 +6,32 @@ use openh3_api_types::{
 
 use crate::protocol::send_error::{AgentSendError, classify_managed_account_detail, classify_upstream_detail};
 
+pub(super) fn managed_send_error(
+    error: &AionrsAgentError,
+    model: &str,
+    mode: aion_config::compat::OpenAiApiMode,
+) -> Option<AgentSendError> {
+    use crate::managed::diagnostic;
+    match error {
+        AionrsAgentError::Provider(error) => Some(diagnostic::provider_error(error, model, mode)),
+        AionrsAgentError::ApiError(message) if message == crate::managed::TOOL_CAPABILITY_ERROR => Some(
+            diagnostic::provider_error(&ProviderError::Parse(message.clone()), model, mode),
+        ),
+        AionrsAgentError::ApiError(message)
+            if message.starts_with("Managed provider ")
+                || message.starts_with("SSE parse error: Managed provider ") =>
+        {
+            Some(diagnostic::stream_error(message, model, mode))
+        }
+        AionrsAgentError::ContextTooLong { .. } => Some(diagnostic::provider_error(
+            &ProviderError::PromptTooLong(String::new()),
+            model,
+            mode,
+        )),
+        _ => None,
+    }
+}
+
 pub(super) fn aionrs_engine_error_to_send_error(error: &AionrsAgentError) -> AgentSendError {
     let detail = format!("Aionrs agent error: {error}");
     match error {
@@ -55,6 +81,9 @@ impl AionrsRuntimeErrorSummary {
 
 pub(super) fn aionrs_runtime_error_summary(error: &AionrsAgentError) -> AionrsRuntimeErrorSummary {
     match error {
+        AionrsAgentError::Provider(ProviderError::ManagedHistoryIncompatible) => {
+            AionrsRuntimeErrorSummary::new("provider", Some("history_incompatible"))
+        }
         AionrsAgentError::Provider(ProviderError::ManagedInsufficientBalance) => AionrsRuntimeErrorSummary {
             http_status: Some(402),
             ..AionrsRuntimeErrorSummary::new("provider", Some("account_balance"))
@@ -109,6 +138,14 @@ fn aionrs_provider_error_to_send_error(error: &ProviderError, detail: String) ->
         return classified;
     }
     match error {
+        ProviderError::ManagedHistoryIncompatible => provider_send_error(
+            "This conversation cannot be safely projected to the selected protocol",
+            AgentErrorCode::UserLlmProviderInvalidRequest,
+            detail,
+            false,
+            AgentErrorResolutionKind::StartNewSession,
+            Some(AgentErrorResolutionTarget::NewConversation),
+        ),
         ProviderError::ManagedInsufficientBalance => provider_send_error(
             "Cloud account balance is insufficient",
             AgentErrorCode::CloudAccountInsufficientBalance,
