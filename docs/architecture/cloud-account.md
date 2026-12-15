@@ -448,6 +448,30 @@ configuration failures do not enter the transient retry loop. Cancellation drops
 both pending I/O and backoff. Failed attempts do not emit terminal conversation
 errors; exhaustion emits the final sanitized classification once.
 
+### Correctable HTTP 400 responses
+
+Only managed, stateless `/v1/responses` requests with `store=false` qualify for
+correction before a stream is exposed. The client inspects the structured
+error code and changes only optional metadata.
+
+| Rejection | Correction |
+| --- | --- |
+| `unsupported_parameter` with `param=include` | Omit the projector's exact `["reasoning.encrypted_content"]` include list. |
+| `invalid_encrypted_content` | Remove reasoning items carrying nonempty encrypted content from the projected history. |
+| `native_request_failed` | On a tool continuation only, remove opaque reasoning items and optional function-call item IDs and status fields. This fallback is available only before any other correction. |
+
+Each change must remove something present in the request. The first two
+rejections can require two different corrections. A repeated rejection,
+an unknown code or an unchanged body stops this path. All corrected sends
+consume the same retry count and 120-second deadline as transport recovery.
+The original model, user inputs, `call_id` bindings and tool results stay
+intact. The transport never invokes the tools or edits the saved session.
+The client can log a validated `X-Oneapi-Request-Id` and the correction type
+to correlate a rejection with the gateway. A generic gateway error alone
+cannot identify the upstream cause.
+
+### Stream recovery and diagnostics
+
 The consumed SSE stream is never replaced with a new POST, including an empty
 or malformed stream. A lost initial response can repeat upstream computation or
 charging; the client does not claim gateway idempotency or replay completed tools.
@@ -459,9 +483,9 @@ bounded buffer. A receiver dropped before completion sends DELETE to cancel the
 original request. Completion disarms cancellation. A gateway restart, expired
 buffer, rejected offset or upstream generation failure remains a terminal error.
 They use a 15-second connection timeout and a 120-second per-read idle timeout,
-with no total generation deadline. Non-success response bodies are dropped
-without waiting for EOF, except for the exact native HTTP 402 balance code,
-which has a one-second, 64 KiB inspection bound. The existing bounded 64 KiB
+with no total generation deadline. The client inspects eligible HTTP 400
+rejections and the native HTTP 402 balance code for at most one second and
+64 KiB each. It drops other HTTP error bodies. The existing bounded 64 KiB
 success-JSON inspector is retained. Error values retain a status where available
 and fixed categories, removing raw upstream body, URL and parser error text
 before delivery, including fields exposed through Debug. Direct parser Error
