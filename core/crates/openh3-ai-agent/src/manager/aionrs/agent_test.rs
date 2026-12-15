@@ -1099,6 +1099,8 @@ mod approval_integration {
         let workspace = temp.path().to_string_lossy().into_owned();
         let workspace_for_server = workspace.clone();
         let repeated_rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shell_results = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let observed = shell_results.clone();
         let app=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>| {
         let messages=body["messages"].as_array().unwrap();
         let last=messages.last().unwrap();
@@ -1106,6 +1108,11 @@ mod approval_integration {
         let user=&messages[user_index];
         let text=user["content"].as_str().or_else(||user["content"][0]["text"].as_str()).unwrap();
         let msg=text.strip_prefix("write ").unwrap();
+        if msg=="shell-automatic" && last["role"]=="tool" {
+            observed.lock().unwrap().extend(messages[user_index+1..].iter()
+                .filter(|m|m["role"]=="tool")
+                .map(|m|m["content"].as_str().unwrap().to_owned()));
+        }
         // Two real calls deliberately carry identical provider IDs and arguments.
         // Drive the provider by round, independently of deduplicated wire history.
         let send_tool=if msg=="reused" { repeated_rounds.fetch_add(1,Ordering::SeqCst)<2 } else { last["role"]=="user" };
@@ -1219,12 +1226,33 @@ mod approval_integration {
             fs::write(temp.path().join("check.sh"), "echo run >> runs.txt\n").unwrap();
         }
         write_turn(&manager, "shell-automatic", &[]).await;
-        assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 2);
+        let shell_executed = marker.is_file();
+        {
+            let results = shell_results.lock().unwrap();
+            assert_eq!(results.len(), 2);
+            if shell_executed {
+                assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 2);
+                assert!(results.iter().all(|result| result.contains("Exit code: 0")));
+            } else {
+                // Restricted Windows installations decline scripts even after
+                // agent approval. Verify both outcomes instead of changing policy.
+                assert!(cfg!(windows));
+                assert!(
+                    results.iter().all(|result| result.contains("PSSecurityException")
+                        && result.contains("PowerShell denied this script")),
+                    "{results:?}"
+                );
+            }
+        }
         for mode in ["auto_edit", "default"] {
             manager.set_config_option("mode", mode).await.unwrap();
             write_turn(&manager, &format!("shell-{mode}"), &["cancel", "cancel"]).await;
         }
-        assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 2);
+        if shell_executed {
+            assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 2);
+        } else {
+            assert!(!marker.exists());
+        }
         server.abort();
     }
 }

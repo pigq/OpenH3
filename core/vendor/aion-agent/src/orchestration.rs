@@ -215,10 +215,22 @@ async fn execute_and_record<R>(
             } else {
                 execution.follow_up_blocks
             };
-            let error_content = if r.is_error && tool.is_deferred() {
+            let error_content = if r.is_error
+                && name == "ExecCommand"
+                && r.content.contains("PSSecurityException")
+                && r.content.contains("UnauthorizedAccess")
+                && input["cmd"]
+                    .as_str()
+                    .is_some_and(|cmd| cmd.to_ascii_lowercase().contains(".ps1"))
+            {
+                format!(
+                    "PowerShell denied this script. An additional app approval cannot resolve this. Do not repeat the script or change system policy. Use an available dedicated tool for supported document reads.\n{}",
+                    r.content
+                )
+            } else if r.is_error && tool.is_deferred() {
                 maybe_append_deferred_hint(&r.content, tool.input_schema(), input)
             } else {
-                r.content.clone()
+                r.content
             };
             let content = truncate_result(&error_content, max_size);
             let content = aion_compact::compact_output(&content, compaction_level);

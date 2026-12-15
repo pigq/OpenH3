@@ -167,6 +167,62 @@ mod tests {
         }
     }
 
+    struct MockScriptDenial;
+
+    #[async_trait::async_trait]
+    impl Tool for MockScriptDenial {
+        fn name(&self) -> &str {
+            "ExecCommand"
+        }
+        fn description(&self) -> &str {
+            "Test command"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            json!({})
+        }
+        fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+            false
+        }
+        async fn execute(&self, input: serde_json::Value) -> aion_types::tool::ToolResult {
+            aion_types::tool::ToolResult {
+                content: input["result"].as_str().unwrap().to_string(),
+                is_error: input["failed"].as_bool().unwrap(),
+            }
+        }
+        fn category(&self) -> aion_protocol::events::ToolCategory {
+            aion_protocol::events::ToolCategory::Exec
+        }
+    }
+
+    #[tokio::test]
+    async fn script_policy_failure_is_identified_without_suggesting_a_new_approval() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(MockScriptDenial));
+        let refused =
+            "Exit code: 1\nSTDOUT:\n\nSTDERR:\nPSSecurityException\nFullyQualifiedErrorId : UnauthorizedAccess";
+        for (failed, output, expected) in [
+            (true, refused, true),
+            (false, refused, false),
+            (true, "Permission denied", false),
+        ] {
+            let call = ContentBlock::ToolUse {
+                id: "script".into(),
+                name: "ExecCommand".into(),
+                input: json!({
+                    "cmd":r#"& "$pwd\check.ps1""#,"shell":"powershell","failed":failed,"result":output
+                }),
+                extra: None,
+            };
+            let (result, _, _) = execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            let ContentBlock::ToolResult { content, is_error, .. } = result else {
+                panic!("missing result")
+            };
+            assert_eq!(is_error, failed);
+            assert_eq!(content.contains("PowerShell denied this script"), expected);
+            assert!(content.contains(output));
+        }
+    }
+
     struct MockNonDeferredTool;
 
     #[async_trait::async_trait]
