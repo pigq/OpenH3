@@ -14,6 +14,8 @@ import {
 const bing = (title: string, host = 'example.com') =>
   '<li class="b_algo"><h2><a href="https://' + host + '/">' + title + '</a></h2></li>';
 const searchPage = (url: string, text: string) => ({ url, text, contentType: 'text/html', status: 200 });
+const raw = (domain: string, snippet: string) =>
+  '<a class="result__a" href="https://' + domain + '/">Title</a><a class="result__snippet">' + snippet + '</a>';
 describe('built-in web research', () => {
   const domestic =
     '<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=abc" data-mdurl="https://www.pendu3d.com/"><em>班度科技</em> - 裸眼3D</a></h3><p class="res-desc"><span data-result-summary>光场显示</span></p></li>';
@@ -207,6 +209,45 @@ describe('built-in web research', () => {
     });
     await expect(work).rejects.toMatchObject({ name: 'AbortError' });
     expect(started).toBe(2);
+  });
+
+  it('preserves units and distinct evidence beyond the excerpt even with a common prefix', async () => {
+    const result = await searchWeb('班度科技', {
+      verify: true,
+      read: async (url) => {
+        if (url.includes('so.com/s?'))
+          return searchPage(
+            url,
+            domestic +
+              domestic.replace('www.pendu3d.com', 'other.org') +
+              domestic.replace('www.pendu3d.com', 'third.net')
+          );
+        const units = url.includes('other.org') ? '100 mW' : '100 MW';
+        return searchPage(url, units + '证据'.repeat(2000) + (url.includes('third.net') ? 'two' : 'one'));
+      },
+    });
+    expect(result.evidence?.duplicatePageCount).toBe(0);
+    expect(result.evidence?.distinctSourceCount).toBe(3);
+  });
+
+  it('strips site operators only from the company subject used to check relevance', async () => {
+    const result = await searchWeb('介绍一下班度科技这个企业 site:news.com', {
+      read: async (url) => {
+        expect(new URL(url).searchParams.get('q')).toContain('site:news.com');
+        if (url.includes('so.com/s?'))
+          return searchPage(url, domestic.replaceAll('班度', '另一家').replace('www.pendu3d.com', 'news.com'));
+        return searchPage(url, bing('班度科技', 'news.com'));
+      },
+    });
+    expect(result.provider).toBe('bing-cn');
+  });
+
+  it('keeps each snippet attached to its original result after deduplication', () => {
+    const hits = parseSearchResults(raw('a.test', 'a') + raw('a.test', 'a2') + raw('b.test', 'b'));
+    expect(hits[1].snippet).toBe('b');
+    expect(
+      parseSearchResults('<a class="result__a" href="https://a.test/">Title</a>' + raw('b.test', 'b'))[0].snippet
+    ).toBe('');
   });
 
   it.each([

@@ -54,15 +54,20 @@ export function readablePage(html: string, url: string, maxChars = 16000) {
 }
 export function parseSearchResults(html: string) {
   const results: Array<{ title: string; url: string; snippet: string }> = [];
-  const snippets = [
-    ...html.matchAll(/<(?:a|div)\b[^>]*class=["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div)>/gi),
-  ].map((match) => plain(match[1]));
-  for (const match of html.matchAll(/<a\b([^>]*class=["'][^"']*result__a[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi)) {
+  const anchors = [...html.matchAll(/<a\b([^>]*class=["'][^"']*result__a[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi)];
+  for (const [index, match] of anchors.entries()) {
     try {
-      const target = new URL(decode(href(match[1]) ?? ''), 'https://duckduckgo.com');
+      const raw = href(match[1]);
+      if (!raw) continue;
+      const target = new URL(decode(raw), 'https://duckduckgo.com');
       const url = validatePublicUrl(target.searchParams.get('uddg') ?? target.href).href;
-      if (!results.some((item) => item.url === url))
-        results.push({ title: plain(match[2]), url, snippet: snippets[results.length] ?? '' });
+      if (results.some((item) => item.url === url)) continue;
+      const block = html.slice(match.index + match[0].length, anchors[index + 1]?.index);
+      const snippet = /<(?:a|div)\b[^>]*class=["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div)>/i.exec(
+        block
+      )?.[1];
+      results.push({ title: plain(match[2]), url, snippet: plain(snippet ?? '') });
+      if (results.length >= 10) break;
     } catch {
       /* Invalid search hit is not an executable instruction. */
     }
@@ -174,7 +179,7 @@ async function readSources(hits: { url: string }[], read: typeof readPublicPage,
           url: target.href,
           title: title.slice(0, 200),
           status: 'read',
-          text: text.slice(0, 3500),
+          text,
           truncated: text.length > 3500,
           untrustedContent: true,
         };
@@ -194,7 +199,7 @@ async function readSources(hits: { url: string }[], read: typeof readPublicPage,
   for (const page of pages) {
     if (!page.text) continue;
     const domain = sourceDomain(new URL(page.url));
-    const key = page.text.replace(/\s+/g, '').toLowerCase();
+    const key = page.text;
     if (excerpts.has(key)) {
       page.status = 'duplicate';
       delete page.text;
@@ -202,6 +207,7 @@ async function readSources(hits: { url: string }[], read: typeof readPublicPage,
     } else {
       domains.add(domain);
       excerpts.add(key);
+      page.text = key.slice(0, 3500);
     }
   }
   return {
@@ -221,18 +227,13 @@ export async function searchWeb(
   const chinese =
     /\p{Script=Han}/u.test(query) && !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query);
   const site = siteRestriction(query);
+  const subjectQuery = query.replace(/(?:^|\s)site:\S+/gi, ' ').trim();
   const quoted = /["“]([^"”]+)["”]/u.exec(query)?.[1];
   const subject =
     /^(?:请)?(?:介绍一下|介绍|查一下|查询|了解一下)\s*(.{2,40}?)\s*(?:这(?:家|个)(?:企业|公司)|的(?:资料|简介))?[。？?]?$/u.exec(
-      query
+      subjectQuery
     )?.[1];
-  const focus =
-    quoted ??
-    subject ??
-    query
-      .replace(/(?:^|\s)site:\S+/gi, ' ')
-      .trim()
-      .split(/\s+/)[0];
+  const focus = quoted ?? subject ?? subjectQuery.split(/\s+/)[0];
   const compact = (value: string) => value.toLowerCase().replace(/[\s·()（）]/gu, '');
   const phrase = compact(focus);
   const company = phrase.replace(/(?:股份)?(?:有限责任|有限)?公司$/u, '').replace(/(?:科技|集团|企业|实业|股份)$/u, '');
