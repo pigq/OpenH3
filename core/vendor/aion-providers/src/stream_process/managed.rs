@@ -174,7 +174,7 @@ impl Parser {
             Self::Responses(state) => {
                 progress.started |= json.pointer("/item/type").and_then(Value::as_str) == Some("function_call")
                     || json["type"] == "response.function_call_arguments.delta";
-                state.parse(json, progress.text)
+                state.parse(json)
             }
         }
     }

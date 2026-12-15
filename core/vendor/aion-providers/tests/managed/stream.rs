@@ -84,6 +84,85 @@ async fn responses_completed_snapshot_text_is_preserved_once_without_private_rea
 }
 
 #[tokio::test]
+async fn responses_snapshot_appends_only_the_unseen_suffix_across_messages_and_parts() {
+    let frames = sse(&[
+        json!({"type":"response.output_text.delta","item_id":"msg1","output_index":0,"content_index":0,"delta":"a"}),
+        json!({"type":"response.output_text.delta","item_id":"msg1","output_index":0,"content_index":0,"delta":"bc"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[
+            {"type":"message","role":"assistant","id":"msg1","content":[
+                {"type":"output_text","text":"abcdef"},
+                {"type":"output_text","text":"中文"}
+            ]},
+            {"type":"message","role":"assistant","id":"msg2","content":[
+                {"type":"refusal","refusal":"拒绝"}
+            ]}
+        ]}}),
+    ]);
+    let events = from_stream(OpenAiApiMode::Responses, frames).await;
+    assert!(
+        matches!(events.as_slice(), [LlmEvent::TextDelta(first),LlmEvent::TextDelta(second),..,LlmEvent::Done {..}]
+        if first == "a" && second == "bc")
+    );
+    assert_eq!(visible_text(&events), "abcdef中文拒绝");
+}
+
+#[tokio::test]
+async fn responses_snapshot_never_repeats_whitespace_or_swallows_a_second_message() {
+    for prefix in [" \n\t", "答复", "👍"] {
+        let frames = sse(&[
+            json!({"type":"response.output_text.delta","delta":prefix}),
+            json!({"type":"response.completed","response":{"output":[
+                {"type":"message","content":[{"type":"output_text","text":prefix}]},
+                {"type":"message","content":[{"type":"output_text","text":"第二条"}]}
+            ]}}),
+        ]);
+        let events = from_stream(OpenAiApiMode::Responses, frames).await;
+        assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
+        assert_eq!(visible_text(&events), format!("{prefix}第二条"));
+    }
+}
+
+#[tokio::test]
+async fn responses_snapshot_reconciles_refusal_deltas_and_omits_non_assistant_items() {
+    let frames = sse(&[
+        json!({"type":"response.refusal.delta","delta":"拒"}),
+        json!({"type":"response.completed","response":{"output":[
+            {"type":"message","role":"user","content":[{"type":"output_text","text":SENTINEL}]},
+            {"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"拒绝"}]}
+        ]}}),
+    ]);
+    let events = from_stream(OpenAiApiMode::Responses, frames).await;
+    assert_eq!(visible_text(&events), "拒绝");
+    assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
+}
+
+#[tokio::test]
+async fn responses_snapshot_must_not_overwrite_already_visible_text_or_release_tools_on_conflict() {
+    for conflicting in ["a", "altered"] {
+        let frames = sse(&[
+            json!({"type":"response.output_text.delta","delta":"abc"}),
+            json!({"type":"response.completed","response":{"output":[
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":conflicting}]},
+                {"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{}"}
+            ]}}),
+        ]);
+        let events = from_stream(OpenAiApiMode::Responses, frames).await;
+        failure(&events, "streaming", "invalid");
+        assert_eq!(visible_text(&events), "abc");
+    }
+}
+
+fn visible_text(events: &[LlmEvent]) -> String {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            LlmEvent::TextDelta(delta) => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
 async fn unfinished_tool_streams_and_partial_text_end_with_interruption() {
     for (mode, partial, call) in [
         (

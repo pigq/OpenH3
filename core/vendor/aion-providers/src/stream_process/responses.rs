@@ -6,6 +6,8 @@ use crate::openai_responses;
 pub(super) struct Responses {
     state: openai_responses::StreamState,
     calls: Vec<Call>,
+    // Includes whitespace and refusal text, exactly as delivered to the consumer.
+    streamed_text: String,
 }
 
 /// A function may occur as deltas, as a finished output item, and again in
@@ -26,10 +28,11 @@ impl Responses {
         Self {
             state,
             calls: Vec::new(),
+            streamed_text: String::new(),
         }
     }
 
-    pub(super) fn parse(&mut self, mut event: Value, text: bool) -> Result<Vec<LlmEvent>, &'static str> {
+    pub(super) fn parse(&mut self, mut event: Value) -> Result<Vec<LlmEvent>, &'static str> {
         let index = event["output_index"].as_u64();
         let kind = event["type"].as_str().ok_or("invalid")?;
         match kind {
@@ -49,10 +52,10 @@ impl Responses {
                 }
                 return Ok(Vec::new());
             }
-            "response.completed" => return self.complete(&mut event, text),
+            "response.completed" => return self.complete(&mut event),
             "response.incomplete" if !self.calls.is_empty() => return Err("interrupted"),
-            "response.output_text.delta" | "response.refusal.delta" if !event["delta"].is_string() => {
-                return Err("invalid");
+            "response.output_text.delta" | "response.refusal.delta" => {
+                self.streamed_text.push_str(event["delta"].as_str().ok_or("invalid")?);
             }
             _ => {}
         }
@@ -111,7 +114,7 @@ impl Responses {
         Ok(())
     }
 
-    fn complete(&mut self, event: &mut Value, text: bool) -> Result<Vec<LlmEvent>, &'static str> {
+    fn complete(&mut self, event: &mut Value) -> Result<Vec<LlmEvent>, &'static str> {
         let response = if event.get("response").is_some() {
             &mut event["response"]
         } else {
@@ -125,20 +128,30 @@ impl Responses {
         }
         let output = response["output"].as_array_mut().ok_or("invalid")?;
         let mut events = Vec::new();
+        let mut snapshot = String::new();
         for (index, item) in output.iter().enumerate() {
             if item["type"] == "function_call" {
                 self.observe_item(Some(index as u64), item, true)?;
-            } else if !text && item["type"] == "message" {
+            } else if item["type"] == "message" && (item["role"].is_null() || item["role"] == "assistant") {
                 for part in item["content"].as_array().into_iter().flatten() {
                     let value = match part["type"].as_str() {
                         Some("output_text") => part["text"].as_str(),
                         Some("refusal") => part["refusal"].as_str(),
                         _ => None,
                     };
-                    if let Some(value) = value.filter(|s| !s.is_empty()) {
-                        events.push(LlmEvent::TextDelta(value.to_owned()));
+                    if let Some(value) = value {
+                        snapshot.push_str(value);
                     }
                 }
+            }
+        }
+        // Some gateways omit the final message snapshot entirely. When present,
+        // it can finish a partial delta or add whole parts and messages. The
+        // consumer is append-only, so a contradictory prefix cannot be repaired.
+        if !snapshot.is_empty() {
+            let suffix = snapshot.strip_prefix(&self.streamed_text).ok_or("invalid")?;
+            if !suffix.is_empty() {
+                events.push(LlmEvent::TextDelta(suffix.to_owned()));
             }
         }
         // Reuse the pinned parser for usage, provider metadata, function input
