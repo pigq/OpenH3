@@ -113,6 +113,13 @@ impl CloudAccountService {
     async fn catalog_for_owner(&self, owner: &str, manual: bool) -> Result<CloudAccountModelsResponse> {
         let started = self.catalog_sequence.load(Ordering::Relaxed);
         let original = self.read(owner).await?.ok_or(Error::Authentication)?;
+        // A pending login has no inference lifetime yet. Complete or reject
+        // that exact activation before accessing the owner's current cache.
+        let original = if original.inference_key.is_none() {
+            self.usable_grant(original).await?
+        } else {
+            original
+        };
         let flight = self.catalog_flight(owner).await;
         let mut slot = flight.lock().await;
         let catalog = self.catalog_snapshot(&original, &mut slot, started, manual).await?;
@@ -139,9 +146,7 @@ impl CloudAccountService {
     ) -> Result<Arc<CloudAccountModelsResponse>> {
         // Check indexed identity before touching the shared slot. The SQL
         // row may still be active if durable invalidation failed.
-        if s.inference_key.is_some() {
-            self.check_catalog_lifetime(s).await?;
-        }
+        self.check_catalog_lifetime(s).await?;
         if let Some(observation) = slot.as_ref().filter(|entry| entry.matches(s))
             && let Some(result) = observation.reuse(started, manual)
         {
