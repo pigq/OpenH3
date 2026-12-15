@@ -909,6 +909,149 @@ async fn runtime_can_emit_error_and_finish() {
 mod approval_integration {
     use super::*;
 
+    fn message(id: &str) -> SendMessageData {
+        SendMessageData {
+            raw_command_input: None,
+            content: id.into(),
+            msg_id: id.into(),
+            turn_id: Some(id.into()),
+            files: vec![],
+            inject_skills: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_while_waiting_for_engine_does_not_dispatch_or_cancel_next_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = make_test_config();
+        config.session_directory = root.path().join("sessions");
+        let agent = AionrsAgentManager::new("lock".into(), root.path().display().to_string(), config, None)
+            .await
+            .unwrap();
+        let mut events = agent.subscribe();
+        let lock = agent.engine.lock().await;
+        let work = agent.send_message(message("/help"));
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => panic!("unexpected early dispatch: {result:?}"),
+            event = events.recv() => assert!(matches!(event.unwrap(), AgentStreamEvent::BackendTurnBound(_))),
+        }
+        assert_eq!(agent.status(), Some(ConversationStatus::Running));
+        agent.cancel().await.unwrap();
+        timeout(Duration::from_secs(1), &mut work)
+            .await
+            .expect("cancel lost while engine was locked")
+            .unwrap();
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            AgentStreamEvent::Finish(FinishEventData {
+                local_completion: false,
+                ..
+            })
+        ));
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        drop(lock);
+        agent.send_message(message("/help")).await.unwrap();
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+            event,
+            AgentStreamEvent::Finish(FinishEventData {
+                local_completion: true,
+                ..
+            })
+        )));
+    }
+
+    #[tokio::test]
+    async fn stop_during_native_approval_finishes_without_error_or_another_write() {
+        use aion_agent::session::SessionManager;
+        use aion_types::message::ContentBlock;
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let files = ["first", "waiting"].map(|name| temp.path().join(name));
+        let writes: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                json!({
+                    "index": index, "id": format!("write-{index}"), "type": "function",
+                    "function": {"name":"Write", "arguments":json!({"file_path":path, "content":"done"}).to_string()}
+                })
+            })
+            .collect();
+        let calls = Arc::new(AtomicU64::new(0));
+        let requests = calls.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(_): Json<Value>| {
+                requests.fetch_add(1, Ordering::SeqCst);
+                let delta = json!({"choices":[{"delta":{"tool_calls":writes},"finish_reason":null}]});
+                let end = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
+                async move {
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("data: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = make_test_config();
+        config.provider = "openai".into();
+        config.model = "fixture".into();
+        config.base_url = Some(format!("http://{addr}/v1"));
+        config.compat_overrides.openai_api_mode = Some(aion_config::compat::OpenAiApiMode::ChatCompletions);
+        config.session_directory = temp.path().join("sessions");
+        let sessions = SessionManager::new(config.session_directory.clone(), 10);
+        let agent = AionrsAgentManager::new("stop".into(), temp.path().display().to_string(), config, None)
+            .await
+            .unwrap();
+        let mut events = agent.subscribe();
+        let work = agent.send_message(message("write-pair"));
+        tokio::pin!(work);
+        timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    result = &mut work => panic!("approval did not wait for stop: {result:?}"),
+                    event = events.recv() => if let AgentStreamEvent::AcpPermission(request) = event.unwrap() {
+                        let card = request.as_confirmation().unwrap();
+                        if card.call_id == "write-1" {
+                            agent.cancel().await.unwrap();
+                            break;
+                        }
+                        assert_eq!(card.call_id, "write-0");
+                        agent.confirm_and_wait("write-pair", &card.call_id,
+                            json!({"value":"proceed_once", "confirmation_id":card.id})).await.unwrap();
+                    }
+                }
+            }
+            work.await.expect("a stop must not be reported as a provider failure");
+        })
+        .await
+        .unwrap();
+        server.abort();
+        let mut finishes = 0;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                AgentStreamEvent::Error(_) => panic!("unexpected error on stop"),
+                AgentStreamEvent::Finish(_) => finishes += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(finishes, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(agent.get_confirmations().is_empty());
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), "done");
+        assert!(!files[1].exists());
+        let saved = sessions.load("stop").unwrap();
+        assert!(matches!(saved.messages.last().unwrap().content.as_slice(), [
+            ContentBlock::ToolResult { tool_use_id: first, is_error:false, .. },
+            ContentBlock::ToolResult { tool_use_id: second, is_error:true, content },
+        ] if first == "write-0" && second == "write-1" && content.contains("canceled by user") && content.contains("not started")));
+    }
+
     async fn write_turn(manager: &AionrsAgentManager, msg: &str, answers: &[&str]) {
         let mut rx = manager.subscribe();
         let work = manager.send_message(SendMessageData {

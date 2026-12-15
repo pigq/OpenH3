@@ -62,6 +62,25 @@ fn assistant_text(text: &str) -> Message {
 }
 
 #[test]
+fn reused_ids_are_matched_within_their_own_assistant_round() {
+    let mut messages = vec![
+        assistant_tool_call_with_name("same", ""),
+        user_tool_result("same"),
+        assistant_tool_call_with_name("same", "Write"),
+        user_tool_result("same"),
+        assistant_tool_call_with_name("same", ""),
+        user_tool_result("same"),
+        assistant_tool_call_with_name("same", "Write"),
+    ];
+    assert_eq!(sanitize_session_messages(&mut messages), 5);
+    assert!(matches!(&messages[0].content[..], [ContentBlock::ToolUse { name, .. }] if name == "Write"));
+    assert!(
+        matches!(&messages[1].content[..], [ContentBlock::ToolResult { tool_use_id, content, is_error:false }]
+        if tool_use_id == "same" && content == "ok")
+    );
+}
+
+#[test]
 fn drops_orphaned_assistant_tool_call_with_no_matching_result() {
     // user → assistant(tool_use, no text) — Stop pressed before tool_result
     let mut messages = vec![user_text("do thing"), assistant_tool_call(&["call_orphan"])];

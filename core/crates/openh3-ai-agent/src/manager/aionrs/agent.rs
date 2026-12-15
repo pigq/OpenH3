@@ -494,10 +494,12 @@ impl AionrsAgentManager {
     fn request_stop(&self, reason: Option<AgentKillReason>, operation: &'static str) -> bool {
         let was_running = self.runtime.status() == Some(ConversationStatus::Running);
 
-        self.permission_sink.clear();
-
         if was_running {
+            // The turn drops its approval receiver before clearing pending
+            // cards. Closing it here races the stop and looks like a failure.
             self.cancel_notify.notify_waiters();
+        } else {
+            self.permission_sink.clear();
         }
 
         info!(
@@ -597,6 +599,9 @@ impl IAgentTask for AionrsAgentManager {
             "Aionrs send_message started"
         );
         self.runtime.bump_activity();
+        // Register before publishing Running. notify_waiters wakes this turn
+        // even while it is queued on the engine, without a permit for the next.
+        let cancelled = self.cancel_notify.notified();
         self.runtime.reset_for_new_turn(ConversationStatus::Running);
         self.dump_aionrs_final_input(&data);
 
@@ -626,42 +631,32 @@ impl IAgentTask for AionrsAgentManager {
             .event_sender()
             .send(AgentStreamEvent::BackendTurnBound(turn_anchor.clone()));
 
-        let mut engine = self.engine.lock().await;
-        engine.set_next_turn_id(Some(turn_anchor));
-
+        let mut engine = None;
         let result = tokio::select! {
             biased;
+            _ = cancelled => Err("Tool execution canceled by user"),
             _ = async {
                 match &self.managed_provider {
                     Some(provider) => provider.cancelled().await,
                     None => std::future::pending::<()>().await,
                 }
-            } => {
-                self.permission_sink.clear();
-                info!(conversation_id = %self.runtime.conversation_id(), "Aionrs managed invocation cancelled by account lifecycle");
-                engine.abort_current_turn("Managed account invocation cancelled");
-                None
-            }
-            res = engine.run_with_blocks_and_command_input(
-                content_blocks,
-                &data.msg_id,
-                data.raw_command_input.as_deref().filter(|_| data.files.is_empty()),
-            ) => Some(res),
-            _ = self.cancel_notify.notified() => {
-                info!(
-                    conversation_id = %self.runtime.conversation_id(),
-                    "Aionrs engine.run() cancelled by stop signal"
-                );
-                engine.abort_current_turn("Tool execution canceled by user");
-                None
-            }
+            } => Err("Managed account invocation cancelled"),
+            res = async {
+                let engine = engine.insert(self.engine.lock().await);
+                engine.set_next_turn_id(Some(turn_anchor));
+                engine.run_with_blocks_and_command_input(
+                    content_blocks,
+                    &data.msg_id,
+                    data.raw_command_input.as_deref().filter(|_| data.files.is_empty()),
+                ).await
+            } => Ok(res),
         };
 
         let elapsed_ms = now_ms() - started_at;
         self.runtime.bump_activity();
 
         let send_result = match result {
-            Some(Ok(result)) => {
+            Ok(Ok(result)) => {
                 let local_completion = result.turns == 0;
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
@@ -672,7 +667,7 @@ impl IAgentTask for AionrsAgentManager {
                 self.runtime.emit_finish_with_provenance(None, local_completion);
                 Ok(())
             }
-            Some(Err(e)) => {
+            Ok(Err(e)) => {
                 let summary = aionrs_runtime_error_summary(&e);
                 error!(
                     conversation_id = %self.runtime.conversation_id(),
@@ -700,7 +695,12 @@ impl IAgentTask for AionrsAgentManager {
                 self.runtime.emit_error_data(send_error.stream_error().clone());
                 Err(send_error)
             }
-            None => {
+            Err(reason) => {
+                self.permission_sink.clear();
+                info!(conversation_id = %self.runtime.conversation_id(), reason, "Aionrs turn cancelled");
+                if let Some(mut engine) = engine {
+                    engine.abort_current_turn(reason);
+                }
                 self.runtime.emit_finish(None);
                 Ok(())
             }

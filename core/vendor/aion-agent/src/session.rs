@@ -69,6 +69,7 @@ pub struct SessionManager {
 // One short-lived append-only file per active approval round. Never persist an
 // approval, tool input or context modifier here. Recovery only builds history.
 const TOOL_PROGRESS: &str = "tool-progress.jsonl";
+const UNKNOWN_OUTCOME: &str = "Tool outcome unknown. Verify its effects first. Do not repeat automatically.";
 
 #[derive(Serialize, Deserialize)]
 struct RoundHeader {
@@ -79,6 +80,10 @@ struct RoundHeader {
 }
 
 #[derive(Serialize, Deserialize)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Records are processed one at a time. Boxing each finished result adds an allocation per tool."
+)]
 pub(crate) enum ToolStep {
     Started,
     Finished(ContentBlock, Vec<ContentBlock>),
@@ -145,9 +150,7 @@ impl ToolProgress {
                         continue;
                     }
                     if std::mem::take(&mut running) {
-                        format!(
-                            "{reason}. Tool outcome unknown. Verify its effects first. Do not repeat automatically."
-                        )
+                        format!("{reason}. {UNKNOWN_OUTCOME}")
                     } else {
                         format!("{reason}. Tool not started.")
                     }
@@ -367,24 +370,57 @@ impl SessionManager {
         if calls.is_empty() {
             return Ok(());
         }
+        let (results, follow_up) = match self.load_tool_progress(session_id, session, assistant, calls)? {
+            Some(progress) => progress.interrupted(assistant, "Tool round interrupted"),
+            // The assistant save can land before checkpoint setup, or no call
+            // may pass the runtime gates. Never infer execution from earlier
+            // rounds with the same call ids. Leave pre-turn histories alone.
+            None if assistant.turn_id.is_some() => {
+                ToolProgress::default().interrupted(assistant, &format!("Tool round interrupted. {UNKNOWN_OUTCOME}"))
+            }
+            None => return Ok(()),
+        };
+        let turn_id = assistant.turn_id.clone();
+        for content in [results, follow_up] {
+            if !content.is_empty() {
+                session
+                    .context_state
+                    .add_local_estimate(estimate_content_tokens(&content));
+                let mut message = Message::now(Role::User, content);
+                message.turn_id = turn_id.clone();
+                session.messages.push(message);
+            }
+        }
+        Ok(())
+    }
+
+    fn load_tool_progress(
+        &self,
+        session_id: &str,
+        session: &Session,
+        assistant: &Message,
+        calls: Vec<&String>,
+    ) -> anyhow::Result<Option<ToolProgress>> {
         let file = match fs::File::open(self.session_dir(session_id).join(TOOL_PROGRESS)) {
             Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let mut lines = BufReader::new(file).split(b'\n');
         let Some(line) = lines.next().transpose()? else {
-            return Ok(());
+            return Ok(None);
         };
-        let header: RoundHeader =
-            serde_json::from_slice(&line).map_err(|_| anyhow::anyhow!("Invalid tool progress header"))?;
+        let Ok(header) = serde_json::from_slice::<RoundHeader>(&line) else {
+            tracing::warn!(target: "aion_agent", "Ignoring unreadable tool checkpoint header");
+            return Ok(None);
+        };
         if header.session_id != session_id
             || session.id != session_id
             || header.saved_at != session.updated_at
             || header.turn_id != assistant.turn_id
             || header.executable.len() != calls.len()
         {
-            return Ok(());
+            return Ok(None);
         }
         let mut expected = calls
             .into_iter()
@@ -415,19 +451,7 @@ impl SessionManager {
             progress.record(step)?;
         }
         progress.executable = header.executable;
-        let (results, follow_up) = progress.interrupted(assistant, "Tool round interrupted");
-        let turn_id = assistant.turn_id.clone();
-        for content in [results, follow_up] {
-            if !content.is_empty() {
-                session
-                    .context_state
-                    .add_local_estimate(estimate_content_tokens(&content));
-                let mut message = Message::now(Role::User, content);
-                message.turn_id = turn_id.clone();
-                session.messages.push(message);
-            }
-        }
-        Ok(())
+        Ok(Some(progress))
     }
 
     fn save_unlocked(&self, session: &Session) -> anyhow::Result<()> {
