@@ -43,6 +43,20 @@ mod tests {
     }
 
     #[test]
+    fn truncate_result_never_duplicates_utf8_or_exceeds_the_byte_budget() {
+        let text = format!("start{}end", "汉字🧡".repeat(5200));
+        for bytes in [0, 1, 2, 3, 4, 18, 50, 501, 50_000] {
+            let result = truncate_result(&text, bytes);
+            assert!(result.len() <= bytes);
+            if bytes >= 50 {
+                assert!(result.starts_with("start") && result.ends_with("end"));
+                assert_eq!(result.matches("start").count(), 1);
+                assert_eq!(result.matches("end").count(), 1);
+            }
+        }
+    }
+
+    #[test]
     fn truncate_result_cjk_does_not_panic() {
         let cjk: String = "这是一段较长的中文内容用于测试截断功能".repeat(50);
         let result = truncate_result(&cjk, 100);

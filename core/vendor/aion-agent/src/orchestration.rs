@@ -519,26 +519,18 @@ fn maybe_append_deferred_hint(original_error: &str, schema: serde_json::Value, i
     format!("{original_error}\n\nMissing required fields: {}.", missing.join(", "))
 }
 
-fn truncate_result(content: &str, max_chars: usize) -> String {
-    if content.len() <= max_chars {
+fn truncate_result(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
         return content.to_string();
     }
-    let half = max_chars / 2;
-    // Find char boundaries to avoid panicking on multi-byte characters
-    let head_end = content
-        .char_indices()
-        .nth(half)
-        .map(|(i, _)| i)
-        .unwrap_or(content.len());
-    let tail_start = content.char_indices().rev().nth(half - 1).map(|(i, _)| i).unwrap_or(0);
-    let head = &content[..head_end];
-    let tail = &content[tail_start..];
-    format!(
-        "{}\n\n... [truncated {} chars] ...\n\n{}",
-        head,
-        content.len() - max_chars,
-        tail
-    )
+    const MARK: &str = "\n\n... [truncated] ...\n\n";
+    if max_bytes <= MARK.len() {
+        return content[..content.floor_char_boundary(max_bytes)].to_owned();
+    }
+    let available = max_bytes - MARK.len();
+    let head = content.floor_char_boundary(available / 2);
+    let tail = content.ceil_char_boundary(content.len() - (available - head));
+    format!("{}{MARK}{}", &content[..head], &content[tail..])
 }
 
 fn truncate_display(s: &str, max: usize) -> String {

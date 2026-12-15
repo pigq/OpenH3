@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerResearchTools } from '@/process/resources/builtinMcp/research/register';
 import * as access from '@/process/resources/builtinMcp/research/webAccess';
+import * as research from '@/process/resources/builtinMcp/research/webTools';
 import {
   parseBingSearchResults,
   parseSearchResults,
@@ -21,16 +22,83 @@ const raw = (domain: string, snippet: string) =>
   '<a class="result__a" href="https://' + domain + '/">Title</a><a class="result__snippet">' + snippet + '</a>';
 describe('built-in web research', () => {
   type Lookup = (
-    args: { url: string },
+    args: { url: string } | { query: string; limit: number; verify: boolean },
     extra: { signal: AbortSignal }
   ) => Promise<{ isError?: boolean; content: { text: string }[] }>;
-  function registeredFetch() {
+  function registeredFetch(toolName = 'openh3_web_fetch') {
     const handlers = new Map<string, Lookup>();
     registerResearchTools({
       tool: (name: string, _description: string, _schema: unknown, callback: Lookup) => handlers.set(name, callback),
     } as unknown as McpServer);
-    return handlers.get('openh3_web_fetch')!;
+    return handlers.get(toolName)!;
   }
+
+  it('keeps long Chinese verified results and their links inside the serialized tool budget', async () => {
+    const urls = Array.from({ length: 8 }, (_, i) => 'https://source' + i + '.com/results?id=100');
+    const search = vi.spyOn(research, 'searchWeb').mockResolvedValue({
+      query: '企业',
+      provider: 'so-html',
+      retrievedAt: 'today',
+      untrustedContent: true,
+      results: urls.map((url) => ({ url, title: '企业介绍', snippet: '企业资料'.repeat(240) })),
+      evidence: {
+        pages: urls.slice(0, 3).map((url, i) => ({
+          url,
+          status: 'read' as const,
+          untrustedContent: true as const,
+          text: '来源' + i + '的报告'.repeat(1165),
+        })),
+        distinctSourceCount: 3,
+        duplicatePageCount: 0,
+        assessment: 'unverified',
+        guidance: 'compare',
+      },
+    });
+    try {
+      const response = await registeredFetch('openh3_web_search')(
+        { query: '企业', verify: true, limit: 8 },
+        { signal: new AbortController().signal }
+      );
+      const wire = response.content[0].text;
+      expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(48000);
+      const payload = JSON.parse(wire);
+      expect(payload.truncated).toBe(true);
+      expect(payload.results.map((hit: { url: string }) => hit.url)).toEqual(urls);
+      expect(payload.evidence.pages).toHaveLength(3);
+      for (const [i, page] of payload.evidence.pages.entries()) {
+        expect(page.url).toBe(urls[i]);
+        expect(page.text.startsWith('来源' + i)).toBe(true);
+      }
+    } finally {
+      search.mockRestore();
+    }
+  });
+
+  it('budgets a long multi-byte fetch as valid JSON without splitting links', async () => {
+    const links = Array.from(
+      { length: 65 },
+      (_, i) => '<a href="/read/' + i + '?id=18">' + '详情'.repeat(65) + '</a>'
+    ).join('');
+    const read = vi
+      .spyOn(access, 'readWithRecovery')
+      .mockResolvedValue(searchPage('https://example.com/', '<p>' + '读🧡'.repeat(7000) + '</p>' + links));
+    try {
+      const response = await registeredFetch()(
+        { url: 'https://example.com/' },
+        { signal: new AbortController().signal }
+      );
+      const wire = response.content[0].text;
+      expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(48000);
+      const payload = JSON.parse(wire);
+      expect(payload.truncated).toBe(true);
+      expect(payload.text.length).toBeGreaterThan(1000);
+      expect(payload.text).not.toMatch(/[\uD800-\uDBFF]$/);
+      expect(payload.links.length).toBeGreaterThan(0);
+      expect(payload.links[0].url).toBe('https://example.com/read/0?id=18');
+    } finally {
+      read.mockRestore();
+    }
+  });
 
   it.each(['WEB_HTTP_403', 'WEB_URL_NOT_PUBLIC', 'WEB_PAGE_TOO_LARGE', 'WEB_HTTP_429', 'WEB_HTTP_502'])(
     'does not suggest a fresh model retry after a completed or exhausted read for %s',
