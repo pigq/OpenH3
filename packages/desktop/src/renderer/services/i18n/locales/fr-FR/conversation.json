@@ -120,6 +120,69 @@
     }
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "Copier le diagnostic",
+      "catalog_unavailable": {
+        "title": "Liste des modèles indisponible",
+        "body": "OpenH3 n’a pas pu vérifier la liste actuelle des modèles. Vérifiez votre connexion et réessayez plus tard."
+      },
+      "model_unavailable": {
+        "title": "Modèle indisponible",
+        "body": "Ce modèle ne figure plus dans la liste de votre compte cloud. Choisissez un modèle disponible pour continuer."
+      },
+      "permission_denied": {
+        "title": "Accès refusé",
+        "body": "Votre compte cloud ne vous permet pas d’utiliser ce modèle ou d’effectuer cette action. Vérifiez les droits de votre compte."
+      },
+      "login_required": {
+        "title": "Reconnexion nécessaire",
+        "body": "Reconnectez-vous à votre compte cloud OpenH3 pour poursuivre la conversation."
+      },
+      "model_ambiguous": {
+        "title": "Données du modèle contradictoires",
+        "body": "Plusieurs entrées du même modèle se contredisent. Si le problème persiste, copiez le diagnostic et contactez l’assistance."
+      },
+      "protocol_unsupported": {
+        "title": "Protocole du modèle non pris en charge",
+        "body": "Cette version d’OpenH3 ne prend pas en charge le protocole du modèle. Vérifiez si une mise à jour est disponible."
+      },
+      "history_incompatible": {
+        "title": "Historique de conversation incompatible",
+        "body": "La conversion de l’historique présente un risque. Vérifiez les appels d’outils en attente ou démarrez une autre conversation. Votre historique est conservé."
+      },
+      "rate_limited": {
+        "title": "Trop de requêtes",
+        "body": "Patientez avant d’envoyer un autre message."
+      },
+      "gateway": {
+        "title": "Passerelle temporairement indisponible",
+        "body": "Vérifiez si la conversation contient déjà des résultats et réessayez plus tard."
+      },
+      "interrupted": {
+        "title": "Réponse interrompue",
+        "body": "Le flux s’est arrêté avant la fin de la réponse. Vérifiez la réponse partielle et les résultats des outils avant de continuer."
+      },
+      "cancelled": {
+        "title": "Requête annulée",
+        "body": "Vérifiez les actions déjà effectuées avant de continuer."
+      },
+      "timeout": {
+        "title": "Délai d’attente dépassé",
+        "body": "OpenH3 n’attend plus de réponse. Vérifiez les résultats avant d’envoyer une nouvelle requête."
+      },
+      "invalid": {
+        "title": "Requête ou réponse non valide",
+        "body": "OpenH3 n’a pas pu traiter la requête ou la réponse. Si le problème se reproduit, copiez le diagnostic et contactez l’assistance."
+      },
+      "network": {
+        "title": "Échec de la connexion réseau",
+        "body": "Vérifiez votre connexion et les résultats déjà reçus avant de continuer."
+      },
+      "storage": {
+        "title": "Données locales du compte indisponibles",
+        "body": "Redémarrez OpenH3. Si le problème persiste, copiez le diagnostic et contactez l’assistance."
+      }
+    },
     "managedRecovery": {
       "title": "La réponse n’a pas pu être terminée",
       "body": "Le service est temporairement occupé. Les tentatives automatiques n’ont pas abouti.",

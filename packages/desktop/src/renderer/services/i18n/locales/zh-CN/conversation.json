@@ -120,6 +120,69 @@
     }
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "复制脱敏诊断",
+      "catalog_unavailable": {
+        "title": "模型目录暂不可用",
+        "body": "未能验证最新模型目录。请检查网络连接，稍后再试。"
+      },
+      "model_unavailable": {
+        "title": "所选模型已不可用",
+        "body": "当前云账户的模型目录中已没有此模型。请选择可用模型继续。"
+      },
+      "permission_denied": {
+        "title": "云账户权限不足",
+        "body": "当前账户无权使用此模型或执行此操作。请检查账户权限。"
+      },
+      "login_required": {
+        "title": "需要重新登录",
+        "body": "请重新登录 OpenH3 云账户，然后继续当前对话。"
+      },
+      "model_ambiguous": {
+        "title": "模型目录中有冲突的记录",
+        "body": "同一模型有多条不一致的记录。若问题持续，请复制脱敏诊断并联系支持人员。"
+      },
+      "protocol_unsupported": {
+        "title": "暂不支持此模型的协议",
+        "body": "当前版本的 OpenH3 无法使用该协议。请检查客户端更新。"
+      },
+      "history_incompatible": {
+        "title": "对话历史与当前协议不兼容",
+        "body": "无法安全转换历史消息。请检查待处理的工具调用，或新建对话继续。原对话已保留。"
+      },
+      "rate_limited": {
+        "title": "请求过于频繁",
+        "body": "当前请求已被限流。请稍后再发送消息。"
+      },
+      "gateway": {
+        "title": "网关暂不可用",
+        "body": "请先查看对话中是否已有结果，稍后再试。"
+      },
+      "interrupted": {
+        "title": "回复中断",
+        "body": "回复尚未完成，连接就已中断。继续前请先检查已有内容和工具执行结果。"
+      },
+      "cancelled": {
+        "title": "请求已取消",
+        "body": "继续前请先检查哪些操作已经完成。"
+      },
+      "timeout": {
+        "title": "请求超时",
+        "body": "OpenH3 已停止等待回复。再次发送前，请先检查是否已有结果。"
+      },
+      "invalid": {
+        "title": "请求或响应格式异常",
+        "body": "OpenH3 无法处理本次请求或响应。若问题再次出现，请复制脱敏诊断并联系支持人员。"
+      },
+      "network": {
+        "title": "网络连接失败",
+        "body": "请检查网络连接，确认已经收到的结果后再继续。"
+      },
+      "storage": {
+        "title": "无法读取本地账户数据",
+        "body": "请重启 OpenH3。若问题持续，请复制脱敏诊断并联系支持人员。"
+      }
+    },
     "managedRecovery": {
       "title": "暂时没能完成回复",
       "body": "服务暂时繁忙，已自动重试仍未成功。",

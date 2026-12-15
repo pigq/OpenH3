@@ -120,6 +120,69 @@
     }
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "Diagnosedaten kopieren",
+      "catalog_unavailable": {
+        "title": "Modellliste nicht verfügbar",
+        "body": "OpenH3 konnte die aktuelle Modellliste nicht prüfen. Prüfe deine Verbindung und versuche es später erneut."
+      },
+      "model_unavailable": {
+        "title": "Modell nicht mehr verfügbar",
+        "body": "Dieses Modell ist für dein Cloud-Konto nicht mehr aufgeführt. Wähle zum Fortfahren ein verfügbares Modell."
+      },
+      "permission_denied": {
+        "title": "Zugriff verweigert",
+        "body": "Dein Cloud-Konto kann dieses Modell oder diese Aktion nicht nutzen. Prüfe die Kontoberechtigungen."
+      },
+      "login_required": {
+        "title": "Erneut anmelden",
+        "body": "Melde dich erneut bei deinem OpenH3-Cloud-Konto an, um die Unterhaltung fortzusetzen."
+      },
+      "model_ambiguous": {
+        "title": "Widersprüchliche Modelleinträge",
+        "body": "Für dasselbe Modell gibt es unterschiedliche Einträge. Falls das Problem anhält, kopiere die Diagnosedaten und kontaktiere den Support."
+      },
+      "protocol_unsupported": {
+        "title": "Modellprotokoll nicht unterstützt",
+        "body": "Diese Version von OpenH3 unterstützt das Modellprotokoll nicht. Prüfe, ob ein Update verfügbar ist."
+      },
+      "history_incompatible": {
+        "title": "Verlauf nicht kompatibel",
+        "body": "Der Verlauf konnte nicht sicher konvertiert werden. Prüfe ausstehende Werkzeugaufrufe oder starte eine neue Unterhaltung. Der bisherige Verlauf bleibt erhalten."
+      },
+      "rate_limited": {
+        "title": "Zu viele Anfragen",
+        "body": "Warte etwas, bevor du eine weitere Nachricht sendest."
+      },
+      "gateway": {
+        "title": "Gateway vorübergehend nicht verfügbar",
+        "body": "Prüfe, ob in der Unterhaltung bereits Ergebnisse vorliegen, und versuche es später erneut."
+      },
+      "interrupted": {
+        "title": "Antwort unterbrochen",
+        "body": "Die Übertragung endete vorzeitig. Prüfe die bisherige Antwort und die Ergebnisse der Werkzeuge, bevor du fortfährst."
+      },
+      "cancelled": {
+        "title": "Anfrage abgebrochen",
+        "body": "Prüfe vor dem Fortfahren, welche Aktionen bereits abgeschlossen sind."
+      },
+      "timeout": {
+        "title": "Zeitüberschreitung",
+        "body": "OpenH3 wartet nicht mehr auf eine Antwort. Prüfe die Ergebnisse, bevor du eine weitere Anfrage sendest."
+      },
+      "invalid": {
+        "title": "Ungültige Anfrage oder Antwort",
+        "body": "OpenH3 konnte die Anfrage oder Antwort nicht verarbeiten. Falls das Problem erneut auftritt, kopiere die Diagnosedaten und kontaktiere den Support."
+      },
+      "network": {
+        "title": "Netzwerkverbindung fehlgeschlagen",
+        "body": "Prüfe deine Verbindung und bereits erhaltene Ergebnisse, bevor du fortfährst."
+      },
+      "storage": {
+        "title": "Lokale Kontodaten nicht verfügbar",
+        "body": "Starte OpenH3 neu. Falls das Problem anhält, kopiere die Diagnosedaten und kontaktiere den Support."
+      }
+    },
     "managedRecovery": {
       "title": "Antwort konnte nicht abgeschlossen werden",
       "body": "Der Dienst ist vorübergehend ausgelastet. Die automatischen Wiederholungen waren erfolglos.",

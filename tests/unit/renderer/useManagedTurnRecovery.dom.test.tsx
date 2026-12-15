@@ -79,6 +79,41 @@ describe('Managed turn recovery', () => {
     fixture.send.mockResolvedValue({ msg_id: 'hidden-retry', turn_id: 'new-turn', runtime: {} });
   });
 
+  it.each(['request', 'awaiting_output', 'streaming'])(
+    'does not offer a duplicate send after an uncertain %s failure',
+    (stage) => {
+      const detail = JSON.stringify({
+        type: 'openh3_managed_v1',
+        stage,
+        reason: 'gateway',
+        time_ms: 1797305912000,
+        model: selectedModel.use_model,
+        protocol: 'responses',
+        request_id: null,
+        status: null,
+      });
+      fixture.messages = [
+        userMessage,
+        {
+          ...tip,
+          content: { ...tip.content, error: { ...tip.content.error!, detail } },
+        },
+      ];
+      const { result } = renderHook(() => useManagedTurnRecovery('conversation', selectedModel, true));
+      act(() =>
+        result.current.setAcceptedSend({
+          conversationId: 'conversation',
+          userMessageId: 'user-1',
+          input: 'Original prompt',
+          files: [],
+          creationSnapshot: captureCreationRetrySnapshot('conversation', undefined),
+        })
+      );
+      expect(result.current.recovery).toBeUndefined();
+      expect(fixture.send).not.toHaveBeenCalled();
+    }
+  );
+
   it('prefills the original text when the workflow changes without changing the text model', async () => {
     const first = {
       requestId: 'request-a',

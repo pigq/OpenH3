@@ -120,6 +120,69 @@
     }
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "Copiar diagnóstico",
+      "catalog_unavailable": {
+        "title": "Lista de modelos no disponible",
+        "body": "OpenH3 no pudo verificar la lista actual de modelos. Comprueba tu conexión e inténtalo más tarde."
+      },
+      "model_unavailable": {
+        "title": "El modelo ya no está disponible",
+        "body": "Este modelo ya no figura en la lista de tu cuenta en la nube. Selecciona uno disponible para continuar."
+      },
+      "permission_denied": {
+        "title": "Acceso denegado",
+        "body": "Tu cuenta en la nube no permite usar este modelo o realizar esta acción. Comprueba los permisos de tu cuenta."
+      },
+      "login_required": {
+        "title": "Vuelve a iniciar sesión",
+        "body": "Inicia sesión de nuevo en tu cuenta en la nube de OpenH3 para continuar la conversación."
+      },
+      "model_ambiguous": {
+        "title": "Registros de modelo contradictorios",
+        "body": "La lista incluye datos distintos para el mismo modelo. Si el problema persiste, copia el diagnóstico y contacta con el equipo de soporte."
+      },
+      "protocol_unsupported": {
+        "title": "Protocolo de modelo no compatible",
+        "body": "Esta versión de OpenH3 no admite el protocolo del modelo. Comprueba si hay actualizaciones de la aplicación."
+      },
+      "history_incompatible": {
+        "title": "Historial de conversación incompatible",
+        "body": "No se pudo convertir el historial de forma segura. Revisa las llamadas a herramientas pendientes o inicia otra conversación. El historial se conserva."
+      },
+      "rate_limited": {
+        "title": "Demasiadas solicitudes",
+        "body": "Espera antes de enviar otro mensaje."
+      },
+      "gateway": {
+        "title": "Puerta de enlace no disponible temporalmente",
+        "body": "Comprueba si ya hay resultados en la conversación e inténtalo más tarde."
+      },
+      "interrupted": {
+        "title": "Respuesta interrumpida",
+        "body": "La transmisión terminó antes de completar la respuesta. Revisa la respuesta parcial y los resultados de las herramientas antes de continuar."
+      },
+      "cancelled": {
+        "title": "Solicitud cancelada",
+        "body": "Revisa las acciones que ya se han completado antes de continuar."
+      },
+      "timeout": {
+        "title": "Tiempo de espera agotado",
+        "body": "OpenH3 ha dejado de esperar la respuesta. Revisa los resultados antes de enviar otra solicitud."
+      },
+      "invalid": {
+        "title": "Solicitud o respuesta no válida",
+        "body": "OpenH3 no pudo procesar la solicitud o la respuesta. Si vuelve a ocurrir, copia el diagnóstico y contacta con el equipo de soporte."
+      },
+      "network": {
+        "title": "Error de conexión a la red",
+        "body": "Revisa tu conexión y los resultados recibidos antes de continuar."
+      },
+      "storage": {
+        "title": "Datos locales de la cuenta no disponibles",
+        "body": "Reinicia OpenH3. Si el problema persiste, copia el diagnóstico y contacta con el equipo de soporte."
+      }
+    },
     "managedRecovery": {
       "title": "No se pudo completar la respuesta",
       "body": "El servicio está ocupado temporalmente. Los reintentos automáticos no completaron la respuesta.",

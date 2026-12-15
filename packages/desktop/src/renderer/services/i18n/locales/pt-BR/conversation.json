@@ -121,6 +121,69 @@
     }
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "Copiar diagnóstico",
+      "catalog_unavailable": {
+        "title": "Lista de modelos indisponível",
+        "body": "O OpenH3 não conseguiu verificar a lista atual de modelos. Confira sua conexão e tente novamente mais tarde."
+      },
+      "model_unavailable": {
+        "title": "Modelo indisponível",
+        "body": "Este modelo saiu da lista da sua conta na nuvem. Escolha um modelo disponível para continuar."
+      },
+      "permission_denied": {
+        "title": "Acesso negado",
+        "body": "Sua conta na nuvem não tem permissão para usar este modelo ou executar esta ação. Confira as permissões da conta."
+      },
+      "login_required": {
+        "title": "Entre novamente",
+        "body": "Entre novamente na sua conta na nuvem do OpenH3 para continuar a conversa."
+      },
+      "model_ambiguous": {
+        "title": "Registros de modelo conflitantes",
+        "body": "A lista contém registros diferentes para o mesmo modelo. Se o problema persistir, copie o diagnóstico e fale com o suporte."
+      },
+      "protocol_unsupported": {
+        "title": "Protocolo do modelo incompatível",
+        "body": "Esta versão do OpenH3 não aceita o protocolo do modelo. Verifique se há atualizações do aplicativo."
+      },
+      "history_incompatible": {
+        "title": "Histórico da conversa incompatível",
+        "body": "Não foi possível converter o histórico com segurança. Confira as chamadas de ferramentas pendentes ou inicie outra conversa. O histórico foi preservado."
+      },
+      "rate_limited": {
+        "title": "Muitas solicitações",
+        "body": "Aguarde antes de enviar outra mensagem."
+      },
+      "gateway": {
+        "title": "Gateway temporariamente indisponível",
+        "body": "Confira se já há resultados na conversa e tente novamente mais tarde."
+      },
+      "interrupted": {
+        "title": "Resposta interrompida",
+        "body": "A transmissão terminou antes da conclusão da resposta. Confira a resposta parcial e os resultados das ferramentas antes de continuar."
+      },
+      "cancelled": {
+        "title": "Solicitação cancelada",
+        "body": "Confira quais ações já foram concluídas antes de continuar."
+      },
+      "timeout": {
+        "title": "Tempo de espera esgotado",
+        "body": "O OpenH3 parou de aguardar uma resposta. Confira os resultados antes de enviar outra solicitação."
+      },
+      "invalid": {
+        "title": "Solicitação ou resposta inválida",
+        "body": "O OpenH3 não conseguiu processar a solicitação ou a resposta. Se o problema ocorrer de novo, copie o diagnóstico e fale com o suporte."
+      },
+      "network": {
+        "title": "Falha na conexão de rede",
+        "body": "Confira a conexão e os resultados já recebidos antes de continuar."
+      },
+      "storage": {
+        "title": "Dados locais da conta indisponíveis",
+        "body": "Reinicie o OpenH3. Se o problema persistir, copie o diagnóstico e fale com o suporte."
+      }
+    },
     "managedRecovery": {
       "title": "Não foi possível concluir a resposta",
       "body": "O serviço está temporariamente ocupado. As tentativas automáticas não concluíram a resposta.",

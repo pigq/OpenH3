@@ -8,6 +8,9 @@
  */
 
 import React from 'react';
+// Match the desktop bootstrap for Arco's React 19 message portals.
+import '@arco-design/web-react/lib/_util/react-19-adapter';
+import { Message } from '@arco-design/web-react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -72,6 +75,12 @@ vi.mock('@renderer/components/Markdown', () => ({
 
 import MessageTips from '@/renderer/pages/conversation/Messages/components/MessageTips';
 import type { AgentStreamErrorInfo, IMessageTips } from '@/common/chat/chatLib';
+import { transformMessage } from '@/common/chat/chatLib';
+import { normalizeDbMessage } from '@/renderer/pages/conversation/Messages/hooks';
+import { projectWorkProgress } from '@/renderer/pages/conversation/PlanBar/workProgress';
+import { workProgressFailureReason } from '@/renderer/pages/conversation/PlanBar/summarizeWorkProgress';
+import { MANAGED_ERROR_KEYS } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
+import type { TFunction } from 'i18next';
 
 const requiredAgentErrorCodes = [
   'AIONUI_CONVERSATION_BUSY',
@@ -116,6 +125,212 @@ const buildTips = (
     type: 'tips',
     content: { type, content, ...(error ? { error } : {}), ...extra },
   }) as IMessageTips;
+
+describe('Managed text error diagnostics', () => {
+  const detail = {
+    type: 'openh3_managed_v1',
+    stage: 'streaming',
+    reason: 'interrupted',
+    time_ms: 1797305912000,
+    model: 'org/model-v2.3:2026+text',
+    protocol: 'chat_completions',
+    request_id: '20261215062110830652871A3mLn7nA4T9RuP3i',
+    status: 200,
+  };
+  const source = {
+    kind: 'cloud_account' as const,
+    issuer: 'private-issuer',
+    subject: 'private-user',
+    provider_id: 'private-provider',
+    model: 'private-selection',
+    protocol: 'Responses',
+  };
+  const failure = (data = JSON.stringify(detail)): IMessageTips => ({
+    ...buildTips('error', 'private prompt', {
+      code: 'USER_LLM_PROVIDER_GATEWAY_ERROR',
+      message: 'private message',
+      rawError: { message: 'private arguments', stack: 'private reasoning' },
+      retryable: true,
+      detail: data,
+      resolution: { kind: 'check_provider_credentials' },
+    }),
+    model_source: source,
+  });
+  beforeEach(() => {
+    vi.stubGlobal('__APP_VERSION__', '3.1.8');
+    vi.stubGlobal('isSecureContext', true);
+  });
+  afterEach(() => {
+    Message.clear();
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['live', 'history', 'unbound'] as const)('shows the same safe diagnosis on the %s path', async (route) => {
+    const user = userEvent.setup();
+    const row = failure();
+    const data = { ...row.content, source: 'send_failed', code: 'BAD_GATEWAY' };
+    const message =
+      route !== 'live'
+        ? normalizeDbMessage({
+            ...row,
+            model_source: route === 'history' ? source : null,
+            content: JSON.stringify(data),
+          } as unknown as IMessageTips)
+        : transformMessage({
+            type: 'tips',
+            data,
+            model_source: source,
+            conversation_id: 'conversation',
+            msg_id: 'failure',
+          });
+    if (message?.type !== 'tips') throw new Error('expected error tip');
+    render(<MessageTips message={message} />);
+    expect(screen.getByText('Reply interrupted')).toBeInTheDocument();
+    expect(screen.queryByText(/automatically retried|API key/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(JSON.parse(await navigator.clipboard.readText())).toEqual({ ...detail, client_version: '3.1.8' });
+    expect(await screen.findByText('messages.copySuccess')).toBeVisible();
+    await user.click(screen.getByText('common.technical_details'));
+    expect(document.body).toHaveTextContent('USER_LLM_PROVIDER_GATEWAY_ERROR');
+    expect(document.body).toHaveTextContent(detail.request_id);
+    expect(document.body).not.toHaveTextContent('private');
+    const snapshot = projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 });
+    expect(workProgressFailureReason(snapshot, resolveConversationKey as TFunction)).toBe('Reply interrupted');
+    expect(JSON.stringify(snapshot)).not.toMatch(/private|request_id/);
+  });
+
+  it('keeps unknown metadata empty and offers account recovery on a verified sign-in failure', async () => {
+    const user = userEvent.setup();
+    const data = {
+      ...detail,
+      reason: 'login_required',
+      stage: 'catalog',
+      model: null,
+      protocol: null,
+      status: null,
+      request_id: null,
+    };
+    const message = failure(JSON.stringify(data));
+    message.content.error!.code = 'USER_LLM_PROVIDER_AUTH_FAILED';
+    render(<MessageTips message={message} />);
+    expect(screen.getByRole('button', { name: 'settings.cloudAccount.login' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(JSON.parse(await navigator.clipboard.readText())).toEqual({ ...data, client_version: '3.1.8' });
+  });
+
+  it('offers sign-in guidance on unbound preflight errors without enabling resend or wallet actions', () => {
+    const message = failure(JSON.stringify({ ...detail, reason: 'login_required', stage: 'binding', protocol: null }));
+    message.model_source = null;
+    message.content.error!.code = 'USER_LLM_PROVIDER_AUTH_FAILED';
+    render(<MessageTips message={message} />);
+    expect(screen.getByText('Sign in again')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'settings.cloudAccount.refreshWallet' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument();
+  });
+
+  it('reports clipboard denial without exposing the exception or modifying the message', async () => {
+    const user = userEvent.setup();
+    const write = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockRejectedValueOnce(new Error('private clipboard error'));
+    try {
+      render(<MessageTips message={failure()} />);
+      await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+      expect(await screen.findByText('messages.copyFailed')).toBeVisible();
+      expect(document.body).not.toHaveTextContent('private');
+      expect(screen.getByText('Reply interrupted')).toBeVisible();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each([
+    { reason: 'private' },
+    { stage: 'private' },
+    { protocol: 'Responses' },
+    { request_id: 'private' },
+    { request_id: detail.request_id + 'x' },
+    { request_id: 'x' + detail.request_id.slice(1) },
+    { status: '403' },
+    { status: 600 },
+    { status: 200.5 },
+    { time_ms: -1 },
+    { time_ms: 1.5 },
+    { time_ms: Number.MAX_SAFE_INTEGER + 1 },
+    { model: 'private prompt' },
+    { model: 'sk-private-key' },
+    { model: 'org/sk-proj-private' },
+    { model: 'eyJprivate' },
+    { model: 'Bearer:private' },
+    { model: 'https://private' },
+    { model: 'a'.repeat(161) },
+    { model: undefined },
+    { channel: 'private' },
+  ])('suppresses malformed or unsafe managed diagnostics %#', (fields) => {
+    render(<MessageTips message={failure(JSON.stringify({ ...detail, ...fields }))} />);
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('common.technical_details'));
+    expect(document.body).not.toHaveTextContent(/private|openh3_managed_v1/);
+  });
+
+  it('never promotes BYOK errors or free-form text to a managed diagnosis', () => {
+    const message = failure();
+    message.model_source = { kind: 'byok', provider_id: 'own', provider: 'own', model: 'own', protocol: 'Responses' };
+    const view = render(<MessageTips message={message} />);
+    expect(screen.getByText(enConversation.agentError.codes.USER_LLM_PROVIDER_GATEWAY_ERROR.title)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).not.toBeInTheDocument();
+    view.rerender(<MessageTips message={{ ...buildTips('error', JSON.stringify(detail)), model_source: source }} />);
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).not.toBeInTheDocument();
+    // Legacy history classification may repeat arbitrary message text in error.detail.
+    const legacy = normalizeDbMessage({
+      ...message,
+      model_source: null,
+      content: JSON.stringify({
+        type: 'error',
+        source: 'send_failed',
+        code: 'BAD_GATEWAY',
+        content: JSON.stringify(detail),
+      }),
+    } as unknown as IMessageTips);
+    if (legacy.type !== 'tips') throw new Error('expected error tip');
+    view.rerender(<MessageTips message={legacy} />);
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).not.toBeInTheDocument();
+    expect(screen.getByText(enConversation.agentError.codes.UNKNOWN_UPSTREAM_ERROR.title)).toBeInTheDocument();
+  });
+
+  it('does not suppress a custom error mentioning the diagnostic version', () => {
+    const providerText = 'Vendor rejected openh3_managed_v1';
+    render(<MessageTips message={{ ...failure(providerText), model_source: null }} />);
+    fireEvent.click(screen.getByText('common.technical_details'));
+    expect(document.body).toHaveTextContent(providerText);
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).not.toBeInTheDocument();
+  });
+
+  it('only exposes validated metadata even if the raw error code contains a secret', async () => {
+    const message = failure();
+    message.content.error!.code = 'private tool payload';
+    const user = userEvent.setup();
+    render(<MessageTips message={message} />);
+    await user.click(screen.getByText('common.technical_details'));
+    expect(document.body).not.toHaveTextContent('private');
+    await user.click(screen.getByText('settings.oneClickFeedback'));
+    expect(JSON.stringify(openFeedbackMock.mock.lastCall)).not.toContain('private');
+    expect(
+      JSON.stringify(projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 }))
+    ).not.toContain('private');
+  });
+
+  it('keeps malformed managed data out of feedback and the copy action', async () => {
+    const user = userEvent.setup();
+    render(<MessageTips message={failure('{"type":"openh3_managed_v1","model":"private')} />);
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).not.toBeInTheDocument();
+    await user.click(screen.getByText('common.technical_details'));
+    expect(document.body).not.toHaveTextContent(/private|openh3_managed_v1/);
+    await user.click(screen.getByText('settings.oneClickFeedback'));
+    expect(JSON.stringify(openFeedbackMock.mock.lastCall)).not.toContain('private');
+  });
+});
 
 describe('MessageTips — FeedbackButton wiring', () => {
   it('shows the trusted native balance refusal as an actionable account error', () => {
@@ -788,6 +1003,23 @@ describe('MessageTips — FeedbackButton wiring', () => {
 });
 
 describe('agent error locale copy', () => {
+  it('resolves every managed failure to a distinct title and guidance in each supported language', () => {
+    const localeDir = path.join(process.cwd(), 'packages/desktop/src/renderer/services/i18n/locales');
+    for (const language of supportedLocaleNames) {
+      const { agentError } = JSON.parse(readFileSync(path.join(localeDir, language, 'conversation.json'), 'utf8'));
+      expect(agentError.managed.copyDiagnostics?.trim(), language).toBeTruthy();
+      const titles = new Set<string>();
+      for (const key of Object.values(MANAGED_ERROR_KEYS)) {
+        const [group, name] = key.split('.');
+        const copy = agentError[group][name];
+        expect(copy?.title?.trim(), `${language} ${key}`).toBeTruthy();
+        expect(copy?.body?.trim(), `${language} ${key}`).toBeTruthy();
+        titles.add(copy.title);
+      }
+      expect(titles.size, language).toBe(Object.keys(MANAGED_ERROR_KEYS).length);
+    }
+  });
+
   it('uses actionable, plain protocol error copy and complete failure summaries in every locale', () => {
     const localeDir = path.join(process.cwd(), 'packages/desktop/src/renderer/services/i18n/locales');
     for (const localeName of supportedLocaleNames) {
