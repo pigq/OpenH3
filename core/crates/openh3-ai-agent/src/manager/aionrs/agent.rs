@@ -54,8 +54,14 @@ fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     // Mirror the effective native Read confirmation rule in this embedded
     // session only. Provider tool policy and registry collision checks still apply.
     let allowed = &mut config.tools.allow_list;
-    if allowed.iter().any(|name| name == "Read") && !allowed.iter().any(|name| name == ReadDocument::NAME) {
-        allowed.push(ReadDocument::NAME.to_owned());
+    if allowed.iter().any(|name| name == "Read") {
+        // Both are native read operations. ToolSearch only selects metadata
+        // from the current policy. An actual tool call has its own approval.
+        for name in [ReadDocument::NAME, "ToolSearch"] {
+            if !allowed.iter().any(|n| n == name) {
+                allowed.push(name.to_owned());
+            }
+        }
     }
 
     // AionUi owns the embedded runtime policy. Standalone aionrs max-token

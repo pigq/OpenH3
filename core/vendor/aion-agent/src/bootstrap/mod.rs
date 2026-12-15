@@ -18,7 +18,6 @@ use aion_tools::file_cache::FileStateCache;
 use aion_tools::glob::GlobTool;
 use aion_tools::read::ReadTool;
 use aion_tools::registry::ToolRegistry;
-use aion_tools::tool_search::ToolSearchTool;
 use aion_tools::view_image::ViewImageTool;
 use aion_tools::write::WriteTool;
 use anyhow::Result;
@@ -35,7 +34,9 @@ use crate::spawn_tool::SpawnTool;
 use crate::spawner::AgentSpawner;
 use crate::tool_policy::ToolPolicy;
 
+pub(crate) mod discovery;
 pub(crate) mod grep;
+pub(crate) mod selection;
 use grep::GrepTool;
 
 /// Result of bootstrapping an agent engine with all features initialized.
@@ -167,7 +168,20 @@ impl AgentBootstrap {
         let environment = self.resolve_environment(workspace)?;
         let mut registry = self.build_builtin_registry(&environment.workspace);
 
-        let builtin_names = registry.tool_names();
+        // Hosts and the rest of bootstrap register these after MCP discovery.
+        let mut builtin_names = registry.tool_names();
+        builtin_names.extend(
+            [
+                "ToolSearch",
+                "Skill",
+                "Spawn",
+                "EnterPlanMode",
+                "ExitPlanMode",
+                "ReadDocument",
+                "openh3_session_capabilities",
+            ]
+            .map(str::to_owned),
+        );
         let mcp = self.connect_mcp(&mut registry, &builtin_names).await;
 
         let skills = self.load_skills(&environment.workspace, mcp.manager.as_deref()).await;
@@ -175,7 +189,22 @@ impl AgentBootstrap {
 
         self.register_agent_tools(&mut registry, &provider, &environment.workspace, skills);
         let plan_active_flag = self.register_plan_tools(&mut registry);
-        self.register_tool_search(&mut registry);
+        let discovery = self.register_tool_search(&mut registry);
+        let media_selected = self.config.mcp.servers.iter().any(|(server, config)| {
+            matches!(
+                server.as_str(),
+                "openh3-video-media" | "aionui-video-media" | "openh3-image-generation" | "aionui-image-generation"
+            ) && config.env.as_ref().is_some_and(|env| {
+                env.iter().any(|(key, val)| match key.as_str() {
+                    "OPENH3_CREATION_REQUEST_ID"
+                    | "AIONUI_CREATION_REQUEST_ID"
+                    | "OPENH3_CREATION_KIND"
+                    | "AIONUI_CREATION_KIND" => !val.trim().is_empty(),
+                    "OPENH3_MEDIA_ACCOUNT_ONLY" | "OPENH3_MEDIA_RECOVERY_ONLY" => val == "1",
+                    _ => false,
+                })
+            })
+        });
 
         let has_mcp = mcp.has_mcp();
         let mcp_managers = mcp.managers;
@@ -188,6 +217,7 @@ impl AgentBootstrap {
         );
 
         engine.set_mcp_origins(&mcp.origins);
+        engine.set_discovery(discovery, media_selected);
         Ok(BootstrapResult {
             engine,
             provider,
@@ -374,9 +404,10 @@ impl AgentBootstrap {
         plan_active_flag
     }
 
-    fn register_tool_search(&self, registry: &mut ToolRegistry) {
-        let tool_defs_snapshot = registry.to_tool_defs_filtered(|tool| self.tool_policy.allows(tool.name()));
-        registry.register(Box::new(ToolSearchTool::new(tool_defs_snapshot)));
+    fn register_tool_search(&self, registry: &mut ToolRegistry) -> discovery::Discovery {
+        let discovery = discovery::Discovery::default();
+        registry.register(Box::new(discovery.clone()));
+        discovery
     }
 
     fn into_engine(

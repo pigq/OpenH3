@@ -168,7 +168,10 @@ mod tests {
         registry.register(Box::new(DeferredTestTool("AllowedDeferred")));
         registry.register(Box::new(DeferredTestTool("DeniedDeferred")));
 
-        bootstrap.register_tool_search(&mut registry);
+        let discovery = bootstrap.register_tool_search(&mut registry);
+        discovery.refresh(&registry, |tool| {
+            tool.is_deferred() && bootstrap.tool_policy.allows(tool.name())
+        });
 
         let tool_search = registry.get("ToolSearch").expect("ToolSearch should be registered");
         let allowed = tool_search.execute(json!({"query": "AllowedDeferred"})).await;

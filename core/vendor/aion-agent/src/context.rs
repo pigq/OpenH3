@@ -83,8 +83,7 @@ However, if one call depends on a previous result, run them sequentially.
  - Prefer Edit over Write for modifying existing files — Edit sends only \
 the diff, which is easier to review.
  - Always Read a file before editing it.
- - Some tools are deferred — only their names are visible. Before calling \
-a deferred tool, use ToolSearch to load its full schema first."
+ - Some tools are deferred or omitted until needed. Use ToolSearch for missing capabilities or to load deferred schemas before calling. Use * to list names if unsure."
             .to_string();
     }
 
@@ -121,7 +120,7 @@ a deferred tool, use ToolSearch to load its full schema first."
     }
     if tool_policy.allows("ToolSearch") {
         guidance.push(
-            " - Some tools are deferred — only their names are visible. Before calling a deferred tool, use ToolSearch to load its full schema first."
+            " - Some tools are deferred or omitted until needed. Use ToolSearch for missing capabilities or to load deferred schemas before calling. Use * to list names if unsure."
                 .to_string(),
         );
     }

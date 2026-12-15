@@ -41,6 +41,7 @@ async fn desktop_research_round_trip() {
                         item["url"].as_str().is_some_and(|url| url.starts_with("https://www.pendu3d.com/"))
                     )).map(|item| ("openh3_web_fetch", json!({"url":item["url"],"maxChars":3000})))
                 }
+                3 => Some(("ToolSearch",json!({"query":"openh3_comfy_profiles"}))),
                 _ => None
             };
             calls.push(body);
@@ -94,6 +95,9 @@ async fn desktop_research_round_trip() {
     .await
     .unwrap()
     .unwrap();
+    let mut engine = manager.engine.lock().await;
+    engine.run("请检查可用的本地环境", "discover").await.unwrap();
+    engine.run("帮我生成一段视频", "media").await.unwrap();
     server.abort();
     let calls = recorded.lock().unwrap();
     let tools = calls[0]["tools"].as_array().unwrap();
@@ -110,7 +114,26 @@ async fn desktop_research_round_trip() {
     );
     assert!(names.contains(&"openh3_web_search") && names.contains(&"openh3_web_fetch"));
     assert!(!names.contains(&"aionui_web_search") && !names.contains(&"aionui_web_fetch"));
-    assert_eq!(calls.len(), 3);
+    assert!(names.contains(&"ReadDocument") && names.contains(&"ToolSearch"));
+    assert!(!names.iter().any(|n| n.contains("comfy_") || n.contains("h3_install")));
+    assert_eq!(calls.len(), 6);
+    let discovery = calls[4]["tools"].as_array().unwrap();
+    assert!(
+        discovery
+            .iter()
+            .any(|t| t["function"]["name"] == "openh3_comfy_profiles")
+    );
+    let media = calls[5]["tools"].as_array().unwrap();
+    assert!(media.iter().any(|t| t["function"]["name"] == "openh3_comfy_generate"));
+    let bytes = serde_json::to_vec(tools).unwrap().len();
+    let all_bytes = serde_json::to_vec(media).unwrap().len();
+    println!(
+        "Same registry: full tools={} bytes={all_bytes}, research tools={} bytes={bytes}, discovered tools={}",
+        media.len(),
+        tools.len(),
+        discovery.len()
+    );
+    assert!(bytes < all_bytes);
     let fetched = calls[2]["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap();
@@ -539,7 +562,7 @@ fn make_cli_args(project_dir: PathBuf, provider: &str, model: &str) -> CliArgs {
 }
 
 #[test]
-fn native_document_reader_tracks_effective_read_allow_list_without_other_grants() {
+fn native_metadata_and_document_reads_track_effective_read_allow_list_without_other_grants() {
     let project = tempfile::tempdir().unwrap();
     let cli_args = make_cli_args(project.path().to_owned(), "openai", "fixture");
     for allowed in [
@@ -548,6 +571,8 @@ fn native_document_reader_tracks_effective_read_allow_list_without_other_grants(
         Some(r#"["Glob"]"#),
         Some(r#"["Read"]"#),
         Some(r#"["Read","ReadDocument"]"#),
+        Some(r#"["Read","ToolSearch"]"#),
+        Some(r#"["ToolSearch"]"#),
     ] {
         if let Some(list) = allowed {
             fs::write(
@@ -558,11 +583,23 @@ fn native_document_reader_tracks_effective_read_allow_list_without_other_grants(
         }
         let raw = Config::resolve(&cli_args).unwrap();
         let host = resolve_aionui_config(&cli_args).unwrap();
-        let mut expected = raw.tools.allow_list;
-        if expected.iter().any(|name| name == "Read") && !expected.iter().any(|name| name == "ReadDocument") {
-            expected.push("ReadDocument".to_owned());
+        let read = raw.tools.allow_list.iter().any(|name| name == "Read");
+        for name in ["ReadDocument", "ToolSearch"] {
+            let actual = host.tools.allow_list.iter().filter(|n| n.as_str() == name).count();
+            let explicit = raw.tools.allow_list.iter().any(|n| n == name);
+            assert_eq!(actual, usize::from(read || explicit), "{allowed:?} {name}");
         }
-        assert_eq!(host.tools.allow_list, expected, "{allowed:?}");
+        let others = |names: Vec<String>| {
+            names
+                .into_iter()
+                .filter(|name| !matches!(name.as_str(), "ReadDocument" | "ToolSearch"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            others(host.tools.allow_list),
+            others(raw.tools.allow_list),
+            "{allowed:?}"
+        );
         assert_eq!(host.tools.auto_approve, raw.tools.auto_approve);
     }
 }

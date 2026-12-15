@@ -71,6 +71,7 @@ mod tests_set_config {
             approval_manager: None,
             approval_lookup: None,
             legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -451,6 +452,7 @@ mod tests_phase6 {
             approval_manager: None,
             approval_lookup: None,
             legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -740,6 +742,7 @@ mod tests_compact {
             approval_manager: None,
             approval_lookup: None,
             legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config,
             compact_state,
@@ -1498,6 +1501,7 @@ mod tests_plan_mode {
             approval_manager: None,
             approval_lookup: None,
             legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -1722,6 +1726,7 @@ mod tests_handle_command {
             approval_manager: None,
             approval_lookup: None,
             legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -2751,6 +2756,7 @@ mod tests_tool_policy_enforcement {
             approval_manager: None,
             approval_lookup: None,
             legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: Default::default(),
             compact_state: CompactState::new(),
@@ -2825,6 +2831,159 @@ mod tests_tool_policy_enforcement {
         assert_eq!(legacy.tools[0].name, "aionui_web_search");
     }
 
+    #[tokio::test]
+    async fn broad_catalog_loads_only_current_task_tools_and_remembers_success_for_similar_tasks() {
+        use aion_types::message::Role;
+        let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        engine.tool_policy = ToolPolicy::Unrestricted;
+        let mut origins = std::collections::HashMap::new();
+        for name in [
+            "ReadDocument",
+            "openh3_web_search",
+            "openh3_web_fetch",
+            "openh3_comfy_resolve_workflow",
+            "openh3_comfy_generate",
+            "openh3_image_generation",
+            "openh3_h3_generate_video",
+            "openh3_comfy_install",
+            "openh3_h3_queue_status",
+            "openh3_comfy_model_guide",
+            "openh3_comfy_profiles",
+            "openh3_video_process",
+            "openh3_video_job_status",
+            "openh3_h3_free_memory",
+            "list_pages",
+            "navigate_page",
+            "take_snapshot",
+            "take_screenshot",
+            "list_console_messages",
+            "evaluate_script",
+            "click",
+            "list_network_requests",
+            "query_supplier",
+            "query_other",
+        ] {
+            engine.tools.register(Box::new(CountingTool {
+                name,
+                executions: Arc::new(AtomicUsize::new(0)),
+                requires_image_input: false,
+            }));
+            if name != "ReadDocument" {
+                let source = if name.starts_with("openh3_") {
+                    "openh3-video-media"
+                } else if name.starts_with("query_") {
+                    "supplier"
+                } else {
+                    "openh3-browser"
+                };
+                origins.insert(name.to_owned(), (source.to_string(), name.to_owned()));
+            }
+        }
+        engine.set_mcp_origins(&origins);
+        let discovery = crate::bootstrap::discovery::Discovery::default();
+        engine.tools.register(Box::new(discovery.clone()));
+        engine.set_discovery(discovery.clone(), false);
+        let ask = |e: &mut AgentEngine, text: &str| {
+            e.current_turn_id = Some(format!("t{}", e.messages.len()));
+            let input = vec![ContentBlock::Text { text: text.to_owned() }];
+            e.catalog.begin(&input, &e.messages);
+            e.push_history(Role::User, input);
+            let request = e.build_request(TurnKind::Normal);
+            request.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+        };
+        let chat = ask(&mut engine, "你好，请总结一段话");
+        assert!(chat.contains(&"ToolSearch".to_string()));
+        assert!(chat.contains(&"ReadDocument".to_string()));
+        assert!(chat.contains(&"openh3_web_search".to_string()));
+        assert!(chat.len() <= 8, "unrelated schemas still sent: {chat:?}");
+        let image = ask(&mut engine, "帮我生成图片和视频");
+        for name in [
+            "openh3_comfy_resolve_workflow",
+            "openh3_comfy_generate",
+            "openh3_h3_generate_video",
+            "openh3_image_generation",
+        ] {
+            assert!(image.iter().any(|t| t == name), "{name}");
+        }
+        assert!(!image.contains(&"evaluate_script".to_string()));
+        let web = ask(&mut engine, "用浏览器查看网页");
+        assert!(web.contains(&"navigate_page".to_string()));
+        assert!(!web.contains(&"openh3_comfy_install".to_string()));
+        let first = ask(&mut engine, "查看本地可用的模型列表");
+        assert!(!first.contains(&"query_supplier".to_string()));
+        let list = discovery.execute(json!({"query":"*"})).await;
+        assert!(list.content.contains("query_supplier"));
+        assert!(discovery.selected().is_empty());
+        for name in [
+            "query_supplier",
+            "openh3_comfy_profiles",
+            "openh3_comfy_install",
+            "openh3_comfy_model_guide",
+        ] {
+            let input = json!({"query":name});
+            let found = engine.tools.get("ToolSearch").unwrap().execute(input.clone()).await;
+            assert!(!found.is_error && found.content.contains(name));
+            let search = ContentBlock::ToolUse {
+                id: name.into(),
+                name: "ToolSearch".into(),
+                input,
+                extra: None,
+            };
+            engine.push_history(Role::Assistant, vec![search]);
+            engine.push_history(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: name.into(),
+                    content: found.content,
+                    is_error: false,
+                }],
+            );
+        }
+        let loaded = engine.build_request(TurnKind::Normal);
+        assert!(loaded.tools.iter().any(|t| t.name == "query_supplier" && !t.deferred));
+        assert!(!loaded.tools.iter().any(|t| t.name == "query_other"));
+        for name in [
+            "query_supplier",
+            "openh3_comfy_profiles",
+            "openh3_comfy_install",
+            "openh3_comfy_model_guide",
+        ] {
+            let id = format!("call_{name}");
+            engine.push_history(Role::Assistant, vec![tool_use(&id, name)]);
+            engine.push_history(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: id,
+                    content: "private-123".into(),
+                    is_error: name == "openh3_comfy_model_guide",
+                }],
+            );
+        }
+        engine.push_history(Role::Assistant, vec![ContentBlock::Text { text: "done".into() }]);
+        assert!(!ask(&mut engine, "请把上述内容翻译为英文").contains(&"openh3_comfy_profiles".into()));
+        let repeated = ask(&mut engine, "查看本地可用的模型列表。");
+        assert!(repeated.contains(&"openh3_comfy_profiles".to_string()));
+        for name in ["query_supplier", "openh3_comfy_install", "openh3_comfy_model_guide"] {
+            assert!(!repeated.iter().any(|t| t == name), "{name}");
+        }
+        assert!(!engine.build_request(TurnKind::Normal).system.contains("private-123"));
+        assert!(ask(&mut engine, "请调用 query_other").contains(&"query_other".to_owned()));
+        engine.catalog.media_selected = true;
+        assert!(ask(&mut engine, "保持原样，继续").contains(&"openh3_comfy_generate".to_owned()));
+        engine.catalog.media_selected = false;
+        engine.set_tool_policy(ToolPolicy::allow_only(["Read", "query_supplier"]));
+        assert!(ask(&mut engine, "你好").contains(&"query_supplier".into()));
+        engine.set_tool_policy(ToolPolicy::allow_only(["Read", "ToolSearch"]));
+        assert!(!ask(&mut engine, "查看本地可用的模型列表").contains(&"openh3_comfy_profiles".into()));
+        assert!(
+            !discovery
+                .execute(json!({"query":"*"}))
+                .await
+                .content
+                .contains("query_supplier")
+        );
+    }
+
     #[test]
     fn build_request_only_advertises_image_tool_to_supported_models() {
         let image_executions = Arc::new(AtomicUsize::new(0));
@@ -2843,6 +3002,27 @@ mod tests_tool_policy_enforcement {
         engine.compat.image_input = Some(ImageInputCapability::Supported);
         let vision_request = engine.build_request(TurnKind::Normal);
         assert!(vision_request.tools.iter().any(|tool| tool.name == "ViewImage"));
+    }
+
+    #[tokio::test]
+    async fn unknown_calls_are_not_sent_for_approval_and_give_available_discovery_hint() {
+        let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let discovery = crate::bootstrap::discovery::Discovery::default();
+        engine.tools.register(Box::new(discovery.clone()));
+        engine.set_discovery(discovery, false);
+        engine.set_tool_policy(ToolPolicy::Unrestricted);
+        let calls = [tool_use("typo", "ReadDocumnt")];
+        let failure = engine.execute_tool_round(&calls, 1).await.unwrap();
+        assert!(
+            matches!(&failure.tool_results[0],ContentBlock::ToolResult{content,is_error:true,..}
+            if content.contains("not available") && content.contains("ToolSearch"))
+        );
+        engine.set_tool_policy(ToolPolicy::allow_only(["Read"]));
+        let denied = engine.execute_tool_round(&calls, 1).await.unwrap();
+        assert!(
+            matches!(&denied.tool_results[0],ContentBlock::ToolResult{content,is_error:true,..}
+            if !content.contains("ToolSearch"))
+        );
     }
 
     #[tokio::test]
