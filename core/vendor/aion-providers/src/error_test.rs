@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn managed_stream_diagnostic_is_an_exact_allowlist() {
+    let prefix = "SSE parse error: Managed provider stream failed stage=streaming kind=gateway";
+    let id = "20261214093354123000000aabbccddAb12Cd34";
+    assert_eq!(ManagedStreamFailure::parse(prefix).unwrap().request_id, None);
+    let with_id = format!("{prefix} request_id={id}");
+    assert_eq!(
+        ManagedStreamFailure::parse(&with_id),
+        Some(ManagedStreamFailure {
+            stage: "streaming",
+            kind: "gateway",
+            request_id: Some(id.to_owned()),
+        })
+    );
+    for invalid in [
+        format!("{with_id}\nprivate"),
+        format!("{prefix} request_id=private"),
+        format!("private{prefix}"),
+        prefix.replace("streaming", "private"),
+        prefix.replace("gateway", "private"),
+    ] {
+        assert!(ManagedStreamFailure::parse(&invalid).is_none());
+    }
+    let history = ProviderError::ManagedHistoryIncompatible.managed();
+    assert!(matches!(history, ProviderError::ManagedHistoryIncompatible));
+    assert!(!history.is_retryable());
+}
+
+#[test]
+fn managed_http_rejections_keep_only_the_fixed_gateway_id_at_every_redaction_boundary() {
+    let id = "20261214093354123000000aabbccddAb12Cd34";
+    for status in [400, 401, 403, 429, 503] {
+        for (suffix, safe) in [
+            (id.to_string(), true),
+            (format!("{id} private"), false),
+            ("private".into(), false),
+        ] {
+            let error = ProviderError::Api {
+                status,
+                message: format!("{MANAGED_REJECTION}{suffix}"),
+            }
+            .managed()
+            .managed();
+            assert_eq!(error.to_string().contains(id), safe, "status {status}");
+            assert!(!format!("{error:?}").contains("private"));
+        }
+    }
+}
+
+#[test]
 fn managed_redaction_preserves_only_exact_configuration_and_timeout_classifications() {
     for error in [
         ProviderError::Api {

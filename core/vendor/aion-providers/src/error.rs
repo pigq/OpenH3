@@ -9,6 +9,43 @@ pub(crate) fn gateway_request_id(value: &str) -> bool {
 }
 
 pub(crate) const MANAGED_REJECTION: &str = "Managed provider request failed, request ID ";
+const MANAGED_STREAM: &str = "Managed provider stream failed stage=";
+
+/// The engine carries stream errors as strings. Only these locally generated
+/// fields can be forwarded through the second managed redaction boundary.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ManagedStreamFailure {
+    pub stage: &'static str,
+    pub kind: &'static str,
+    pub request_id: Option<String>,
+}
+
+impl ManagedStreamFailure {
+    /// Validate the entire event, including optional gateway correlation.
+    pub fn parse(event: &str) -> Option<Self> {
+        let detail = event.strip_prefix("SSE parse error: ")?.strip_prefix(MANAGED_STREAM)?;
+        let (stage, rest) = detail.split_once(" kind=")?;
+        let (kind, request_id) = match rest.split_once(" request_id=") {
+            Some((kind, id)) if gateway_request_id(id) => (kind, Some(id.to_owned())),
+            Some(_) => return None,
+            None => (rest, None),
+        };
+        Some(Self {
+            stage: ["awaiting_output", "streaming"].into_iter().find(|s| *s == stage)?,
+            kind: [
+                "interrupted",
+                "timeout",
+                "cancelled",
+                "invalid",
+                "rate_limited",
+                "gateway",
+            ]
+            .into_iter()
+            .find(|k| *k == kind)?,
+            request_id,
+        })
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -19,6 +56,8 @@ pub enum ProviderError {
     /// Fixed native gateway business classification; never contains response text.
     #[error("Cloud account balance is insufficient")]
     ManagedInsufficientBalance,
+    #[error("Managed conversation history is incompatible. Resume pending tools or start a new conversation.")]
+    ManagedHistoryIncompatible,
     #[error("SSE parse error: {0}")]
     Parse(String),
     // Display intentionally omits `body` — it may contain provider response
@@ -34,22 +73,31 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    /// Validated correlation for managed HTTP rejections. This method never
+    /// extracts an ID from a provider's free-form message or JSON response.
+    pub fn managed_request_id(&self) -> Option<&str> {
+        let detail = match self {
+            Self::Api { message, .. }
+            | Self::RateLimited {
+                body: Some(message), ..
+            } => message,
+            _ => return None,
+        };
+        detail
+            .strip_prefix(MANAGED_REJECTION)
+            .filter(|id| gateway_request_id(id))
+    }
+
     /// Remove upstream-controlled text before managed errors leave the seam,
     /// including fields exposed by Debug rather than Display.
     pub(crate) fn managed(self) -> Self {
         match self {
-            Self::ManagedInsufficientBalance => Self::ManagedInsufficientBalance,
+            Self::ManagedInsufficientBalance | Self::ManagedHistoryIncompatible => self,
             Self::Api {
                 status: 400,
                 ref message,
-            } if message == "Managed transport configuration invalid"
-                || message.strip_prefix(MANAGED_REJECTION).is_some_and(gateway_request_id) =>
-            {
-                Self::Api {
-                    status: 400,
-                    message: message.clone(),
-                }
-            }
+            } if message == "Managed transport configuration invalid" => self,
+            _ if self.managed_request_id().is_some() => self,
             Self::Api { status, .. } => Self::Api {
                 status,
                 message: "Managed provider request failed".into(),
