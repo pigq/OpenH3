@@ -3207,6 +3207,8 @@ mod tests_tool_policy_enforcement {
             "list_network_requests",
             "query_supplier",
             "query_other",
+            "team_read_messages",
+            "team_send_message",
         ] {
             engine.tools.register(Box::new(CountingTool {
                 name,
@@ -3218,6 +3220,8 @@ mod tests_tool_policy_enforcement {
                     "openh3-video-media"
                 } else if name.starts_with("query_") {
                     "supplier"
+                } else if name.starts_with("team_") {
+                    "openh3-team"
                 } else {
                     "openh3-browser"
                 };
@@ -3227,7 +3231,9 @@ mod tests_tool_policy_enforcement {
         engine.set_mcp_origins(&origins);
         let discovery = crate::bootstrap::discovery::Discovery::default();
         engine.tools.register(Box::new(discovery.clone()));
-        engine.set_discovery(discovery.clone(), false);
+        engine.refresh_local_context_estimate();
+        let unfiltered = engine.context_status().context_usage;
+        engine.set_discovery(discovery.clone(), Default::default());
         let ask = |e: &mut AgentEngine, text: &str| {
             e.current_turn_id = Some(format!("t{}", e.messages.len()));
             let input = vec![ContentBlock::Text { text: text.to_owned() }];
@@ -3237,10 +3243,12 @@ mod tests_tool_policy_enforcement {
             request.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
         };
         let chat = ask(&mut engine, "你好，请总结一段话");
+        assert!(chat.contains(&"team_read_messages".into()) && chat.contains(&"team_send_message".into()));
+        assert!(engine.context_status().context_usage < unfiltered);
         assert!(chat.contains(&"ToolSearch".to_string()));
         assert!(chat.contains(&"ReadDocument".to_string()));
         assert!(chat.contains(&"openh3_web_search".to_string()));
-        assert!(chat.len() <= 8, "unrelated schemas still sent: {chat:?}");
+        assert!(chat.len() <= 9, "unrelated schemas still sent: {chat:?}");
         let image = ask(&mut engine, "帮我生成图片和视频");
         for name in [
             "openh3_comfy_resolve_workflow",
@@ -3256,6 +3264,8 @@ mod tests_tool_policy_enforcement {
         assert!(!web.contains(&"openh3_comfy_install".to_string()));
         let first = ask(&mut engine, "查看本地可用的模型列表");
         assert!(!first.contains(&"query_supplier".to_string()));
+        assert!(first.contains(&"team_read_messages".into()));
+        engine.context_state.replace_with_provider_usage(5000);
         let list = discovery.execute(json!({"query":"*"})).await;
         assert!(list.content.contains("query_supplier"));
         assert!(discovery.selected().is_empty());
@@ -3285,6 +3295,20 @@ mod tests_tool_policy_enforcement {
             );
         }
         let loaded = engine.build_request(TurnKind::Normal);
+        let added = crate::context_usage::estimate_tool_definitions_tokens(
+            &loaded
+                .tools
+                .iter()
+                .filter(|t| !first.contains(&t.name))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        // The null provider is fine here. The compaction watermark must be
+        // adjusted even if streaming then fails before providing any usage.
+        let _ = engine.run_turn(TurnKind::Normal).await;
+        assert_eq!(engine.compact_state.last_input_tokens, 5000 + added);
+        let _ = engine.run_turn(TurnKind::Normal).await;
+        assert_eq!(engine.compact_state.last_input_tokens, 5000 + added);
         assert!(loaded.tools.iter().any(|t| t.name == "query_supplier" && !t.deferred));
         assert!(!loaded.tools.iter().any(|t| t.name == "query_other"));
         for name in [
@@ -3312,6 +3336,8 @@ mod tests_tool_policy_enforcement {
         }
         engine.push_history(Role::Assistant, vec![ContentBlock::Text { text: "done".into() }]);
         assert!(!ask(&mut engine, "请把上述内容翻译为英文").contains(&"openh3_comfy_profiles".into()));
+        let _ = engine.run_turn(TurnKind::Normal).await;
+        assert_eq!(engine.compact_state.last_input_tokens, 5000);
         let repeated = ask(&mut engine, "查看本地可用的模型列表。");
         assert!(repeated.contains(&"openh3_comfy_profiles".to_string()));
         for name in ["query_supplier", "openh3_comfy_install", "openh3_comfy_model_guide"] {
@@ -3319,9 +3345,9 @@ mod tests_tool_policy_enforcement {
         }
         assert!(!engine.build_request(TurnKind::Normal).system.contains("private-123"));
         assert!(ask(&mut engine, "请调用 query_other").contains(&"query_other".to_owned()));
-        engine.catalog.media_selected = true;
+        engine.catalog.pinned.insert("openh3_comfy_generate".into());
         assert!(ask(&mut engine, "保持原样，继续").contains(&"openh3_comfy_generate".to_owned()));
-        engine.catalog.media_selected = false;
+        engine.catalog.pinned.clear();
         engine.set_tool_policy(ToolPolicy::allow_only(["Read", "query_supplier"]));
         assert!(ask(&mut engine, "你好").contains(&"query_supplier".into()));
         engine.set_tool_policy(ToolPolicy::allow_only(["Read", "ToolSearch"]));
@@ -3360,7 +3386,7 @@ mod tests_tool_policy_enforcement {
         let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let discovery = crate::bootstrap::discovery::Discovery::default();
         engine.tools.register(Box::new(discovery.clone()));
-        engine.set_discovery(discovery, false);
+        engine.set_discovery(discovery, Default::default());
         engine.set_tool_policy(ToolPolicy::Unrestricted);
         let calls = [tool_use("typo", "ReadDocumnt")];
         let failure = engine.execute_tool_round(&calls, 1).await.unwrap();

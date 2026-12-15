@@ -412,10 +412,17 @@ impl AgentEngine {
         self.refresh_discovery();
     }
 
-    pub(crate) fn set_discovery(&mut self, discovery: crate::bootstrap::discovery::Discovery, media_selected: bool) {
+    pub(crate) fn set_discovery(
+        &mut self,
+        discovery: crate::bootstrap::discovery::Discovery,
+        pinned: std::collections::HashSet<String>,
+    ) {
         self.catalog.discovery = Some(discovery);
-        self.catalog.media_selected = media_selected;
+        self.catalog.pinned = pinned;
         self.refresh_discovery();
+        if self.messages.is_empty() {
+            self.refresh_local_context_estimate();
+        }
     }
 
     fn refresh_discovery(&self) {
@@ -736,9 +743,14 @@ impl AgentEngine {
 
     /// Build the next provider request, applying plan-mode tool/system filtering
     /// and recording the prompt state for cache diagnostics.
+    #[cfg(test)]
     fn build_request(&mut self, kind: TurnKind) -> LlmRequest {
-        let image_input = self.compat.image_input();
         let tools = self.tool_definitions_for_turn(kind);
+        self.request_with_tools(kind, tools)
+    }
+
+    fn request_with_tools(&mut self, kind: TurnKind, tools: Vec<ToolDef>) -> LlmRequest {
+        let image_input = self.compat.image_input();
 
         // Build system prompt: append plan mode instructions when active
         let mut system = if self.plan_state.is_active {
@@ -958,7 +970,8 @@ impl AgentEngine {
                 if denied.as_deref().is_some_and(|name| self.tools.get(name).is_none())
                     && let ContentBlock::ToolResult { content, .. } = result
                 {
-                    content.push_str(" Use ToolSearch to look up the correct tool name before trying again.");
+                    content
+                        .push_str(" Check the available names first. Use ToolSearch for additional on-demand tools.");
                 }
             }
         }
@@ -1039,11 +1052,14 @@ impl AgentEngine {
             tools_disabled = kind.disable_tools(),
         );
         async {
-            // Run multi-level compaction before each API call.
-            // On the first model turn context_tokens is 0 so neither
-            // autocompact nor emergency will fire.
+            let tools = self.tool_definitions_for_turn(kind);
+            if self.catalog.discovery.is_some() {
+                let next = self.catalog.estimate(&tools);
+                self.context_state.update_tool_estimate(next);
+                self.sync_compact_watermark();
+            }
             self.run_compaction().await?;
-            let request = self.build_request(kind);
+            let request = self.request_with_tools(kind, tools);
             let mut rx = self.provider.stream(&request).await?;
             let outcome = self.consume_stream(&mut rx).await?;
             let has_provider_usage = self.record_turn_usage(&outcome.usage);
@@ -1266,11 +1282,13 @@ impl AgentEngine {
     fn refresh_local_context_estimate(&mut self) {
         let tools = self.tool_definitions_for_turn(TurnKind::Normal);
         let dynamic_system_tokens = self.dynamic_system_tokens();
+        let tool_tokens = estimate_tool_definitions_tokens(&tools);
+        self.context_state.tool_tokens = Some(tool_tokens);
         let context_usage = self
             .prompt_usage
             .total_tokens()
             .saturating_add(dynamic_system_tokens)
-            .saturating_add(estimate_tool_definitions_tokens(&tools))
+            .saturating_add(tool_tokens)
             .saturating_add(estimate_messages_tokens(&self.messages));
         self.context_state.replace_with_local_estimate(context_usage);
         self.sync_compact_watermark();

@@ -1,7 +1,9 @@
 //! Select schemas once per user turn. This does not route or authorize execution.
 use std::collections::{HashMap, HashSet};
 
+use aion_config::config::McpServerConfig;
 use aion_types::message::{ContentBlock, Message, Role};
+use aion_types::tool::ToolDef;
 
 use super::discovery::Discovery;
 
@@ -10,6 +12,7 @@ const SMALL_CATALOG: usize = 16;
 #[derive(Clone, Copy, PartialEq)]
 enum Group {
     Web,
+    Team,
     Media,
     Browser,
     External,
@@ -20,12 +23,16 @@ pub(crate) struct Catalog {
     groups: HashMap<String, Group>,
     read_only: HashSet<String>,
     wanted: HashSet<String>,
-    pub media_selected: bool,
+    pub pinned: HashSet<String>,
     pub discovery: Option<Discovery>,
+    last_shape: Vec<(String, bool)>,
+    last_estimate: u64,
 }
 
 impl Catalog {
     pub fn register(&mut self, origins: &HashMap<String, (String, String)>) {
+        self.last_shape.clear();
+        self.last_estimate = 0;
         self.groups.clear();
         self.read_only.clear();
         for (display, (server, original)) in origins {
@@ -41,6 +48,7 @@ impl Catalog {
                     }
                 }
                 "openh3-browser" | "aionui-browser" => Group::Browser,
+                "openh3-team" => Group::Team,
                 _ => Group::External,
             };
             self.groups.insert(display.clone(), group);
@@ -70,14 +78,29 @@ impl Catalog {
         self.groups.contains_key(name)
     }
 
+    /// Schemas are immutable for this registry. Compare names in registry
+    /// order rather than serializing every definition on every tool round.
+    pub fn estimate(&mut self, tools: &[ToolDef]) -> u64 {
+        if tools.len() != self.last_shape.len()
+            || tools
+                .iter()
+                .zip(&self.last_shape)
+                .any(|(tool, (name, deferred))| &tool.name != name || tool.deferred != *deferred)
+        {
+            self.last_estimate = crate::context_usage::estimate_tool_definitions_tokens(tools);
+            self.last_shape = tools.iter().map(|t| (t.name.clone(), t.deferred)).collect();
+        }
+        self.last_estimate
+    }
+
     pub fn broad(&self, aliases: usize) -> bool {
         self.groups.len().saturating_sub(aliases) > SMALL_CATALOG && self.discovery.is_some()
     }
 
     pub fn include(&self, name: &str) -> bool {
         match self.groups.get(name) {
-            None | Some(Group::Web) => true,
-            Some(Group::Media) if self.media_selected => true,
+            None | Some(Group::Web | Group::Team) => true,
+            Some(Group::Media) if self.pinned.contains(name) => true,
             _ => self.wanted.contains(name),
         }
     }
@@ -213,6 +236,46 @@ impl Catalog {
             }
         }
     }
+}
+
+/// A creator task can span both media services. An automatically added
+/// account default only needs the operations on that particular service.
+pub(crate) fn media_pins(
+    servers: &HashMap<String, McpServerConfig>,
+    origins: &HashMap<String, (String, String)>,
+) -> HashSet<String> {
+    let media = |server: &str| {
+        matches!(
+            server,
+            "openh3-video-media" | "aionui-video-media" | "openh3-image-generation" | "aionui-image-generation"
+        )
+    };
+    let explicit = servers.iter().any(|(server, config)| {
+        media(server)
+            && config.env.as_ref().is_some_and(|env| {
+                [
+                    "OPENH3_CREATION_REQUEST_ID",
+                    "AIONUI_CREATION_REQUEST_ID",
+                    "OPENH3_CREATION_KIND",
+                    "AIONUI_CREATION_KIND",
+                ]
+                .iter()
+                .any(|key| env.get(*key).is_some_and(|v| !v.trim().is_empty()))
+            })
+    });
+    origins
+        .iter()
+        .filter(|(_, (server, _))| {
+            media(server)
+                && (explicit
+                    || servers.get(server).and_then(|c| c.env.as_ref()).is_some_and(|env| {
+                        ["OPENH3_MEDIA_ACCOUNT_ONLY", "OPENH3_MEDIA_RECOVERY_ONLY"]
+                            .iter()
+                            .any(|key| env.get(*key).is_some_and(|v| v == "1"))
+                    }))
+        })
+        .map(|(display, _)| display.clone())
+        .collect()
 }
 
 fn user_text(input: &[ContentBlock]) -> String {

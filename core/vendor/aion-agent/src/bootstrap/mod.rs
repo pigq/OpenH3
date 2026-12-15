@@ -190,21 +190,7 @@ impl AgentBootstrap {
         self.register_agent_tools(&mut registry, &provider, &environment.workspace, skills);
         let plan_active_flag = self.register_plan_tools(&mut registry);
         let discovery = self.register_tool_search(&mut registry);
-        let media_selected = self.config.mcp.servers.iter().any(|(server, config)| {
-            matches!(
-                server.as_str(),
-                "openh3-video-media" | "aionui-video-media" | "openh3-image-generation" | "aionui-image-generation"
-            ) && config.env.as_ref().is_some_and(|env| {
-                env.iter().any(|(key, val)| match key.as_str() {
-                    "OPENH3_CREATION_REQUEST_ID"
-                    | "AIONUI_CREATION_REQUEST_ID"
-                    | "OPENH3_CREATION_KIND"
-                    | "AIONUI_CREATION_KIND" => !val.trim().is_empty(),
-                    "OPENH3_MEDIA_ACCOUNT_ONLY" | "OPENH3_MEDIA_RECOVERY_ONLY" => val == "1",
-                    _ => false,
-                })
-            })
-        });
+        let pinned = selection::media_pins(&self.config.mcp.servers, &mcp.origins);
 
         let has_mcp = mcp.has_mcp();
         let mcp_managers = mcp.managers;
@@ -217,7 +203,7 @@ impl AgentBootstrap {
         );
 
         engine.set_mcp_origins(&mcp.origins);
-        engine.set_discovery(discovery, media_selected);
+        engine.set_discovery(discovery, pinned);
         Ok(BootstrapResult {
             engine,
             provider,

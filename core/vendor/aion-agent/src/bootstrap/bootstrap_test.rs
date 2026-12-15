@@ -123,6 +123,42 @@ mod tests {
     }
 
     #[test]
+    fn account_default_does_not_pin_another_servers_install_and_generation_tools() {
+        use std::collections::HashSet;
+        let image = "openh3-image-generation";
+        let video = "openh3-video-media";
+        let mut config = test_config();
+        config.mcp.servers.insert(
+            image.into(),
+            McpServerConfig {
+                transport: TransportType::Stdio,
+                command: Some("server".into()),
+                args: None,
+                env: Some(HashMap::from([("OPENH3_MEDIA_ACCOUNT_ONLY".into(), "1".into())])),
+                url: None,
+                headers: None,
+                deferred: None,
+                startup_timeout_ms: None,
+            },
+        );
+        let origins = HashMap::from([
+            ("image".into(), (image.into(), "image".into())),
+            ("install".into(), (video.into(), "install".into())),
+            ("other".into(), ("third-party".into(), "other".into())),
+        ]);
+        assert_eq!(
+            selection::media_pins(&config.mcp.servers, &origins),
+            HashSet::from(["image".into()])
+        );
+        config.mcp.servers.get_mut(image).unwrap().env =
+            Some(HashMap::from([("OPENH3_CREATION_KIND".into(), "image".into())]));
+        assert_eq!(
+            selection::media_pins(&config.mcp.servers, &origins),
+            HashSet::from(["image".into(), "install".into()])
+        );
+    }
+
+    #[test]
     fn mcp_servers_with_runtime_env_uses_server_env_as_override() {
         let mut config = test_config();
         config.mcp.servers.insert(
