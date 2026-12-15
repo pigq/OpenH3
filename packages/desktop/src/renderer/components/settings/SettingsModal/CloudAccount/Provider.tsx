@@ -24,6 +24,8 @@ import { useManagedTurnSettlement } from './Panels/useManagedTurnSettlement';
 type View = 'login' | 'register' | 'recovery' | 'proof' | 'reset';
 type Ticket = { owner: string | undefined; epoch: number };
 type ReadScope = { ticket: Ticket; publication: number };
+type CatalogRead = { accountKey: string; nextAt: number; limitedUntil: number; failed: boolean };
+type CatalogFlight = ReadScope & { onFailure?: (read: CatalogRead) => void };
 type ReadError = Error & ReadScope;
 type Snapshot = ReadScope & { session: CloudSession; capabilities: CloudCapabilities };
 type State = {
@@ -100,8 +102,8 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
   const [state, setState] = useState<State>(empty);
   const fence = useRef({ owner, epoch: 0 });
   const readPublication = useRef(0);
-  const catalogFlight = useRef<ReadScope | undefined>(undefined);
-  const catalogRead = useRef<{ accountKey: string; nextAt: number; limitedUntil: number } | undefined>(undefined);
+  const catalogFlight = useRef<CatalogFlight | undefined>(undefined);
+  const catalogRead = useRef<CatalogRead | undefined>(undefined);
   const [deviceTarget, setDeviceTarget] = useState<{
     target: NonNullable<Lifecycle['deviceTarget']>;
     ticket: Ticket;
@@ -457,7 +459,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
   const accountKey = JSON.stringify([owner, accountId, generation.current]);
   const refreshCatalog = useCallback(
     async (deliberate = true) => {
-      const original = { ticket: { owner, epoch: renderEpoch }, publication };
+      const original: CatalogFlight = { ticket: { owner, epoch: renderEpoch }, publication };
       if (!connected || !matchesRead(original) || (catalogFlight.current && matchesRead(catalogFlight.current))) return;
       const last = catalogRead.current;
       const now = Date.now();
@@ -469,16 +471,20 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
       );
       if (catalogFlight.current === original) catalogFlight.current = undefined;
       if (!matchesRead(original) || !result) return;
-      catalogRead.current = {
-        accountKey,
-        nextAt: now + MODEL_CATALOG_REFRESH_SPACING,
-        limitedUntil:
-          result.success === false && result.code === 'CLOUD_RATE_LIMITED'
-            ? Date.now() + (result.retry_after ?? result.details?.retry_after ?? 60) * 1000
-            : 0,
-      };
       const catalog = result.success && result.data && 'quote_semantics' in result.data ? result.data : undefined;
       const catalogFailed = !catalog || catalog.status === 'unavailable';
+      // Core starts its cache lifetime when the gateway read completes.
+      const completedAt = Date.now();
+      catalogRead.current = {
+        accountKey,
+        failed: catalogFailed,
+        nextAt: completedAt + MODEL_CATALOG_REFRESH_SPACING,
+        limitedUntil:
+          result.success === false && result.code === 'CLOUD_RATE_LIMITED'
+            ? completedAt + (result.retry_after ?? result.details?.retry_after ?? 60) * 1000
+            : 0,
+      };
+      if (catalogFailed) original.onFailure?.(catalogRead.current);
       setState((previous) => ({
         ...previous,
         catalogPending: false,
@@ -540,19 +546,29 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
   useEffect(() => {
     if (!connected) return;
     let lastFocusRead = 0;
-    const checkCatalog = (): void => {
-      void refreshCatalog(false);
-    };
     let retryTimer: number | undefined;
+    const deferCheck = (observation: CatalogRead) => {
+      window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(
+        () => {
+          // A newer manual or automatic read supersedes this recovery attempt.
+          if (catalogRead.current === observation) void refreshCatalog(false);
+        },
+        Math.max(observation.nextAt, observation.limitedUntil) - Date.now()
+      );
+    };
     const checkAfterActivity = () => {
+      // Many reconnect/focus events during a slow read need only one retry,
+      // and only if that exact grant's in-flight read ends in failure.
+      const flight = catalogFlight.current;
+      if (flight && matchesRead(flight)) {
+        flight.onFailure = deferCheck;
+        return;
+      }
       const last = catalogRead.current;
-      const delay = last?.accountKey === accountKey ? Math.max(last.nextAt, last.limitedUntil) - Date.now() : 0;
-      // A quick reconnect or refocus after a failed read can fall inside the
-      // spacing window. Keep one deferred check so the picker can recover.
-      if (current.catalogFailed && delay > 0) {
-        window.clearTimeout(retryTimer);
-        retryTimer = window.setTimeout(checkCatalog, delay);
-      } else checkCatalog();
+      if (last?.accountKey === accountKey && last.failed && Date.now() < Math.max(last.nextAt, last.limitedUntil))
+        deferCheck(last);
+      else void refreshCatalog(false);
     };
     const onFocus = () => {
       if (document.visibilityState === 'hidden') return;
@@ -570,7 +586,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
-  }, [connected, scope, refreshCatalog, accountKey, current.catalogFailed]);
+  }, [connected, scope, refreshCatalog, accountKey, matchesRead]);
   const settleRef = useRef(settle);
   settleRef.current = settle;
   useEffect(() => {

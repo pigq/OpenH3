@@ -210,6 +210,48 @@ it.each(['online', 'focus'])(
     expect(reads('models')).toBe(2);
   }
 );
+it.each([
+  { when: 'during', retry: 0 },
+  { when: 'after', retry: 0 },
+  { when: 'during', retry: 90 },
+])(
+  'rechecks once for reconnect $when a slow failed read, after its completion and retry limit ($retry s)',
+  async ({ when, retry }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let finish!: (value: CloudAccountResponse) => void;
+    const pending = new Promise<CloudAccountResponse>((resolve) => {
+      finish = resolve;
+    });
+    f.request.mockImplementation(async (r) => (r.operation === 'models' ? pending : response(r)));
+    const { result } = renderHook(() => useCloudAccount(), { wrapper });
+    await waitFor(() => expect(reads('models')).toBe(1));
+    await advance(18000);
+    const reconnect = () =>
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('focus'));
+      });
+    if (when === 'during') reconnect();
+    f.request.mockImplementation(async (r) => response(r));
+    await act(async () =>
+      finish(
+        retry
+          ? { success: false, code: 'CLOUD_RATE_LIMITED', retry_after: retry, error: 'limited' }
+          : { success: false, code: 'CLOUD_TRANSPORT', error: 'offline' }
+      )
+    );
+    expect(result.current.catalogFailed).toBe(true);
+    if (when === 'after') reconnect();
+    await advance(Math.max(30, retry) * 1000 - 1000);
+    expect(reads('models')).toBe(1);
+    await advance(1001);
+    expect(reads('models')).toBe(2);
+    expect(result.current.catalogFailed).toBe(false);
+    await advance(100000);
+    expect(reads('models')).toBe(2);
+  }
+);
 it.each(['generation', 'subject'])('drops the previous slow catalog when the session changes %s', async (change) => {
   let generation = '1';
   let finish!: (value: CloudAccountResponse) => void;
