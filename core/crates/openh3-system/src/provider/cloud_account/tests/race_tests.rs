@@ -262,6 +262,15 @@ async fn failed_durable_invalidation_keeps_the_original_lifetime_cancelled() {
     svc.login(&owner, login()).await.unwrap();
     let stored = svc.read(&owner).await.unwrap().unwrap();
     let provider = stored.provider_id.clone();
+    Mock::given(path("/api/openh3/models"))
+        .respond_with(ok(super::billing_tests::catalog(vec![super::billing_tests::model(
+            "chat",
+            "ChatCompletions",
+        )])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    svc.models(&owner).await.unwrap();
     let mut lifetime = svc.inference_lifetime(&owner, &provider).await.unwrap();
     repo.armed.store(INVALIDATE_STORAGE, Ordering::SeqCst);
     let caller = tokio::spawn({
@@ -290,6 +299,11 @@ async fn failed_durable_invalidation_keeps_the_original_lifetime_cancelled() {
     assert!(
         *svc.inference_lifetime(&owner, &provider).await.unwrap().borrow(),
         "failed persistence must not admit the old grant again"
+    );
+    assert_eq!(svc.fresh_models(&owner).await, Err(CloudAccountError::Authentication));
+    assert_eq!(
+        svc.authorize_current_tools(&owner, &provider, "chat").await,
+        Err(CloudAccountError::Authentication)
     );
 }
 

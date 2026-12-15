@@ -1,0 +1,298 @@
+use super::{
+    billing_tests::{catalog, connected, model},
+    *,
+};
+use std::time::Duration;
+
+async fn serve_catalog(server: &MockServer, response: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path("/api/openh3/models"))
+        .respond_with(response)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn rate_limited_token_preparation_is_coalesced_and_denies_stale_tool_access() {
+    let (server, db, svc, owner) = connected().await;
+    let grant = svc.read(&owner).await.unwrap().unwrap();
+    let provider = grant.provider_id.as_str();
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    svc.models(&owner).await.unwrap();
+    control_expire_access(&svc, &db, &owner).await;
+    Mock::given(path("/api/openh3/token"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "120"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (manual, automatic) = tokio::join!(svc.models(&owner), svc.fresh_models(&owner));
+    for result in [manual, automatic] {
+        assert!(matches!(
+            result,
+            Err(CloudAccountError::RateLimited {
+                retry_after: Some(119..=120)
+            })
+        ));
+    }
+    assert!(matches!(
+        svc.authorize_current_tools(&owner, provider, "opaque").await,
+        Err(CloudAccountError::RateLimited { .. })
+    ));
+    assert!(matches!(
+        svc.current_model(&owner, provider, "opaque").await,
+        Err(CloudAccountError::RateLimited { .. })
+    ));
+}
+
+#[tokio::test]
+async fn post_approval_tool_check_is_local_and_follows_revocation_across_protocol_changes() {
+    let (server, db, svc, owner) = connected().await;
+    let grant = svc.read(&owner).await.unwrap().unwrap();
+    let provider = grant.provider_id.as_str();
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(svc.authorize_current_tools(&owner, provider, "opaque").await, Ok(true));
+    assert_eq!(
+        svc.authorize_pinned_model(&owner, provider, "opaque", "ChatCompletions")
+            .await,
+        Ok(true)
+    );
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "Responses")]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(svc.authorize_current_tools(&owner, provider, "opaque").await, Ok(true));
+    assert_eq!(
+        svc.authorize_pinned_model(&owner, provider, "opaque", "ChatCompletions")
+            .await,
+        Err(CloudAccountError::ModelUnsupported)
+    );
+    let mut restricted = model("opaque", "Responses");
+    restricted["supports_tools"] = json!(false);
+    serve_catalog(&server, ok(catalog(vec![restricted]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(svc.authorize_current_tools(&owner, provider, "opaque").await, Ok(false));
+    serve_catalog(&server, ok(catalog(vec![]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(
+        svc.authorize_current_tools(&owner, provider, "opaque").await,
+        Err(CloudAccountError::ModelUnavailable)
+    );
+    assert_eq!(
+        svc.authorize_pinned_model(&owner, provider, "opaque", "Responses")
+            .await,
+        Err(CloudAccountError::ModelUnavailable)
+    );
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "Responses")]))).await;
+    svc.models(&owner).await.unwrap();
+    control_expire_access(&svc, &db, &owner).await;
+    assert_eq!(svc.authorize_current_tools(&owner, provider, "opaque").await, Ok(true));
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().ends_with("/token"))
+    );
+    Mock::given(path("/api/openh3/revoke"))
+        .respond_with(ok(json!({"state":"revoked"})))
+        .mount(&server)
+        .await;
+    svc.logout(&owner).await.unwrap();
+    assert!(!svc.catalog_flights.lock().await.contains_key(&owner));
+    assert_eq!(
+        svc.authorize_current_tools(&owner, provider, "opaque").await,
+        Err(CloudAccountError::Authentication)
+    );
+}
+
+#[tokio::test]
+async fn stale_preflight_shares_one_refresh_with_ui_and_returns_verified_limits() {
+    let (server, _, svc, owner) = connected().await;
+    let grant = svc.read(&owner).await.unwrap().unwrap();
+    let provider = grant.provider_id.as_str();
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    svc.fresh_models(&owner).await.unwrap();
+    let chat = svc.current_model(&owner, provider, "opaque").await.unwrap();
+    assert_eq!(chat.protocol, "ChatCompletions");
+    assert!(chat.supports_tools);
+
+    let mut next = model("opaque", "Responses");
+    next["context_limit"] = json!(64000);
+    next["max_output_tokens"] = json!(4000);
+    next["supports_tools"] = json!(false);
+    serve_catalog(&server, ok(catalog(vec![next, model("new-name", "Responses")]))).await;
+    // Advance the monotonic clock only between requests. Keep SQLite's
+    // independent worker and real loopback HTTP on an unpaused runtime.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    assert_eq!(
+        svc.authorize_model(&owner, provider, "opaque", "ChatCompletions").await,
+        Ok(true)
+    );
+    let (one, two, ui) = tokio::join!(
+        svc.current_model(&owner, provider, "opaque"),
+        svc.current_model(&owner, provider, "opaque"),
+        svc.fresh_models(&owner),
+    );
+    let selected = one.unwrap();
+    assert_eq!(selected, two.unwrap());
+    assert_eq!(selected, ui.unwrap().models[0]);
+    assert_eq!(selected.protocol, "Responses");
+    assert!(!selected.supports_tools);
+    assert_eq!((selected.context_limit, selected.max_output_tokens), (64000, 4000));
+    assert_eq!(
+        svc.current_model(&owner, provider, "new-name").await.unwrap().protocol,
+        "Responses"
+    );
+    assert_eq!(
+        svc.authorize_model(&owner, provider, "opaque", "Responses").await,
+        Ok(false)
+    );
+    assert_eq!(
+        svc.authorize_model(&owner, provider, "opaque", "ChatCompletions").await,
+        Err(CloudAccountError::Policy)
+    );
+
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(svc.current_model(&owner, provider, "opaque").await.unwrap(), chat);
+}
+
+#[tokio::test]
+async fn cold_start_and_relogin_never_inherit_previous_admission_or_rate_limit() {
+    let (server, db, first, owner) = connected().await;
+    let old = first.read(&owner).await.unwrap().unwrap();
+    serve_catalog(&server, ok(catalog(vec![model("same", "ChatCompletions")]))).await;
+    first.models(&owner).await.unwrap();
+    let restarted = service_for(&db, &server);
+    serve_catalog(&server, ok(catalog(vec![model("same", "Responses")]))).await;
+    assert_eq!(
+        restarted
+            .current_model(&owner, &old.provider_id, "same")
+            .await
+            .unwrap()
+            .protocol,
+        "Responses"
+    );
+    serve_catalog(&server, ResponseTemplate::new(429).insert_header("Retry-After", "120")).await;
+    assert!(matches!(
+        restarted.models(&owner).await,
+        Err(CloudAccountError::RateLimited { .. })
+    ));
+    assert!(matches!(
+        restarted.current_model(&owner, &old.provider_id, "same").await,
+        Err(CloudAccountError::RateLimited {
+            retry_after: Some(119..=120)
+        })
+    ));
+    assert_eq!(
+        restarted
+            .authorize_model(&owner, &old.provider_id, "same", "Responses")
+            .await,
+        Err(CloudAccountError::Policy)
+    );
+    Mock::given(path("/api/openh3/revoke"))
+        .respond_with(ok(json!({"state":"revoked"})))
+        .mount(&server)
+        .await;
+    restarted.logout(&owner).await.unwrap();
+    mount_login(&server).await;
+    restarted.login(&owner, login()).await.unwrap();
+    let new = restarted.read(&owner).await.unwrap().unwrap();
+    assert_ne!(old.generation, new.generation);
+    assert_ne!(old.provider_id, new.provider_id);
+    assert_eq!(
+        restarted.current_model(&owner, &old.provider_id, "same").await,
+        Err(CloudAccountError::Conflict)
+    );
+    serve_catalog(&server, ok(catalog(vec![model("same", "ChatCompletions")]))).await;
+    assert_eq!(
+        restarted
+            .current_model(&owner, &new.provider_id, "same")
+            .await
+            .unwrap()
+            .protocol,
+        "ChatCompletions"
+    );
+}
+
+#[tokio::test]
+async fn current_model_classifies_denials_without_falling_back_to_another_id() {
+    use CloudAccountError::*;
+    let (server, _, svc, owner) = connected().await;
+    let grant = svc.read(&owner).await.unwrap().unwrap();
+    let provider = grant.provider_id.as_str();
+    let mut limited = model("limits", "ChatCompletions");
+    limited["max_output_tokens"] = json!(9000);
+    serve_catalog(
+        &server,
+        ok(catalog(vec![
+            model("other", "Responses"),
+            model("duplicate", "ChatCompletions"),
+            model("duplicate", "Responses"),
+            model("future", "UnknownMode"),
+            limited,
+        ])),
+    )
+    .await;
+    for (id, error) in [
+        ("missing", ModelUnavailable),
+        ("duplicate", ModelAmbiguous),
+        ("future", ModelUnsupported),
+        ("limits", ModelCapabilityUnsupported),
+        (" other ", Input),
+    ] {
+        assert_eq!(svc.current_model(&owner, provider, id).await, Err(error));
+    }
+    serve_catalog(
+        &server,
+        ok(json!({
+            "status":"unavailable","reason":"native_inference_unavailable",
+            "quote_semantics":"observed_rules_not_frozen_final_charge","models":[]
+        })),
+    )
+    .await;
+    svc.models(&owner).await.unwrap();
+    assert_eq!(
+        svc.current_model(&owner, provider, "other").await,
+        Err(CatalogUnavailable)
+    );
+    for (status, code, error) in [
+        (403, "disabled", Policy),
+        (401, "authentication_failed", Authentication),
+    ] {
+        serve_catalog(
+            &server,
+            ResponseTemplate::new(status).set_body_json(json!({
+                "success":false,"code":code,"message":"do not expose"
+            })),
+        )
+        .await;
+        assert_eq!(svc.models(&owner).await, Err(error.clone()));
+        assert_eq!(svc.current_model(&owner, provider, "other").await, Err(error));
+    }
+    assert!(svc.read(&owner).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_local_protocol_mismatch_triggers_one_refresh_before_admission() {
+    let (server, db, svc, owner) = connected().await;
+    let grant = svc.read(&owner).await.unwrap().unwrap();
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "ChatCompletions")]))).await;
+    svc.models(&owner).await.unwrap();
+    sqlx::query("UPDATE providers SET model_settings = '{}' WHERE id = ?")
+        .bind(&grant.provider_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    serve_catalog(&server, ok(catalog(vec![model("opaque", "Responses")]))).await;
+    let (a, b) = tokio::join!(
+        svc.current_model(&owner, &grant.provider_id, "opaque"),
+        svc.current_model(&owner, &grant.provider_id, "opaque")
+    );
+    assert_eq!(a, b);
+    assert_eq!(a.unwrap().protocol, "Responses");
+}

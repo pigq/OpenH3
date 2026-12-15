@@ -30,6 +30,43 @@ pub(super) fn catalog(models: Vec<Value>) -> Value {
 }
 
 #[tokio::test]
+async fn cold_start_cannot_authorize_from_a_persisted_catalog_without_refresh() {
+    let (server, db, svc, owner) = connected().await;
+    let grant = svc.read(&owner).await.unwrap().unwrap();
+    Mock::given(path("/api/openh3/models"))
+        .respond_with(ok(catalog(vec![model("unknown-name", "Responses")])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    svc.models(&owner).await.unwrap();
+    let restarted = service_for(&db, &server);
+    assert_eq!(
+        restarted
+            .authorize_model(&owner, &grant.provider_id, "unknown-name", "Responses")
+            .await,
+        Err(CloudAccountError::Policy)
+    );
+}
+
+#[tokio::test]
+async fn manual_refresh_respects_catalog_retry_after_beyond_recovery_budget() {
+    let (server, _, svc, owner) = connected().await;
+    Mock::given(path("/api/openh3/models"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "90"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for _ in 0..2 {
+        assert!(matches!(
+            svc.models(&owner).await,
+            Err(CloudAccountError::RateLimited {
+                retry_after: Some(89..=90)
+            })
+        ));
+    }
+}
+
+#[tokio::test]
 async fn catalog_preserves_quotes_and_excludes_ambiguous_ids_then_withdraws_reused_selection() {
     let (server, db, svc, owner) = connected().await;
     Mock::given(method("GET"))
@@ -87,7 +124,7 @@ async fn catalog_preserves_quotes_and_excludes_ambiguous_ids_then_withdraws_reus
 }
 
 #[tokio::test]
-async fn earlier_available_catalog_cannot_overwrite_later_withdrawal_in_same_generation() {
+async fn concurrent_catalog_reads_coalesce_before_later_withdrawal_in_same_generation() {
     let (server, _, svc, owner) = connected().await;
     Mock::given(path("/api/openh3/models"))
         .respond_with(
@@ -118,8 +155,10 @@ async fn earlier_available_catalog_cannot_overwrite_later_withdrawal_in_same_gen
     .await
     .unwrap();
     Mock::given(path("/api/openh3/models")).respond_with(ok(json!({"status":"unavailable","reason":"native_inference_unavailable","quote_semantics":"observed_rules_not_frozen_final_charge","models":[]}))).mount(&server).await;
-    svc.models(&owner).await.unwrap();
-    first.await.unwrap().unwrap();
+    let second = svc.models(&owner).await.unwrap();
+    assert_eq!(second, first.await.unwrap().unwrap());
+    assert_eq!(second.status, "available");
+    assert_eq!(svc.models(&owner).await.unwrap().status, "unavailable");
     let s = svc.read(&owner).await.unwrap().unwrap();
     assert_eq!(
         svc.authorize_model(&owner, &s.provider_id, "chat", "ChatCompletions")
@@ -131,7 +170,7 @@ async fn earlier_available_catalog_cannot_overwrite_later_withdrawal_in_same_gen
 #[tokio::test]
 async fn queued_catalog_request_keeps_original_account_before_waiting() {
     let (server, _, svc, owner) = connected().await;
-    let gate = Arc::new(tokio::sync::Mutex::new(()));
+    let gate = Arc::new(tokio::sync::Mutex::new(None));
     svc.catalog_flights.lock().await.insert(owner.clone(), gate.clone());
     let held = gate.lock().await;
     let queued = tokio::spawn({
@@ -187,7 +226,7 @@ async fn queued_catalog_credentials(
     (server, db, svc, owner): (MockServer, openh3_db::Database, Arc<CloudAccountService>, String),
 ) {
     let mut stored = svc.read(&owner).await.unwrap().unwrap();
-    let gate = Arc::new(tokio::sync::Mutex::new(()));
+    let gate = Arc::new(tokio::sync::Mutex::new(None));
     svc.catalog_flights.lock().await.insert(owner.clone(), gate.clone());
     let held = gate.lock().await;
     let first = tokio::spawn({
@@ -267,7 +306,7 @@ async fn queued_catalog_credentials(
         usize::from(expire)
     );
     let models: Vec<_> = requests.iter().filter(|r| r.url.path().ends_with("/models")).collect();
-    assert_eq!(models.len(), 2);
+    assert_eq!(models.len(), 1);
     assert!(
         models
             .iter()

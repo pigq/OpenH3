@@ -124,6 +124,33 @@ pub(super) fn validate_usage(u: &CloudAccountUsageResponse, q: &CloudAccountUsag
     }
     Ok(())
 }
+pub(super) fn valid_model_id(id: &str) -> bool {
+    text(id, 255) && id.trim() == id
+}
+
+fn supported_protocol(protocol: &str) -> bool {
+    matches!(protocol, "ChatCompletions" | "Responses")
+}
+
+/// Resolve only the selected model. Missing or ambiguous entries cannot
+/// silently switch the user to a different billable model.
+pub(super) fn verified_model<'a>(catalog: &'a CloudAccountModelsResponse, id: &str) -> Result<&'a CloudAccountModel> {
+    if catalog.status != "available" {
+        return Err(Error::CatalogUnavailable);
+    }
+    let entry = catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == id)
+        .ok_or(Error::ModelUnavailable)?;
+    match entry.selection_unavailable_reason.as_deref() {
+        None => Ok(entry),
+        Some("ambiguous_model_protocol") => Err(Error::ModelAmbiguous),
+        Some(_) if !supported_protocol(&entry.protocol) => Err(Error::ModelUnsupported),
+        Some(_) => Err(Error::ModelCapabilityUnsupported),
+    }
+}
+
 pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse> {
     require(
         matches!(c.status.as_str(), "available" | "unavailable")
@@ -135,8 +162,7 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
     let mut models: Vec<CloudAccountModel> = c.models.into_iter().map(Into::into).collect();
     for m in &models {
         require(
-            text(&m.model_id, 255)
-                && m.model_id.trim() == m.model_id
+            valid_model_id(&m.model_id)
                 && text(&m.display_name, 4096)
                 && text(&m.provider, 4096)
                 && text(&m.compatibility_version, 4096)
@@ -216,7 +242,7 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
             Some("ambiguous_model_protocol")
         } else if m.purpose != "text"
             || m.input_capabilities != ["text"]
-            || !matches!(m.protocol.as_str(), "ChatCompletions" | "Responses")
+            || !supported_protocol(&m.protocol)
             || m.context_limit <= 0
             || m.max_output_tokens == 0
             || m.max_output_tokens > m.context_limit as u64

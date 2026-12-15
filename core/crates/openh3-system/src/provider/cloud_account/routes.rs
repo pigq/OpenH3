@@ -280,6 +280,11 @@ fn result<T: Serialize>(value: Result<T, CloudAccountError>) -> Response {
                 RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "CLOUD_RATE_LIMITED"),
                 Transport => (StatusCode::SERVICE_UNAVAILABLE, "CLOUD_TRANSPORT"),
                 Protocol => (StatusCode::BAD_GATEWAY, "CLOUD_PROTOCOL"),
+                CatalogUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "CLOUD_CATALOG_UNAVAILABLE"),
+                ModelUnavailable => (StatusCode::FORBIDDEN, "CLOUD_MODEL_UNAVAILABLE"),
+                ModelAmbiguous => (StatusCode::CONFLICT, "CLOUD_MODEL_AMBIGUOUS"),
+                ModelUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MODEL_UNSUPPORTED"),
+                ModelCapabilityUnsupported => (StatusCode::UNPROCESSABLE_ENTITY, "CLOUD_MODEL_CAPABILITY_UNSUPPORTED"),
                 MediaCatalogMissing => (StatusCode::SERVICE_UNAVAILABLE, "CLOUD_MEDIA_UNAVAILABLE"),
                 MediaCatalogV2Unavailable => (StatusCode::NOT_FOUND, "CLOUD_MEDIA_CATALOG_V2_UNAVAILABLE"),
                 MediaInputInvalid => (StatusCode::BAD_REQUEST, "CLOUD_MEDIA_INPUT_INVALID"),
@@ -368,9 +373,11 @@ async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request
     if request.method() != if read { Method::GET } else { Method::POST } {
         return failure(StatusCode::METHOD_NOT_ALLOWED, "CLOUD_METHOD_INVALID");
     }
-    if request.uri().query().is_some() {
-        return failure(StatusCode::BAD_REQUEST, "CLOUD_INPUT_INVALID");
-    }
+    let fresh_models = match (label, request.uri().query()) {
+        ("cloud.models", Some("fresh=true")) => true,
+        (_, None) => false,
+        _ => return failure(StatusCode::BAD_REQUEST, "CLOUD_INPUT_INVALID"),
+    };
     // Disconnect must remain available even after failed sensitive attempts.
     // The service clears local state first; only the first logout can revoke remotely.
     if !read
@@ -423,6 +430,7 @@ async fn dispatch(State(state): State<CloudAccountRouterState>, request: Request
         "cloud.me" => result(service.me(&owner).await),
         "cloud.devices" => result(service.devices(&owner).await),
         "cloud.wallet" => result(service.wallet(&owner).await),
+        "cloud.models" if fresh_models => result(service.fresh_models(&owner).await),
         "cloud.models" => result(service.models(&owner).await),
         "cloud.media-models" => result(service.media_models(&owner).await),
         "cloud.media-models-v2" => result(service.media_models_v2(&owner).await),
