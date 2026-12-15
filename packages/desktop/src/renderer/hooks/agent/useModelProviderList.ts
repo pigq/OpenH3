@@ -4,7 +4,7 @@ import type { IProvider } from '@/common/config/storage';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import useSWR, { type SWRConfiguration } from 'swr';
 import { useGoogleAuthModels } from './useGoogleAuthModels';
-import { hasSpecificModelCapability } from '@/renderer/utils/model/modelCapabilities';
+import { hasManagedTextProtocol, hasSpecificModelCapability } from '@/renderer/utils/model/modelCapabilities';
 
 export interface ModelProviderListResult {
   providers: IProvider[];
@@ -62,7 +62,7 @@ export const useModelProviderList = (): ModelProviderListResult => {
       if (!isModelEnabled) continue;
 
       if (provider.managed_by === 'cloud_account') {
-        result.push(modelName);
+        if (hasManagedTextProtocol(provider, modelName)) result.push(modelName);
         continue;
       }
       const functionCalling = hasSpecificModelCapability(provider, modelName, 'function_calling');

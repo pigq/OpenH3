@@ -9,13 +9,10 @@ import { PurchasePanel } from './Purchase';
 import { AccountStatusBar } from './StatusBar';
 export function CatalogPanel() {
   const cloud = useCloudAccount();
-  useEffect(() => {
-    if (!cloud.catalogRead && !cloud.catalogPending) void cloud.refreshCatalog();
-  }, [cloud.catalogRead, cloud.catalogPending, cloud.refreshCatalog]);
   const catalog = {
     data: cloud.catalog,
     loading: !!cloud.catalogPending,
-    failed: cloud.notice === 'catalogFailed',
+    failed: !!cloud.catalogFailed,
     refresh: cloud.refreshCatalog,
   };
   const { t } = useTranslation();

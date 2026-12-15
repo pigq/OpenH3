@@ -21,11 +21,11 @@ export type CloudAccountRequest =
         | 'devices'
         | 'logout'
         | 'wallet'
-        | 'models'
         | 'mediaModels'
         | 'mediaModelsV2'
         | 'topupOptions';
     }
+  | { operation: 'models'; input?: { fresh: true } }
   | {
       operation: 'usage';
       input: {

@@ -148,6 +148,100 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
+const wrapper = ({ children }: React.PropsWithChildren) => (
+  <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+    <CloudAccountProvider>{children}</CloudAccountProvider>
+  </SWRConfig>
+);
+it('checks a restored catalog outside settings and coalesces focus, visibility and reconnect with picker reads', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { result, unmount } = renderHook(() => useCloudAccount(), { wrapper });
+  await waitFor(() => expect(result.current.session?.state).toBe('connected'));
+  expect(result.current.catalogRead).toBe(true);
+  expect(reads('models')).toBe(1);
+  await advance(30001);
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(reads('models')).toBe(2);
+  await act(async () => result.current.refreshCatalog(false));
+  expect(reads('models')).toBe(2);
+  await advance(30001);
+  await act(async () => {
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(reads('models')).toBe(3);
+  await advance(30001);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(reads('models')).toBe(4);
+  expect(f.request.mock.calls.filter(([r]) => r.operation === 'models').map(([r]) => r)).toEqual(
+    Array(4).fill({ operation: 'models', input: { fresh: true } })
+  );
+  unmount();
+  await advance(30001);
+  window.dispatchEvent(new Event('online'));
+  window.dispatchEvent(new Event('focus'));
+  expect(reads('models')).toBe(4);
+});
+it('rechecks a failed catalog after a quick reconnect when its refresh window reopens', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let offline = true;
+  f.request.mockImplementation(async (r) =>
+    offline && r.operation === 'models' ? { success: false, code: 'CLOUD_TRANSPORT', error: 'offline' } : response(r)
+  );
+  const { result } = renderHook(() => useCloudAccount(), { wrapper });
+  await waitFor(() => expect(result.current.catalogFailed).toBe(true));
+  offline = false;
+  await act(async () => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(reads('models')).toBe(1);
+  await advance(30001);
+  expect(reads('models')).toBe(2);
+  expect(result.current.catalogFailed).toBe(false);
+  await advance(60000);
+  expect(reads('models')).toBe(2);
+});
+it.each(['generation', 'subject'])('drops the previous slow catalog when the session changes %s', async (change) => {
+  let generation = '1';
+  let finish!: (value: CloudAccountResponse) => void;
+  const original = new Promise<CloudAccountResponse>((resolve) => {
+    finish = resolve;
+  });
+  f.request.mockImplementation(async (r) => {
+    if (r.operation === 'session')
+      return {
+        success: true,
+        data: {
+          state: 'connected',
+          generation: change === 'generation' ? generation : '1',
+          account: { id: generation, username: 'qa', display_name: 'QA', email: null },
+        },
+      };
+    if (r.operation === 'models' && generation === '1') return original;
+    return response(r);
+  });
+  const { result } = renderHook(() => useCloudAccount(), { wrapper });
+  await waitFor(() => expect(result.current.session?.state).toBe('connected'));
+  expect(result.current.catalogPending).toBe(true);
+  await act(async () => {
+    window.dispatchEvent(new Event('online'));
+    await result.current.refreshCatalog();
+  });
+  expect(reads('models')).toBe(1);
+  generation = '2';
+  act(() => result.current.reload());
+  await waitFor(() => expect(result.current.catalog?.quote_semantics).toBe('x'));
+  expect(reads('models')).toBe(2);
+  await act(async () => finish({ success: true, data: { status: 'available', quote_semantics: 'old', models: [] } }));
+  expect(result.current.catalog?.quote_semantics).toBe('x');
+  expect(result.current.catalogPending).toBe(false);
+});
 it('refreshes model catalogs on entry within one scoped time limit, while allowing a deliberate refresh', async () => {
   let now = 1700000000000;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -185,11 +279,6 @@ it('refreshes model catalogs on entry within one scoped time limit, while allowi
     f.request.mockImplementation(async (r) =>
       r.operation === 'models' ? { success: true, data: catalog() } : response(r)
     );
-    const wrapper = ({ children }: React.PropsWithChildren) => (
-      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
-        <CloudAccountProvider>{children}</CloudAccountProvider>
-      </SWRConfig>
-    );
     const { result, rerender } = renderHook(() => useCloudAccount(), { wrapper });
     await waitFor(() => expect(result.current.session?.state).toBe('connected'));
     await act(async () => result.current.refreshCatalog(false));
@@ -207,6 +296,7 @@ it('refreshes model catalogs on entry within one scoped time limit, while allowi
     names = [];
     await act(async () => result.current.refreshCatalog());
     expect(reads('models')).toBe(3);
+    expect(f.request).toHaveBeenLastCalledWith({ operation: 'models' });
     expect(result.current.catalog?.models).toEqual([]);
     f.request.mockImplementation(async (r) =>
       r.operation === 'models'
@@ -216,6 +306,10 @@ it('refreshes model catalogs on entry within one scoped time limit, while allowi
     await act(async () => result.current.refreshCatalog());
     expect(reads('models')).toBe(4);
     now += 30001;
+    await act(async () => result.current.refreshCatalog(false));
+    expect(reads('models')).toBe(4);
+    act(() => result.current.cancel());
+    await act(async () => result.current.refreshCatalog());
     await act(async () => result.current.refreshCatalog(false));
     expect(reads('models')).toBe(4);
     f.request.mockImplementation(async (r) => response(r));

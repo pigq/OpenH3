@@ -50,40 +50,63 @@ export const useAionrsModelSelection = ({
   )
     managedSelection.current = storedModel.id;
 
+  const managed = !!storedModel && managedSelection.current === storedModel.id;
+  const connected = cloud?.session?.state === 'connected';
+  const refreshCatalog = cloud?.refreshCatalog;
+  const [checkedAccount, setCheckedAccount] = useState<string>();
+  useEffect(() => {
+    if (!managed || !connected || !refreshCatalog) return;
+    let live = true;
+    void refreshCatalog(false).then(() => {
+      if (live) setCheckedAccount(cloud?.accountKey);
+    });
+    return () => {
+      live = false;
+    };
+  }, [managed, connected, refreshCatalog, cloud?.accountKey]);
+
   // AionCore does not support Google Auth — filter it out
   const providers = useMemo(
-    () => allProviders.filter((p) => !p.platform?.toLowerCase().includes('gemini-with-google-auth')),
-    [allProviders]
+    () =>
+      allProviders.filter(
+        (p) =>
+          !p.platform?.toLowerCase().includes('gemini-with-google-auth') &&
+          (p.managed_by !== 'cloud_account' || (connected && !cloud?.catalogFailed))
+      ),
+    [allProviders, connected, cloud?.catalogFailed]
   );
 
-  const observedProtocol = useRef<{ key: string; protocol?: string } | undefined>(undefined);
-  const selectedKey = storedModel ? `${storedModel.id}:${storedModel.use_model}` : '';
-  const actualProvider = configuredProviders?.find((provider) => provider.id === storedModel?.id);
-  const protocol = storedModel ? actualProvider?.model_settings?.[storedModel.use_model]?.openai_api_mode : undefined;
-  if (observedProtocol.current?.key !== selectedKey)
-    observedProtocol.current = {
-      key: selectedKey,
-      protocol: storedModel?.model_settings?.[storedModel.use_model]?.openai_api_mode ?? protocol,
-    };
-  if (!observedProtocol.current.protocol && protocol) observedProtocol.current.protocol = protocol;
-  const protocolChanged =
-    !!observedProtocol.current.protocol && !!protocol && observedProtocol.current.protocol !== protocol;
-  const current_model =
-    storedModel &&
-    managedSelection.current === storedModel.id &&
-    cloud &&
-    (protocolChanged ||
-      cloud.session?.state !== 'connected' ||
-      !providers.some(
-        (provider) => provider.id === storedModel.id && getAvailableModels(provider).includes(storedModel.use_model)
-      ))
-      ? undefined
-      : storedModel;
+  // Refresh metadata for this exact selection without calling onSelectModel:
+  // an explicit switch would stop the active turn and rewrite the conversation.
+  const current_model = useMemo(() => {
+    if (!storedModel || !managed) return storedModel;
+    const provider = providers.find((p) => p.id === storedModel.id && p.managed_by === 'cloud_account');
+    if (!provider || !getAvailableModels(provider).includes(storedModel.use_model)) return;
+    return { ...provider, use_model: storedModel.use_model };
+  }, [storedModel, managed, providers, getAvailableModels]);
   useEffect(() => {
-    if (cloud?.session?.state === 'connected' && configuredProviders === undefined) return;
-    if (storedModel && managedSelection.current === storedModel.id && cloud && !current_model)
-      setCurrentModel(undefined);
-  }, [cloud?.session, current_model, storedModel, configuredProviders]);
+    if (!managed || current_model || !cloud?.session) return;
+    // On reopen, the first provider snapshot can precede the catalog check.
+    if (
+      connected &&
+      (checkedAccount !== cloud.accountKey ||
+        configuredProviders === undefined ||
+        cloud.catalogPending ||
+        cloud.catalogFailed)
+    )
+      return;
+    setCurrentModel(undefined);
+  }, [
+    managed,
+    current_model,
+    connected,
+    checkedAccount,
+    cloud?.accountKey,
+    configuredProviders,
+    cloud?.session,
+    cloud?.catalogPending,
+    cloud?.catalogFailed,
+  ]);
 
   const authority = { owner: cloud?.ownerId, scope: cloud?.scope, providers };
   const selectionAuthority = useRef(authority);
@@ -115,10 +138,6 @@ export const useAionrsModelSelection = ({
               (p) => p.id === provider.id && getAvailableModels(p).includes(modelName)
             )))
       ) {
-        observedProtocol.current = {
-          key: `${provider.id}:${modelName}`,
-          protocol: provider.model_settings?.[modelName]?.openai_api_mode,
-        };
         if (owner) rememberChatModel(owner, chatModelChoice(provider, modelName, cloud?.accountKey));
         setCurrentModel(selected);
       }

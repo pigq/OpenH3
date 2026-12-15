@@ -1,5 +1,6 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Button } from '@arco-design/web-react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Outlet } from 'react-router-dom';
 import { SWRConfig, useSWRConfig } from 'swr';
@@ -296,7 +297,7 @@ it('clears a rehydrated official selection using the existing disabled-provider 
   await waitFor(() => expect(screen.getByTestId('current-selection')).toHaveTextContent('none'));
 });
 
-it('includes persisted tool-less official models and requires explicit reselection after protocol replacement or withdrawal', async () => {
+it('updates the active official protocol without a model switch and blocks a withdrawn selection', async () => {
   const official = {
     id: 'official',
     name: 'Managed',
@@ -315,26 +316,28 @@ it('includes persisted tool-less official models and requires explicit reselecti
   f.request.mockImplementation(async (r: CloudAccountRequest) => ({
     success: true,
     data:
-      r.operation === 'capabilities'
-        ? {
-            availability: 'available',
-            registration_enabled: true,
-            password_login_enabled: true,
-            password_reset_enabled: false,
-            email_verification_required: false,
-            anti_bot: 'not_required',
-            password_min_length: 8,
-            password_max_length: 128,
-          }
-        : {
-            state: 'connected',
-            generation: '1',
-            account: { id: '42', username: 'alice', display_name: 'Alice', email: null },
-          },
+      r.operation === 'models'
+        ? { status: 'available', models: [], quote_semantics: 'x' }
+        : r.operation === 'capabilities'
+          ? {
+              availability: 'available',
+              registration_enabled: true,
+              password_login_enabled: true,
+              password_reset_enabled: false,
+              email_verification_required: false,
+              anti_bot: 'not_required',
+              password_min_length: 8,
+              password_max_length: 128,
+            }
+          : {
+              state: 'connected',
+              generation: '1',
+              account: { id: '42', username: 'alice', display_name: 'Alice', email: null },
+            },
   }));
   const select = vi.fn().mockResolvedValue(true);
   const Current = () => {
-    const { mutate } = useSWRConfig();
+    const { refreshCatalog } = useCloudAccount();
     const selection = useAionrsModelSelection({
       initialModel: fromApiModel({ provider_id: 'official', model: 'plain-text' }),
       onSelectModel: select,
@@ -342,8 +345,9 @@ it('includes persisted tool-less official models and requires explicit reselecti
     return (
       <>
         <span data-testid='selected'>{selection.current_model?.use_model ?? 'none'}</span>
+        <span data-testid='protocol'>{selection.current_model?.model_settings?.['plain-text']?.openai_api_mode}</span>
         <AionrsModelSelector selection={selection} />
-        <button onClick={() => void mutate('providers')}>refresh persisted providers</button>
+        <Button onClick={() => void refreshCatalog()}>refresh persisted providers</Button>
       </>
     );
   };
@@ -369,10 +373,12 @@ it('includes persisted tool-less official models and requires explicit reselecti
     },
   ];
   fireEvent.click(screen.getByText('refresh persisted providers'));
-  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('none'));
+  await waitFor(() => expect(screen.getByTestId('protocol')).toHaveTextContent('chat_completions'));
+  expect(screen.getByTestId('selected')).toHaveTextContent('plain-text');
   f.providers = [official];
   fireEvent.click(screen.getByText('refresh persisted providers'));
-  expect(screen.getByTestId('selected')).toHaveTextContent('none');
+  await waitFor(() => expect(screen.getByTestId('protocol')).toHaveTextContent('responses'));
+  expect(screen.getByTestId('selected')).toHaveTextContent('plain-text');
   expect(select).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId('aionrs-model-selector'));
   const options = await screen.findAllByText('tools-text');
@@ -382,4 +388,68 @@ it('includes persisted tool-less official models and requires explicit reselecti
   fireEvent.click(screen.getByText('refresh persisted providers'));
   await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('none'));
   expect(select).toHaveBeenCalledTimes(1);
+});
+it('recovers a cold managed choice and checks the catalog on conversation reopen without touching BYOK', async () => {
+  let now = 1700000000000;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const select = vi.fn();
+    const official: IProvider = {
+      id: 'managed',
+      managed_by: 'cloud_account',
+      name: 'Managed',
+      platform: 'new-api',
+      base_url: '',
+      api_key: '',
+      models: ['unknown-text'],
+      model_settings: { 'unknown-text': { supports_tools: true, openai_api_mode: 'chat_completions' } },
+    };
+    const own = { ...official, id: 'own', managed_by: undefined };
+    f.providers = [{ ...official, models: [] }, own];
+    f.request.mockImplementation(async (r: CloudAccountRequest) => {
+      if (r.operation === 'models') {
+        f.providers = [official, own];
+        return { success: true, data: { status: 'available', quote_semantics: 'x', models: [] } };
+      }
+      if (r.operation === 'session')
+        return {
+          success: true,
+          data: {
+            state: 'connected',
+            generation: '1',
+            account: { id: '1', username: 'qa', display_name: 'QA', email: null },
+          },
+        };
+      return { success: true, data: {} };
+    });
+    const Current = ({ model }: { model: TProviderWithModel }) => {
+      const { mutate } = useSWRConfig();
+      syncProviders = () => mutate('providers');
+      const selection = useAionrsModelSelection({ initialModel: model, onSelectModel: select });
+      return <span data-testid='selected'>{selection.current_model?.id ?? 'none'}</span>;
+    };
+    const reads = () => f.request.mock.calls.filter(([r]) => r.operation === 'models').length;
+    let syncProviders!: () => Promise<unknown>;
+    const view = render(host(<Current key='cold' model={{ ...official, use_model: 'unknown-text' }} />));
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('managed'));
+    expect(reads()).toBe(1);
+    now += 30001;
+    view.rerender(host(<Current key='own' model={{ ...own, use_model: 'unknown-text' }} />));
+    expect(screen.getByTestId('selected')).toHaveTextContent('own');
+    expect(reads()).toBe(1);
+    f.providers = [{ ...official, models: [] }, own];
+    await act(async () => {
+      await syncProviders();
+    });
+    const model = fromApiModel({ provider_id: 'managed', model: 'unknown-text' });
+    view.rerender(host(<Current key='reopened' model={model} />));
+    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('managed'));
+    view.rerender(host(<Current key='again' model={model} />));
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('managed'));
+    expect(reads()).toBe(2);
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
 });

@@ -30,6 +30,7 @@ type State = {
   catalog?: CloudModels;
   catalogPending?: boolean;
   catalogRead?: boolean;
+  catalogFailed?: boolean;
   session?: CloudSession;
   capabilities?: CloudCapabilities;
   revision: number;
@@ -99,7 +100,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
   const fence = useRef({ owner, epoch: 0 });
   const readPublication = useRef(0);
   const catalogFlight = useRef<ReadScope | undefined>(undefined);
-  const catalogRead = useRef<(ReadScope & { nextAt: number }) | undefined>(undefined);
+  const catalogRead = useRef<{ accountKey: string; nextAt: number; limitedUntil: number } | undefined>(undefined);
   const [deviceTarget, setDeviceTarget] = useState<{
     target: NonNullable<Lifecycle['deviceTarget']>;
     ticket: Ticket;
@@ -120,11 +121,13 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
   if (fence.current.owner !== owner) {
     fence.current = { owner, epoch: fence.current.epoch + 1 };
     generation.current = undefined;
+    catalogRead.current = undefined;
     targetRef.current = undefined;
   }
   const renderedOwner = useRef(owner);
   const belongs = renderedOwner.current === owner;
   const current = belongs ? state : empty();
+  const accountId = current.session?.state === 'connected' ? current.session.account.id : undefined;
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -209,9 +212,13 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
       }
     }
     const nextGeneration = 'generation' in snapshot.session ? snapshot.session.generation : undefined;
-    const changed = generation.current !== undefined && generation.current !== nextGeneration;
+    const changed =
+      (generation.current !== undefined && generation.current !== nextGeneration) ||
+      (accountId !== undefined &&
+        (snapshot.session.state !== 'connected' || snapshot.session.account.id !== accountId));
     generation.current = nextGeneration;
     if (changed) {
+      catalogRead.current = undefined;
       targetRef.current = undefined;
       setDeviceTarget(undefined);
       fence.current.epoch++;
@@ -222,12 +229,15 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
       return {
         ...(changed ? { ...empty(), revision: previous.revision + 1 } : previous),
         ...snapshot,
+        ...(snapshot.session.state === 'connected' && (changed || !previous.catalogRead)
+          ? { catalogPending: true }
+          : {}),
         ...(snapshot.session.state === 'verification_required'
           ? { view: 'proof' as const, challenge: snapshot.session.verification, proofPurpose: 'login' as const }
           : {}),
       };
     });
-  }, [query.data, owner, matches, matchesRead, clearProviders, mutate]);
+  }, [query.data, owner, accountId, matches, matchesRead, clearProviders, mutate]);
   const renderEpoch = fence.current.epoch;
   const cancel = useCallback(() => {
     // A host can unmount after an operation starts but before its next render.
@@ -319,7 +329,6 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
         readPublication.current++;
         // Publish through SWR's mutation boundary: reads begun before this
         // completed login/proof cannot replace it, even at the same generation.
-        // Keep the original operation ticket valid for its catalog continuation.
         void query.mutate(undefined, { revalidate: false });
       }
       if (connected && 'generation' in connected) generation.current = connected.generation;
@@ -392,6 +401,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
             session: connected,
             catalogPending: connected.state === 'connected',
             catalogRead: false,
+            catalogFailed: false,
             catalog: undefined,
             view: connected.state === 'verification_required' ? 'proof' : 'login',
             challenge: connected.state === 'verification_required' ? connected.verification : undefined,
@@ -400,34 +410,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
           };
         return next;
       });
-      if (connected?.state === 'connected') {
-        // Catalog admission is Core-owned. Revalidate the existing providers key
-        // after success AND failure because failure clears admission as well.
-        catalogRead.current = {
-          ticket,
-          publication: readPublication.current,
-          nextAt: Date.now() + MODEL_CATALOG_REFRESH_SPACING,
-        };
-        const catalog = await requestCloudAccount({ operation: 'models' });
-        if (!matches(ticket)) return;
-        if (catalog.success === false && catalog.code === 'CLOUD_RATE_LIMITED' && catalogRead.current)
-          catalogRead.current.nextAt = Math.max(
-            catalogRead.current.nextAt,
-            Date.now() + (catalog.retry_after ?? catalog.details?.retry_after ?? 60) * 1000
-          );
-        await mutate('providers');
-        if (!matches(ticket)) return;
-        setState((previous) => ({
-          ...previous,
-          catalogPending: false,
-          catalogRead: true,
-          catalog: catalog.success && catalog.data && 'quote_semantics' in catalog.data ? catalog.data : undefined,
-          notice:
-            !catalog.success || (catalog.data && 'status' in catalog.data && catalog.data.status === 'unavailable')
-              ? 'catalogFailed'
-              : undefined,
-        }));
-      } else if (identity) {
+      if (connected?.state !== 'connected' && identity) {
         void mutate('providers');
         if (request.operation !== 'login') void query.mutate();
       }
@@ -442,8 +425,12 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
       if (!matchesRead(original) || current.session?.state !== 'connected') return;
       const result = await requestCloudAccount(request);
       if (!matchesRead(original)) return;
-      if (request.operation === 'models') void mutate('providers');
-      if (result.success === false && result.code === 'CLOUD_RATE_LIMITED') {
+      // Core updates provider admission on both successful and failed reads.
+      // Keep selectors pending until they have seen the resulting provider list.
+      if (request.operation === 'models') {
+        await mutate('providers');
+        if (!matchesRead(original)) return;
+      } else if (result.success === false && result.code === 'CLOUD_RATE_LIMITED') {
         const retry = result.retry_after ?? result.details?.retry_after ?? 60;
         balanceLimitedUntil.current = Date.now() + retry * 1000;
       }
@@ -464,6 +451,47 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
     { shouldRetryOnError: false, revalidateOnFocus: false, revalidateOnReconnect: false }
   );
   const connected = current.session?.state === 'connected';
+  // Account identity survives unrelated dialog epochs, including a closed login modal.
+  const accountKey = JSON.stringify([owner, accountId, generation.current]);
+  const refreshCatalog = useCallback(
+    async (deliberate = true) => {
+      const original = { ticket: { owner, epoch: renderEpoch }, publication };
+      if (!connected || !matchesRead(original) || (catalogFlight.current && matchesRead(catalogFlight.current))) return;
+      const last = catalogRead.current;
+      const now = Date.now();
+      if (last?.accountKey === accountKey && (now < last.limitedUntil || (!deliberate && now < last.nextAt))) return;
+      catalogFlight.current = original;
+      setState((previous) => ({ ...previous, catalogPending: true }));
+      const result = await readOwned(
+        deliberate ? { operation: 'models' } : { operation: 'models', input: { fresh: true } }
+      );
+      if (catalogFlight.current === original) catalogFlight.current = undefined;
+      if (!matchesRead(original) || !result) return;
+      catalogRead.current = {
+        accountKey,
+        nextAt: now + MODEL_CATALOG_REFRESH_SPACING,
+        limitedUntil:
+          result.success === false && result.code === 'CLOUD_RATE_LIMITED'
+            ? Date.now() + (result.retry_after ?? result.details?.retry_after ?? 60) * 1000
+            : 0,
+      };
+      const catalog = result.success && result.data && 'quote_semantics' in result.data ? result.data : undefined;
+      const catalogFailed = !catalog || catalog.status === 'unavailable';
+      setState((previous) => ({
+        ...previous,
+        catalogPending: false,
+        catalogRead: true,
+        catalogFailed,
+        catalog,
+        notice: catalogFailed ? 'catalogFailed' : previous.notice === 'catalogFailed' ? undefined : previous.notice,
+      }));
+    },
+    [accountKey, connected, matchesRead, owner, publication, readOwned, renderEpoch]
+  );
+  // Login, verification and restored sessions all enter through this same read.
+  useEffect(() => {
+    if (connected && !current.catalogRead) void refreshCatalog(false);
+  }, [connected, current.catalogRead, refreshCatalog]);
   const revalidateUsage = () =>
     mutate(
       (key) =>
@@ -509,18 +537,37 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
   useEffect(() => {
     if (!connected) return;
     let lastFocusRead = 0;
+    const checkCatalog = (): void => {
+      void refreshCatalog(false);
+    };
+    let reconnectTimer: number | undefined;
+    const onOnline = () => {
+      const last = catalogRead.current;
+      const delay = last?.accountKey === accountKey ? Math.max(last.nextAt, last.limitedUntil) - Date.now() : 0;
+      // A quick reconnect after an offline read can fall inside the spacing
+      // window. Keep one deferred check so the picker can recover on its own.
+      if (current.catalogFailed && delay > 0) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = window.setTimeout(checkCatalog, delay);
+      } else checkCatalog();
+    };
     const onFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      checkCatalog();
       const now = Date.now();
-      if (document.visibilityState === 'hidden' || now - lastFocusRead < ACCOUNT_FOCUS_THROTTLE) return;
+      if (now - lastFocusRead < ACCOUNT_FOCUS_THROTTLE) return;
       if (readBalanceRef.current()) lastFocusRead = now;
     };
+    window.addEventListener('online', onOnline);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
+      window.clearTimeout(reconnectTimer);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
-  }, [connected, scope]);
+  }, [connected, scope, refreshCatalog, accountKey, current.catalogFailed]);
   const settleRef = useRef(settle);
   settleRef.current = settle;
   useEffect(() => {
@@ -549,12 +596,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
     ...current,
     ownerId: owner,
     scope,
-    // Intent identity survives unrelated read/dialog epochs. Consumers never parse it.
-    accountKey: JSON.stringify([
-      owner,
-      current.session?.state === 'connected' ? current.session.account.id : null,
-      generation.current,
-    ]),
+    accountKey,
     captureScope: () => {
       const original = { ticket: { owner, epoch: renderEpoch }, publication };
       const originalGeneration = generation.current;
@@ -590,37 +632,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
     },
     settle,
     settling,
-    refreshCatalog: async (deliberate = true) => {
-      if (current.session?.state !== 'connected') return;
-      if (current.catalogPending || (catalogFlight.current && matchesRead(catalogFlight.current))) return;
-      const original = { ticket: { owner, epoch: renderEpoch }, publication };
-      if (!matchesRead(original)) return;
-      if (
-        !deliberate &&
-        catalogRead.current &&
-        matchesRead(catalogRead.current) &&
-        Date.now() < catalogRead.current.nextAt
-      )
-        return;
-      catalogFlight.current = original;
-      catalogRead.current = { ...original, nextAt: Date.now() + MODEL_CATALOG_REFRESH_SPACING };
-      setState((previous) => ({ ...previous, catalogPending: true }));
-      const result = await readOwned({ operation: 'models' });
-      if (catalogFlight.current === original) catalogFlight.current = undefined;
-      if (!matchesRead(original)) return;
-      if (result?.success === false && result.code === 'CLOUD_RATE_LIMITED' && catalogRead.current)
-        catalogRead.current.nextAt = Math.max(
-          catalogRead.current.nextAt,
-          Date.now() + (result.retry_after ?? result.details?.retry_after ?? 60) * 1000
-        );
-      setState((previous) => ({
-        ...previous,
-        catalogPending: false,
-        catalogRead: true,
-        catalog: result?.success && result.data && 'quote_semantics' in result.data ? result.data : undefined,
-        notice: result?.success ? undefined : 'catalogFailed',
-      }));
-    },
+    refreshCatalog,
     deviceTarget:
       current.session?.state === 'connected' && deviceTarget && matches(deviceTarget.ticket)
         ? deviceTarget.target
