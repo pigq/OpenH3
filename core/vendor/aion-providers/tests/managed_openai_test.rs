@@ -290,39 +290,50 @@ async fn managed_recovery_drops_a_silent_error_body_before_retrying() {
 }
 
 #[tokio::test]
-async fn managed_recovery_retries_a_truncated_initial_json_body() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let root = format!("http://{}", listener.local_addr().unwrap());
-    let observed = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        read_request(&mut socket).await;
-        socket
-            .write_all(
-                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 999999\r\n\r\n{\"error\":",
-            )
-            .await
-            .unwrap();
-        drop(socket);
-        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
-        read_request(&mut socket).await;
-        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-    });
-    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
-    observed.await.unwrap();
+async fn managed_truncated_initial_json_never_resubmits_an_ambiguous_post() {
+    let request_id = "20261214093354123000000aabbccddAb12Cd34";
+    for (mode, success) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            r#"{"choices":[{"message":{"content":"partial"#,
+        ),
+        (
+            OpenAiApiMode::Responses,
+            r#"{"output":[{"type":"message","content":[{"text":"partial"#,
+        ),
+    ] {
+        for prefix in [r#"{"error":"#, success] {
+            let header = if prefix == success { request_id } else { SENTINEL };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let root = format!("http://{}", listener.local_addr().unwrap());
+            let observed = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_request(&mut socket).await;
+                let body = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-oneapi-request-id: {header}\r\ncontent-length: 999999\r\n\r\n{prefix}{SENTINEL}"
+                );
+                socket.write_all(body.as_bytes()).await.unwrap();
+                drop(socket);
+                if let Ok(Ok((mut socket, _))) = timeout(Duration::from_secs(1), listener.accept()).await {
+                    read_request(&mut socket).await;
+                    socket
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    return 2;
+                }
+                1
+            });
+            let error = timeout(DEADLINE, collect(&provider(&root, mode)))
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(observed.await.unwrap(), 1, "unexpected replay for {mode:?}");
+            assert!(matches!(error, ProviderError::Connection(_)));
+            assert_eq!(error.managed_request_id(), (header == request_id).then_some(request_id));
+            assert_safe(&format!("{error:?} {error}"));
+        }
+    }
 }
 
 #[tokio::test]

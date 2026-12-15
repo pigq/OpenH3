@@ -82,11 +82,12 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
-    /// Validated correlation for managed HTTP rejections. This method never
+    /// Validated correlation for managed HTTP failures. This method never
     /// extracts an ID from a provider's free-form message or JSON response.
     pub fn managed_request_id(&self) -> Option<&str> {
         let detail = match self {
             Self::Api { message, .. }
+            | Self::Connection(message)
             | Self::RateLimited {
                 body: Some(message), ..
             } => message,

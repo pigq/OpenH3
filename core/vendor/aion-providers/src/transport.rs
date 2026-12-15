@@ -564,11 +564,6 @@ async fn send_managed_request_with_retry(
                     )
                 }
             }
-            // Once a POST may have reached the gateway, losing the headers is
-            // ambiguous. Only an actual connect failure precedes submission.
-            Err(error) if !error.is_connect() && !is_managed_transport_configuration_error(&error) => {
-                return Err(ProviderError::Http(error));
-            }
             Err(error) => (ProviderError::Http(error), None, false),
         };
         // Never accept correlation or account error text from an upstream body.
@@ -576,6 +571,9 @@ async fn send_managed_request_with_retry(
         match &mut failure {
             ProviderError::Api { message, .. } => *message = diagnostic.unwrap_or_default(),
             ProviderError::RateLimited { body, .. } => *body = diagnostic,
+            ProviderError::Http(_) if diagnostic.is_some() => {
+                return Err(ProviderError::Connection(diagnostic.unwrap_or_default()));
+            }
             _ => {}
         }
         let retryable = match &failure {

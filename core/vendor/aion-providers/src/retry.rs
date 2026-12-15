@@ -73,11 +73,9 @@ pub(crate) fn is_retryable_managed_status(status: u16) -> bool {
 }
 
 pub(crate) fn is_retryable_managed_transport_error(error: &reqwest::Error) -> bool {
-    !is_managed_transport_configuration_error(error)
-        && !error.is_redirect()
-        // reqwest labels bytes_stream() network failures as Decode errors too.
-        // This helper is used only before any response stream reaches consumers.
-        && (error.is_connect() || error.is_timeout() || error.is_request() || error.is_body() || error.is_decode())
+    // Only an actual connect failure precedes submission. Missing headers and
+    // truncated 2xx bodies are ambiguous, even before an SSE event is visible.
+    error.is_connect() && !is_managed_transport_configuration_error(error)
 }
 
 pub(crate) fn is_managed_transport_configuration_error(error: &reqwest::Error) -> bool {
