@@ -359,6 +359,25 @@ describe('AionrsSendBox', () => {
     sessionStorage.clear();
     requestInstall.mockReset().mockResolvedValue({ id: 'install-1', state: 'running' });
   });
+  it('explains a disabled managed conversation even with an unsent draft, and clears the notice on recovery', async () => {
+    draftContentRef.current = 'unsent';
+    const view = render(
+      <AionrsSendBox
+        conversation_id='conv-1'
+        modelSelection={{ ...modelSelection, current_model: undefined, managedBlock: 'catalog_unavailable' }}
+      />
+    );
+    expect(sendBoxPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: true }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'conversation.agentError.managed.catalog_unavailable.title'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.refreshCatalog' }));
+    expect(mobile.refreshCatalog).toHaveBeenCalledExactlyOnceWith();
+    view.rerender(<AionrsSendBox conversation_id='conv-1' modelSelection={modelSelection} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(sendBoxPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: false }));
+    expect(sendMessageInvokeMock).not.toHaveBeenCalled();
+  });
   it('labels official and BYOK models separately in the actual mobile action sheet without sending', () => {
     mobile.enabled = true;
     const providers: IProvider[] = [

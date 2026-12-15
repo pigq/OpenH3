@@ -187,26 +187,29 @@ it('checks a restored catalog outside settings and coalesces focus, visibility a
   window.dispatchEvent(new Event('focus'));
   expect(reads('models')).toBe(4);
 });
-it('rechecks a failed catalog after a quick reconnect when its refresh window reopens', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  let offline = true;
-  f.request.mockImplementation(async (r) =>
-    offline && r.operation === 'models' ? { success: false, code: 'CLOUD_TRANSPORT', error: 'offline' } : response(r)
-  );
-  const { result } = renderHook(() => useCloudAccount(), { wrapper });
-  await waitFor(() => expect(result.current.catalogFailed).toBe(true));
-  offline = false;
-  await act(async () => {
-    window.dispatchEvent(new Event('online'));
-    window.dispatchEvent(new Event('online'));
-  });
-  expect(reads('models')).toBe(1);
-  await advance(30001);
-  expect(reads('models')).toBe(2);
-  expect(result.current.catalogFailed).toBe(false);
-  await advance(60000);
-  expect(reads('models')).toBe(2);
-});
+it.each(['online', 'focus'])(
+  'rechecks a failed catalog after a quick %s event when its refresh window reopens',
+  async (event) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let offline = true;
+    f.request.mockImplementation(async (r) =>
+      offline && r.operation === 'models' ? { success: false, code: 'CLOUD_TRANSPORT', error: 'offline' } : response(r)
+    );
+    const { result } = renderHook(() => useCloudAccount(), { wrapper });
+    await waitFor(() => expect(result.current.catalogFailed).toBe(true));
+    offline = false;
+    await act(async () => {
+      window.dispatchEvent(new Event(event));
+      window.dispatchEvent(new Event(event));
+    });
+    expect(reads('models')).toBe(1);
+    await advance(30001);
+    expect(reads('models')).toBe(2);
+    expect(result.current.catalogFailed).toBe(false);
+    await advance(60000);
+    expect(reads('models')).toBe(2);
+  }
+);
 it.each(['generation', 'subject'])('drops the previous slow catalog when the session changes %s', async (change) => {
   let generation = '1';
   let finish!: (value: CloudAccountResponse) => void;

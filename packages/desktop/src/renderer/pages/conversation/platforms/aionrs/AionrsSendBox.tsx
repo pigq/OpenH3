@@ -77,6 +77,7 @@ import { useTranslation } from 'react-i18next';
 import { classifyConversationBusyError } from '../conversationBusyError';
 import { useAionrsMessage } from './useAionrsMessage';
 import type { AionrsModelSelection } from './useAionrsModelSelection';
+import { MANAGED_ERROR_KEYS } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
 
 const configErrorMessageKey = (error: unknown) => {
   const errorKind = classifyConfigSetError(error);
@@ -217,7 +218,7 @@ const AionrsSendBox: React.FC<{
   const { t } = useTranslation();
   const addOrUpdateMessage = useAddOrUpdateMessage();
   const { checkAndUpdateTitle } = useAutoTitle();
-  const { current_model } = modelSelection;
+  const { current_model, managedBlock } = modelSelection;
   const teamPermission = useTeamPermission();
   const propagateMode = teamPermission?.propagateMode;
 
@@ -936,6 +937,22 @@ const AionrsSendBox: React.FC<{
         onRetryStart={teamRuntime?.onRetryStart ? () => void teamRuntime.onRetryStart?.() : undefined}
       />
       <CrossSessionDisabledBanner />
+      {managedBlock && (
+        <div role='status' className='flex items-center gap-8px mb-8px px-8px text-12px text-t-secondary'>
+          <span className='flex-1'>
+            <strong className='text-t-primary'>
+              {t(`conversation.agentError.${MANAGED_ERROR_KEYS[managedBlock]}.title`)}
+            </strong>{' '}
+            {managedBlock !== 'model_ambiguous' &&
+              t(`conversation.agentError.${MANAGED_ERROR_KEYS[managedBlock]}.body`)}
+          </span>
+          {managedBlock === 'catalog_unavailable' && cloud && (
+            <Button size='small' loading={cloud.catalogPending} onClick={() => void cloud.refreshCatalog()}>
+              {t('settings.cloudAccount.refreshCatalog')}
+            </Button>
+          )}
+        </div>
+      )}
       <SendBox
         data-testid='aionrs-sendbox'
         onMobilePlusClick={

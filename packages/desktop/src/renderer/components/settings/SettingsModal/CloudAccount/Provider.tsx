@@ -31,6 +31,7 @@ type State = {
   catalogPending?: boolean;
   catalogRead?: boolean;
   catalogFailed?: boolean;
+  catalogError?: string;
   session?: CloudSession;
   capabilities?: CloudCapabilities;
   revision: number;
@@ -402,6 +403,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
             catalogPending: connected.state === 'connected',
             catalogRead: false,
             catalogFailed: false,
+            catalogError: undefined,
             catalog: undefined,
             view: connected.state === 'verification_required' ? 'proof' : 'login',
             challenge: connected.state === 'verification_required' ? connected.verification : undefined,
@@ -482,6 +484,7 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
         catalogPending: false,
         catalogRead: true,
         catalogFailed,
+        catalogError: result.success === false ? result.code : undefined,
         catalog,
         notice: catalogFailed ? 'catalogFailed' : previous.notice === 'catalogFailed' ? undefined : previous.notice,
       }));
@@ -540,30 +543,30 @@ export const CloudAccountProvider: React.FC<React.PropsWithChildren> = ({ childr
     const checkCatalog = (): void => {
       void refreshCatalog(false);
     };
-    let reconnectTimer: number | undefined;
-    const onOnline = () => {
+    let retryTimer: number | undefined;
+    const checkAfterActivity = () => {
       const last = catalogRead.current;
       const delay = last?.accountKey === accountKey ? Math.max(last.nextAt, last.limitedUntil) - Date.now() : 0;
-      // A quick reconnect after an offline read can fall inside the spacing
-      // window. Keep one deferred check so the picker can recover on its own.
+      // A quick reconnect or refocus after a failed read can fall inside the
+      // spacing window. Keep one deferred check so the picker can recover.
       if (current.catalogFailed && delay > 0) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = window.setTimeout(checkCatalog, delay);
+        window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(checkCatalog, delay);
       } else checkCatalog();
     };
     const onFocus = () => {
       if (document.visibilityState === 'hidden') return;
-      checkCatalog();
+      checkAfterActivity();
       const now = Date.now();
       if (now - lastFocusRead < ACCOUNT_FOCUS_THROTTLE) return;
       if (readBalanceRef.current()) lastFocusRead = now;
     };
-    window.addEventListener('online', onOnline);
+    window.addEventListener('online', checkAfterActivity);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
-      window.clearTimeout(reconnectTimer);
-      window.removeEventListener('online', onOnline);
+      window.clearTimeout(retryTimer);
+      window.removeEventListener('online', checkAfterActivity);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };

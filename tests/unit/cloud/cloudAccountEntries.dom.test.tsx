@@ -285,7 +285,7 @@ it('clears a rehydrated official selection using the existing disabled-provider 
   expect(rehydrated.managed_by).toBeUndefined();
   const Current = () => {
     const selection = useAionrsModelSelection({ initialModel: rehydrated, onSelectModel: vi.fn() });
-    return <span data-testid='current-selection'>{selection.current_model?.use_model ?? 'none'}</span>;
+    return <span data-testid='current-selection'>{selection.current_model?.use_model ?? selection.managedBlock}</span>;
   };
   render(
     host(
@@ -294,7 +294,7 @@ it('clears a rehydrated official selection using the existing disabled-provider 
       </MemoryRouter>
     )
   );
-  await waitFor(() => expect(screen.getByTestId('current-selection')).toHaveTextContent('none'));
+  await waitFor(() => expect(screen.getByTestId('current-selection')).toHaveTextContent('login_required'));
 });
 
 it('updates the active official protocol without a model switch and blocks a withdrawn selection', async () => {
@@ -313,11 +313,15 @@ it('updates the active official protocol without a model switch and blocks a wit
     },
   } as IProvider;
   f.providers = [official];
+  let catalogError: string | undefined;
+  let models: unknown[] = [];
+  let generation = '1';
   f.request.mockImplementation(async (r: CloudAccountRequest) => ({
-    success: true,
+    success: !(r.operation === 'models' && catalogError),
+    code: catalogError,
     data:
       r.operation === 'models'
-        ? { status: 'available', models: [], quote_semantics: 'x' }
+        ? { status: 'available', models, quote_semantics: 'x' }
         : r.operation === 'capabilities'
           ? {
               availability: 'available',
@@ -331,13 +335,13 @@ it('updates the active official protocol without a model switch and blocks a wit
             }
           : {
               state: 'connected',
-              generation: '1',
+              generation,
               account: { id: '42', username: 'alice', display_name: 'Alice', email: null },
             },
   }));
   const select = vi.fn().mockResolvedValue(true);
   const Current = () => {
-    const { refreshCatalog } = useCloudAccount();
+    const { refreshCatalog, reload } = useCloudAccount();
     const selection = useAionrsModelSelection({
       initialModel: fromApiModel({ provider_id: 'official', model: 'plain-text' }),
       onSelectModel: select,
@@ -345,9 +349,11 @@ it('updates the active official protocol without a model switch and blocks a wit
     return (
       <>
         <span data-testid='selected'>{selection.current_model?.use_model ?? 'none'}</span>
+        <span data-testid='blocked'>{selection.managedBlock}</span>
         <span data-testid='protocol'>{selection.current_model?.model_settings?.['plain-text']?.openai_api_mode}</span>
         <AionrsModelSelector selection={selection} />
         <Button onClick={() => void refreshCatalog()}>refresh persisted providers</Button>
+        <Button onClick={reload}>restore session</Button>
       </>
     );
   };
@@ -387,6 +393,41 @@ it('updates the active official protocol without a model switch and blocks a wit
   f.providers = [{ ...official, models: ['plain-text'] }];
   fireEvent.click(screen.getByText('refresh persisted providers'));
   await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('none'));
+  await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent('model_unavailable'));
+  const verifyReason = async (reason: string) => {
+    fireEvent.click(screen.getByText('refresh persisted providers'));
+    await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent(reason));
+    expect(screen.getByTestId('selected')).toHaveTextContent('none');
+  };
+  models = [
+    { model_id: 'tools-text', protocol: 'NewProtocol', selection_unavailable_reason: 'unsupported_verification' },
+  ];
+  await verifyReason('protocol_unsupported');
+  models = [
+    { model_id: 'tools-text', protocol: 'Responses', selection_unavailable_reason: 'ambiguous_model_protocol' },
+  ];
+  await verifyReason('model_ambiguous');
+  models = [
+    { model_id: 'tools-text', protocol: 'Responses', selection_unavailable_reason: 'unsupported_verification' },
+  ];
+  await verifyReason('capability_unsupported');
+  catalogError = 'CLOUD_POLICY';
+  await verifyReason('permission_denied');
+  f.providers = [official];
+  catalogError = 'CLOUD_TRANSPORT';
+  await verifyReason('catalog_unavailable');
+  catalogError = undefined;
+  models = [];
+  fireEvent.click(screen.getByText('refresh persisted providers'));
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('tools-text'));
+  expect(screen.getByTestId('blocked')).toBeEmptyDOMElement();
+  catalogError = 'CLOUD_RATE_LIMITED';
+  await verifyReason('rate_limited');
+  catalogError = undefined;
+  generation = '2';
+  fireEvent.click(screen.getByText('restore session'));
+  await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent('permission_denied'));
+  expect(screen.getByTestId('selected')).toHaveTextContent('none');
   expect(select).toHaveBeenCalledTimes(1);
 });
 it('recovers a cold managed choice and checks the catalog on conversation reopen without touching BYOK', async () => {
