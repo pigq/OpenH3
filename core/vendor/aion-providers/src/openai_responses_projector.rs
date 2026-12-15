@@ -12,48 +12,27 @@ use crate::projector::{ProjectionError, ResolvedToolWireShape, WireProvider, pre
 pub(crate) struct OpenAiResponsesProjector;
 
 impl OpenAiResponsesProjector {
-    /// Native OpenH3 validates replay items before channel selection. Do not
-    /// forward provider extensions or mutate the saved history used by BYOK.
-    pub(crate) fn normalize_managed_input(body: &mut Value) {
-        let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
-            return;
-        };
-        for item in items {
-            let Some(fields) = item.as_object_mut() else { continue };
-            match fields.get("type").and_then(Value::as_str) {
-                Some("function_call") => fields
-                    .retain(|k, _| matches!(k.as_str(), "type" | "id" | "status" | "call_id" | "name" | "arguments")),
-                Some("reasoning") => {
-                    fields.retain(|k, _| {
-                        matches!(k.as_str(), "type" | "id" | "status" | "encrypted_content" | "summary")
-                    });
-                    if let Some(summary) = fields.get_mut("summary").and_then(Value::as_array_mut) {
-                        for entry in summary {
-                            if let Some(part) = entry.as_object_mut() {
-                                part.retain(|k, _| matches!(k.as_str(), "type" | "text"));
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+    pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
+        Self::project_with_input(request, compat, project_input(&request.messages, compat))
     }
 
-    pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
+    pub(crate) fn project_with_input(
+        request: &LlmRequest,
+        compat: &ProviderCompat,
+        input: Vec<Value>,
+    ) -> Result<Value, ProjectionError> {
         let max_tokens = request
             .max_tokens
             .or_else(|| compat.default_max_tokens_for_model(&request.model));
-        let input = project_input(&request.messages, compat);
 
         let mut body = json!({
             "model": request.model,
             "instructions": request.system,
-            "input": input,
             "stream": true,
             "store": false,
             "include": ["reasoning.encrypted_content"]
         });
+        body["input"] = Value::Array(input);
 
         if let Some(max_tokens) = max_tokens {
             body["max_output_tokens"] = json!(max_tokens);

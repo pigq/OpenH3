@@ -685,7 +685,7 @@ async fn managed_400_encrypted_reasoning_repairs_regular_followups_but_never_unr
     };
     *extra = Some(
         json!({"openai_responses":{"function_call":{"type":"function_call","id":"fc_a",
-         "call_id":"call_1","name":"read","arguments":"{}","status":"completed"}}}),
+         "call_id":"call_1","name":"read","arguments":json!({"path":"file.docx"}).to_string(),"status":"completed"}}}),
     );
     let service = server(rejected("invalid_encrypted_content")).await;
     assert!(provider(&service.uri(), mode).stream(&req).await.is_err());

@@ -248,17 +248,15 @@ impl ProviderTransport {
         compat: &ProviderCompat,
     ) -> Result<(Value, ResolvedToolWireShape), ProviderError> {
         match self {
+            Self::OpenAi(transport) if transport.managed => crate::projector::project_managed(request, compat),
             Self::OpenAi(_) => match compat.openai_api_mode() {
                 OpenAiApiMode::ChatCompletions => {
                     let body = OpenAiProjector::project(request, compat).map_err(projection_to_provider_error)?;
                     Ok((body, OpenAiProjector::resolved_tool_wire_shape(compat)))
                 }
                 OpenAiApiMode::Responses => {
-                    let mut body =
+                    let body =
                         OpenAiResponsesProjector::project(request, compat).map_err(projection_to_provider_error)?;
-                    if self.is_managed() {
-                        OpenAiResponsesProjector::normalize_managed_input(&mut body);
-                    }
                     Ok((body, ResolvedToolWireShape::OpenAiFunction))
                 }
             },

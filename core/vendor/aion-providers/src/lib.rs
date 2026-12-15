@@ -23,4 +23,5 @@ pub(crate) mod transport;
 pub mod vertex;
 
 pub use error::ProviderError;
+pub use projector::validate_managed_history;
 pub use provider::{LlmProvider, create_provider};

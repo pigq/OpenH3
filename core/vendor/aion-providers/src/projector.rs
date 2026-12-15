@@ -1,11 +1,15 @@
-use aion_config::compat::{self, ProviderCompat, ToolWireShape};
+use aion_config::compat::{self, OpenAiApiMode, ProviderCompat, ToolWireShape};
 use aion_config::schema::legalize_json_schema;
 use aion_types::llm::{LlmRequest, ThinkingConfig};
+use aion_types::message::{ContentBlock, Message, Role};
 use aion_types::tool::{ToolDef, truncate_deferred_description};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::ProviderError;
+use crate::openai_responses::PROVIDER_ITEM_OWNER;
+use crate::openai_responses_projector::OpenAiResponsesProjector;
 use crate::{anthropic_shared, openai_messages};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -157,6 +161,15 @@ impl OpenAiProjector {
     }
 
     pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
+        let messages = openai_messages::build_messages(&request.messages, &request.system, compat);
+        Self::project_with_messages(request, compat, messages)
+    }
+
+    fn project_with_messages(
+        request: &LlmRequest,
+        compat: &ProviderCompat,
+        messages: Vec<Value>,
+    ) -> Result<Value, ProjectionError> {
         let max_tokens_field = compat.max_tokens_field();
         let max_tokens = request
             .max_tokens
@@ -164,13 +177,9 @@ impl OpenAiProjector {
 
         let mut body = json!({
             "model": request.model,
-            "messages": openai_messages::build_messages(
-                &request.messages,
-                &request.system,
-                compat,
-            ),
             "stream": true
         });
+        body["messages"] = Value::Array(messages);
         if let Some(max_tokens) = max_tokens {
             body[max_tokens_field] = json!(max_tokens);
         }
@@ -217,6 +226,247 @@ impl OpenAiProjector {
 
         Ok(body)
     }
+}
+
+/// Check a saved managed conversation before changing its binding or appending
+/// another user turn. No tool execution, ID generation or history repair occurs.
+pub fn validate_managed_history(messages: &[Message], mode: OpenAiApiMode) -> Result<(), ProviderError> {
+    use ProviderError::ManagedHistoryIncompatible as Incompatible;
+    let mut pending = HashSet::new();
+    let mut turn = None;
+    for message in messages {
+        if !pending.is_empty()
+            && (!matches!(message.role, Role::User | Role::Tool)
+                || turn.zip(message.turn_id.as_deref()).is_some_and(|(a, b)| a != b))
+        {
+            return Err(Incompatible);
+        }
+        let mixed_reply = mode == OpenAiApiMode::Responses
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
+        for block in &message.content {
+            match (message.role, block) {
+                (Role::Assistant, ContentBlock::ToolUse { id, name, input, extra }) => {
+                    if id.trim().is_empty()
+                        || name.trim().is_empty()
+                        || !input.is_object()
+                        || !pending.insert(id.as_str())
+                    {
+                        return Err(Incompatible);
+                    }
+                    turn = message.turn_id.as_deref();
+                    if let Some(raw) = response_call(extra)
+                        && (raw["type"] != "function_call"
+                            || raw["name"] != *name
+                            || raw["call_id"] != *id
+                            || !valid_item_fields(raw)
+                            || !raw["arguments"]
+                                .as_str()
+                                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                                .is_some_and(|arguments| arguments == *input))
+                    {
+                        return Err(Incompatible);
+                    }
+                }
+                (Role::User | Role::Tool, ContentBlock::ToolResult { tool_use_id, .. }) => {
+                    if !pending.remove(tool_use_id.as_str()) {
+                        return Err(Incompatible);
+                    }
+                }
+                (Role::Assistant, ContentBlock::ProviderItem { provider, item }) => {
+                    if provider == PROVIDER_ITEM_OWNER
+                        && (item["type"] != "reasoning" || mode == OpenAiApiMode::Responses && !valid_reasoning(item))
+                    {
+                        return Err(Incompatible);
+                    }
+                }
+                (Role::Assistant, ContentBlock::Thinking { .. }) => {}
+                (Role::Assistant, ContentBlock::Text { .. })
+                    if pending.is_empty() || mode == OpenAiApiMode::Responses => {}
+                (Role::User | Role::System, ContentBlock::Text { .. }) if pending.is_empty() || mixed_reply => {}
+                (Role::User, ContentBlock::Image { image_url })
+                    if (pending.is_empty() || mixed_reply) && image_url.validate().is_ok() => {}
+                // Chat cannot represent text between calls and their tool replies.
+                // A missing result must never be borrowed from a subsequent round.
+                _ => return Err(Incompatible),
+            }
+        }
+    }
+    if pending.is_empty() { Ok(()) } else { Err(Incompatible) }
+}
+
+fn response_call(extra: &Option<Value>) -> Option<&Value> {
+    extra.as_ref()?.get(PROVIDER_ITEM_OWNER)?.get("function_call")
+}
+
+fn valid_item_fields(item: &Value) -> bool {
+    ["id", "status"]
+        .iter()
+        .all(|key| item[*key].is_null() || item[*key].is_string())
+}
+
+fn valid_reasoning(item: &Value) -> bool {
+    valid_item_fields(item)
+        && (item["encrypted_content"].is_null() || item["encrypted_content"].is_string())
+        && (item["summary"].is_null()
+            || item["summary"].as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .all(|part| part["type"] == "summary_text" && part["text"].is_string())
+            }))
+}
+
+fn copy_item_fields(source: &Value, dest: &mut Value) {
+    for key in ["id", "status"] {
+        if let Some(field) = source[key].as_str() {
+            dest[key] = json!(field);
+        }
+    }
+}
+
+fn response_reasoning(item: &Value) -> Value {
+    let mut result = json!({"type":"reasoning"});
+    copy_item_fields(item, &mut result);
+    if let Some(encrypted) = item["encrypted_content"].as_str() {
+        result["encrypted_content"] = json!(encrypted);
+    }
+    if let Some(parts) = item["summary"].as_array() {
+        result["summary"] = Value::Array(
+            parts
+                .iter()
+                .map(|part| json!({"type":"summary_text","text":part["text"]}))
+                .collect(),
+        );
+    }
+    result
+}
+
+pub(crate) fn project_managed(
+    request: &LlmRequest,
+    compat: &ProviderCompat,
+) -> Result<(Value, ResolvedToolWireShape), ProviderError> {
+    let mode = compat.openai_api_mode();
+    validate_managed_history(&request.messages, mode)?;
+    let mut names = HashSet::new();
+    if !request.tools.is_empty()
+        && (!compat.emit_tools()
+            || OpenAiProjector::resolved_tool_wire_shape(compat) != ResolvedToolWireShape::OpenAiFunction
+            || request
+                .tools
+                .iter()
+                .any(|tool| tool.name.trim().is_empty() || !names.insert(&tool.name)))
+    {
+        return Err(ProviderError::Api {
+            status: 400,
+            message: "Managed transport configuration invalid".into(),
+        });
+    }
+    let input = managed_input(request, mode);
+    let body = match mode {
+        OpenAiApiMode::ChatCompletions => OpenAiProjector::project_with_messages(request, compat, input),
+        OpenAiApiMode::Responses => OpenAiResponsesProjector::project_with_input(request, compat, input),
+    }
+    .map_err(projection_to_provider_error)?;
+    Ok((body, ResolvedToolWireShape::OpenAiFunction))
+}
+
+/// Only called after validation. Keep immutable canonical blocks separate from
+/// owner-specific replay items, especially on Responses -> Chat transitions.
+fn managed_input(request: &LlmRequest, mode: OpenAiApiMode) -> Vec<Value> {
+    let chat = mode == OpenAiApiMode::ChatCompletions;
+    let mut wire = Vec::new();
+    if chat && !request.system.is_empty() {
+        wire.push(json!({"role":"system","content":request.system}));
+    }
+    for message in &request.messages {
+        let mut content = Vec::new();
+        let mut calls = Vec::new();
+        for block in &message.content {
+            match block {
+                ContentBlock::Text { .. } | ContentBlock::Image { .. } => content.push(block),
+                ContentBlock::ToolUse { id, name, input, extra } => {
+                    let arguments = input.to_string();
+                    if chat {
+                        calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}}));
+                    } else {
+                        flush_content(&mut wire, &mut content, message.role, chat);
+                        let mut call = json!({"type":"function_call","call_id":id,"name":name,"arguments":arguments});
+                        if let Some(raw) = response_call(extra) {
+                            copy_item_fields(raw, &mut call);
+                        }
+                        wire.push(call);
+                    }
+                }
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content: result,
+                    is_error,
+                } => {
+                    flush_content(&mut wire, &mut content, message.role, chat);
+                    // Neither native protocol accepts is_error as an output field.
+                    // Preserve the status and exact error text inside its string.
+                    let output = if *is_error {
+                        json!({"is_error":true,"content":result}).to_string()
+                    } else {
+                        result.clone()
+                    };
+                    wire.push(if chat {
+                        json!({"role":"tool","tool_call_id":tool_use_id,"content":output})
+                    } else {
+                        json!({"type":"function_call_output","call_id":tool_use_id,"output":output})
+                    });
+                }
+                ContentBlock::ProviderItem { provider, item } if !chat && provider == PROVIDER_ITEM_OWNER => {
+                    flush_content(&mut wire, &mut content, message.role, chat);
+                    wire.push(response_reasoning(item));
+                }
+                // Thinking has no owner tag. Never turn it into text, or
+                // submit one protocol's private reasoning to another.
+                ContentBlock::Thinking { .. } | ContentBlock::ProviderItem { .. } => {}
+            }
+        }
+        if !calls.is_empty() && content.is_empty() {
+            wire.push(json!({"role":"assistant","tool_calls":calls}));
+        } else {
+            flush_content(&mut wire, &mut content, message.role, chat);
+            if !calls.is_empty() {
+                wire.last_mut().expect("assistant content was flushed")["tool_calls"] = Value::Array(calls);
+            }
+        }
+    }
+    wire
+}
+
+fn flush_content(wire: &mut Vec<Value>, blocks: &mut Vec<&ContentBlock>, role: Role, chat: bool) {
+    if blocks.is_empty() {
+        return;
+    }
+    let content = if role == Role::User && (!chat || blocks.iter().any(|b| matches!(b, ContentBlock::Image { .. }))) {
+        Value::Array(
+            blocks
+                .drain(..)
+                .map(|block| match block {
+                    ContentBlock::Image { image_url } if chat => json!({"type":"image_url","image_url":image_url}),
+                    ContentBlock::Image { image_url } => json!({"type":"input_image","image_url":image_url.url}),
+                    ContentBlock::Text { text } if chat => json!({"type":"text","text":text}),
+                    ContentBlock::Text { text } => json!({"type":"input_text","text":text}),
+                    _ => unreachable!("only text and images are buffered"),
+                })
+                .collect(),
+        )
+    } else {
+        let parts = blocks
+            .drain(..)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        Value::String(parts.join(if role == Role::Assistant { "" } else { "\n" }))
+    };
+    wire.push(json!({"role":role,"content":content}));
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

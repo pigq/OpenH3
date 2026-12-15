@@ -1,0 +1,373 @@
+//! Managed history through the real provider with a synthetic loopback gateway.
+use aion_config::compat::{OpenAiApiMode, ProviderCompat};
+use aion_providers::openai::OpenAIProvider;
+use aion_providers::{LlmProvider, ProviderError, validate_managed_history};
+use aion_types::llm::LlmRequest;
+use aion_types::message::{ContentBlock, Message, Role};
+use aion_types::tool::ToolDef;
+use serde_json::{Value, json};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use OpenAiApiMode::{ChatCompletions, Responses};
+
+fn text(value: &str) -> ContentBlock {
+    ContentBlock::Text { text: value.into() }
+}
+
+fn call(id: &str) -> ContentBlock {
+    ContentBlock::ToolUse {
+        id: id.into(),
+        name: "read".into(),
+        input: json!({"path": id}),
+        extra: None,
+    }
+}
+
+fn output(id: &str, value: &str, is_error: bool) -> ContentBlock {
+    ContentBlock::ToolResult {
+        tool_use_id: id.into(),
+        content: value.into(),
+        is_error,
+    }
+}
+
+fn request(messages: Vec<Message>) -> LlmRequest {
+    LlmRequest {
+        model: "opaque-model".into(),
+        system: "initial".into(),
+        tools: vec![ToolDef {
+            name: "read".into(),
+            description: "Read a file".into(),
+            input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+            deferred: false,
+        }],
+        messages,
+        max_tokens: Some(64),
+        thinking: None,
+        reasoning_effort: None,
+    }
+}
+
+async fn gateway(mode: OpenAiApiMode) -> MockServer {
+    let server = MockServer::start().await;
+    let body = match mode {
+        ChatCompletions => {
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }
+        Responses => {
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        }
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn provider(server: &MockServer, mode: OpenAiApiMode) -> OpenAIProvider {
+    OpenAIProvider::new_managed("fixture", &server.uri(), mode, ProviderCompat::openai_defaults()).unwrap()
+}
+
+async fn sent(req: &LlmRequest, mode: OpenAiApiMode) -> Value {
+    let server = gateway(mode).await;
+    let before = serde_json::to_value(&req.messages).unwrap();
+    let mut stream = provider(&server, mode).stream(req).await.unwrap();
+    while stream.recv().await.is_some() {}
+    assert_eq!(serde_json::to_value(&req.messages).unwrap(), before);
+    let calls = server.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 1);
+    let path = match mode {
+        Responses => "/v1/responses",
+        ChatCompletions => "/v1/chat/completions",
+    };
+    assert_eq!(calls[0].url.path(), path);
+    calls[0].body_json().unwrap()
+}
+
+fn transcript() -> LlmRequest {
+    request(vec![
+        Message::new(Role::User, vec![text("question")]),
+        Message::new(Role::System, vec![text("mid-turn rule")]),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::Thinking {
+                    thinking: "PRIVATE-THOUGHT".into(),
+                    signature: None,
+                },
+                text("preface"),
+                call("A"),
+                call("B"),
+            ],
+        ),
+        Message::new(Role::Tool, vec![output("B", "permission denied", true)]),
+        Message::new(
+            Role::User,
+            vec![output("A", "successful", false), text("first"), text("second")],
+        ),
+        Message::new(Role::Assistant, vec![call("A")]),
+        Message::new(Role::User, vec![output("A", "next round", false)]),
+    ])
+}
+
+#[tokio::test]
+async fn chat_history_to_responses_preserves_text_parallel_results_and_reused_ids() {
+    let body = sent(&transcript(), Responses).await;
+    assert_eq!(body["instructions"], "initial");
+    assert_eq!(body["tools"][0]["name"], "read");
+    assert_eq!(body["tools"][0]["parameters"]["required"], json!(["path"]));
+    assert_eq!(body["tools"][0]["strict"], false);
+    assert!(!body.to_string().contains("PRIVATE-THOUGHT"));
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0]["content"][0]["text"], "question");
+    assert_eq!(input[1], json!({"role":"system","content":"mid-turn rule"}));
+    assert_eq!(input[2], json!({"role":"assistant","content":"preface"}));
+    for (index, id) in [(3, "A"), (4, "B"), (8, "A")] {
+        assert_eq!(
+            input[index],
+            json!({"type":"function_call","name":"read","call_id":id,"arguments":json!({"path":id}).to_string()})
+        );
+    }
+    assert_eq!(input[5]["call_id"], "B");
+    assert_eq!(
+        serde_json::from_str::<Value>(input[5]["output"].as_str().unwrap()).unwrap(),
+        json!({"is_error":true,"content":"permission denied"})
+    );
+    assert_eq!(
+        input[6],
+        json!({"type":"function_call_output","call_id":"A","output":"successful"})
+    );
+    assert_eq!(
+        input[7],
+        json!({"role":"user","content":[{"type":"input_text","text":"first"},{"type":"input_text","text":"second"}]})
+    );
+    assert_eq!(
+        input[9],
+        json!({"type":"function_call_output","call_id":"A","output":"next round"})
+    );
+    assert_eq!(input.len(), 10);
+}
+
+#[tokio::test]
+async fn responses_history_to_chat_does_not_leak_reasoning_or_provider_metadata() {
+    let mut req = transcript();
+    let assistant = &mut req.messages[2].content;
+    assistant.insert(0, ContentBlock::ProviderItem {
+        provider: "openai_responses".into(),
+        item: json!({"type":"reasoning","id":"rs1","encrypted_content":"PRIVATE-CIPHER","summary":[{"type":"summary_text","text":"PRIVATE-SUMMARY"}]}),
+    });
+    let ContentBlock::ToolUse { extra, .. } = &mut assistant[3] else {
+        unreachable!()
+    };
+    *extra = Some(json!({"openai_responses":{"function_call":{
+        "type":"function_call","call_id":"A","name":"read","id":"fc_a","status":"completed",
+        "arguments":"{\"path\":\"A\"}","extension":"PRIVATE-EXTENSION"
+    }}}));
+    let body = sent(&req, ChatCompletions).await;
+    assert!(!body.to_string().contains("PRIVATE-"));
+    assert_eq!(body["tools"][0]["function"]["name"], "read");
+    assert_eq!(body["tools"][0]["function"]["parameters"]["required"], json!(["path"]));
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages[0], json!({"role":"system","content":"initial"}));
+    assert_eq!(messages[1], json!({"role":"user","content":"question"}));
+    assert_eq!(messages[2], json!({"role":"system","content":"mid-turn rule"}));
+    assert_eq!(messages[3]["content"], "preface");
+    for (index, id) in [(0, "A"), (1, "B")] {
+        assert_eq!(
+            messages[3]["tool_calls"][index],
+            json!({"id":id,"type":"function","function":{"name":"read","arguments":json!({"path":id}).to_string()}})
+        );
+    }
+    assert_eq!(messages[4]["tool_call_id"], "B");
+    assert_eq!(
+        serde_json::from_str::<Value>(messages[4]["content"].as_str().unwrap()).unwrap(),
+        json!({"is_error":true,"content":"permission denied"})
+    );
+    assert_eq!(
+        messages[5],
+        json!({"role":"tool","tool_call_id":"A","content":"successful"})
+    );
+    assert_eq!(messages[6], json!({"role":"user","content":"first\nsecond"}));
+    assert_eq!(messages[7]["tool_calls"][0]["id"], "A");
+    assert_eq!(
+        messages[8],
+        json!({"role":"tool","tool_call_id":"A","content":"next round"})
+    );
+    assert_eq!(messages.len(), 9);
+}
+
+#[tokio::test]
+async fn incomplete_history_must_fail_locally_without_silent_repair() {
+    for mode in [ChatCompletions, Responses] {
+        let server = gateway(mode).await;
+        let req = request(vec![Message::new(Role::Assistant, vec![call("PRIVATE-ID")])]);
+        let result = provider(&server, mode).stream(&req).await;
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(result.unwrap_err().to_string().contains("history is incompatible"));
+    }
+}
+
+#[tokio::test]
+async fn preflight_and_submission_reject_ambiguous_or_corrupt_history_without_exposing_it() {
+    let assistant = |id| Message::new(Role::Assistant, vec![call(id)]);
+    let reply = |id| Message::new(Role::User, vec![output(id, "PRIVATE-OUTPUT", false)]);
+    let mut first = assistant("A");
+    first.turn_id = Some("first".into());
+    let mut second = reply("A");
+    second.turn_id = Some("second".into());
+    let mut invalid = vec![
+        vec![reply("A")],
+        vec![assistant("A"), reply("B")],
+        vec![assistant("A"), reply("A"), reply("A")],
+        vec![assistant(" "), reply(" ")],
+        vec![assistant("A"), assistant("A"), reply("A")],
+        vec![
+            assistant("A"),
+            Message::new(Role::User, vec![text("new question")]),
+            reply("A"),
+        ],
+        vec![
+            Message::new(Role::Assistant, vec![call("A"), call("A")]),
+            reply("A"),
+            reply("A"),
+        ],
+        vec![first, second],
+        vec![Message::new(Role::User, vec![call("A")]), reply("A")],
+        vec![Message::new(Role::System, vec![output("A", "PRIVATE-OUTPUT", false)])],
+        vec![Message::new(
+            Role::Assistant,
+            vec![ContentBlock::ProviderItem {
+                provider: "openai_responses".into(),
+                item: json!({"type":"function_call_output","call_id":"A","output":"PRIVATE-OUTPUT"}),
+            }],
+        )],
+    ];
+    for (name, input, extra) in [
+        ("  ", json!({}), None),
+        ("read", json!(["PRIVATE-ARG"]), None),
+        (
+            "read",
+            json!({}),
+            Some(json!({"openai_responses":{"function_call":{
+                "type":"function_call","call_id":"different","name":"read","arguments":"{}"
+            }}})),
+        ),
+        (
+            "read",
+            json!({}),
+            Some(json!({"openai_responses":{"function_call":{
+                "type":"function_call","call_id":"A","name":"read","arguments":"{\"other\":1}"
+            }}})),
+        ),
+    ] {
+        invalid.push(vec![
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "A".into(),
+                    name: name.into(),
+                    input,
+                    extra,
+                }],
+            ),
+            reply("A"),
+        ]);
+    }
+    for mode in [ChatCompletions, Responses] {
+        let server = gateway(mode).await;
+        let provider = provider(&server, mode);
+        for messages in &invalid {
+            assert!(matches!(
+                validate_managed_history(messages, mode),
+                Err(ProviderError::ManagedHistoryIncompatible)
+            ));
+            let req = request(messages.clone());
+            let before = serde_json::to_value(&req.messages).unwrap();
+            let err = provider.stream(&req).await.unwrap_err();
+            assert!(matches!(err, ProviderError::ManagedHistoryIncompatible));
+            assert!(!err.is_retryable());
+            assert!(!format!("{err:?} {err}").contains("PRIVATE-"));
+            assert_eq!(serde_json::to_value(&req.messages).unwrap(), before);
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn responses_keeps_interleaved_items_in_order_and_chat_rejects_unrepresentable_order() {
+    let req = request(vec![
+        Message::new(
+            Role::Assistant,
+            vec![
+                text("before"),
+                ContentBlock::ProviderItem {
+                    provider: "openai_responses".into(),
+                    item: json!({"type":"reasoning","encrypted_content":"cipher","summary":[],"private_extra":"PRIVATE-EXTENSION"}),
+                },
+                call("A"),
+                text("middle"),
+                call("B"),
+            ],
+        ),
+        Message::new(
+            Role::User,
+            vec![
+                output("B", "B first", false),
+                text("between"),
+                output("A", "A last", false),
+                text("after"),
+            ],
+        ),
+    ]);
+    let body = sent(&req, Responses).await;
+    let items = &body["input"];
+    assert_eq!(items[0], json!({"role":"assistant","content":"before"}));
+    assert_eq!(
+        items[1],
+        json!({"type":"reasoning","encrypted_content":"cipher","summary":[]})
+    );
+    assert_eq!(items[2]["call_id"], "A");
+    assert_eq!(items[3], json!({"role":"assistant","content":"middle"}));
+    assert_eq!(items[4]["call_id"], "B");
+    assert_eq!(items[5]["output"], "B first");
+    assert_eq!(items[6]["content"][0]["text"], "between");
+    assert_eq!(items[7]["output"], "A last");
+    assert_eq!(items[8]["content"][0]["text"], "after");
+    assert!(!body.to_string().contains("PRIVATE-"));
+    assert!(matches!(
+        validate_managed_history(&req.messages, ChatCompletions),
+        Err(ProviderError::ManagedHistoryIncompatible)
+    ));
+    let mut reply_only = req.messages.clone();
+    reply_only[0].content = vec![call("A"), call("B")];
+    assert!(matches!(
+        validate_managed_history(&reply_only, ChatCompletions),
+        Err(ProviderError::ManagedHistoryIncompatible)
+    ));
+}
+
+#[tokio::test]
+async fn byok_keeps_its_original_compat_policy_and_private_fields() {
+    let server = gateway(ChatCompletions).await;
+    let provider = OpenAIProvider::new("fixture", &server.uri(), ProviderCompat::openai_defaults());
+    let mut req = transcript();
+    let ContentBlock::ToolUse { extra, .. } = &mut req.messages[2].content[2] else {
+        unreachable!()
+    };
+    *extra = Some(json!({"signature":"fixture-signature"}));
+    req.messages.push(Message::new(Role::Assistant, vec![call("orphan")]));
+    let mut stream = provider.stream(&req).await.unwrap();
+    while stream.recv().await.is_some() {}
+    let calls = server.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 1);
+    let body: Value = calls[0].body_json().unwrap();
+    let assistant = &body["messages"][2];
+    assert_eq!(assistant["reasoning_content"], "PRIVATE-THOUGHT");
+    assert_eq!(
+        assistant["tool_calls"][0]["extra_content"]["signature"],
+        "fixture-signature"
+    );
+    assert!(!body.to_string().contains("orphan"));
+}
