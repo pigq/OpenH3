@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -58,6 +59,20 @@ impl OpenAIProvider {
         let inner = ComposedProvider::new(transport, compat.clone());
 
         Self { inner }
+    }
+
+    /// Revalidate the original managed selection after each backoff and before
+    /// another POST, including corrected requests. The first request remains
+    /// authorized by the caller. The permit is released at the first send poll.
+    /// Only trusted local error classifications may be returned by this hook.
+    #[must_use]
+    pub fn with_managed_retry_guard<F, Fut>(mut self, guard: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Box<dyn Send + Sync>, ProviderError>> + Send + 'static,
+    {
+        self.inner.set_managed_retry_guard(Arc::new(move || Box::pin(guard())));
+        self
     }
 }
 

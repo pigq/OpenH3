@@ -9,7 +9,7 @@ use aion_types::llm::{LlmEvent, LlmRequest};
 use crate::error::ProviderError;
 use crate::provider::LlmProvider;
 use crate::stream_runner::run_stream;
-use crate::transport::ProviderTransport;
+use crate::transport::{ManagedRetryGuard, ProviderTransport};
 
 #[derive(Clone)]
 pub(crate) struct ComposedProvider {
@@ -20,6 +20,14 @@ pub(crate) struct ComposedProvider {
 impl ComposedProvider {
     pub(crate) fn new(transport: ProviderTransport, compat: ProviderCompat) -> Self {
         Self { transport, compat }
+    }
+
+    pub(crate) fn set_managed_retry_guard(&mut self, guard: ManagedRetryGuard) {
+        if self.transport.is_managed()
+            && let ProviderTransport::OpenAi(transport) = &mut self.transport
+        {
+            transport.retry_guard = Some(guard);
+        }
     }
 
     #[cfg(test)]
@@ -66,7 +74,9 @@ impl LlmProvider for ComposedProvider {
             let body = body.clone();
             let model = model.clone();
             async move {
-                let projected_request = transport.build_projected_request(&model, body, &compat, tool_wire_shape)?;
+                let projected_request = transport
+                    .build_projected_request(&model, body, &compat, tool_wire_shape)
+                    .map_err(|error| if managed { error.managed() } else { error })?;
                 transport.send(projected_request).await
             }
         };
@@ -75,9 +85,9 @@ impl LlmProvider for ComposedProvider {
         let process = move |response, tx| async move { decoder.process(response, &tx).await };
         let retry_policy = self.transport.retry_policy();
 
-        run_stream(send, process, retry_policy)
-            .await
-            .map_err(|error| if managed { error.managed() } else { error })
+        // Managed transport redacts gateway errors before returning them.
+        // A trusted local retry refusal must retain its account classification.
+        run_stream(send, process, retry_policy).await
     }
 }
 

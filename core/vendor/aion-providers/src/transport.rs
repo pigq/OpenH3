@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 use aion_types::llm::LlmRequest;
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use reqwest::ResponseBuilderExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
@@ -59,12 +61,17 @@ pub(crate) enum ProviderTransport {
     Bedrock(BedrockTransport),
 }
 
+type RetryPermit = Box<dyn Send + Sync>;
+pub(crate) type ManagedRetryGuard =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<RetryPermit, ProviderError>> + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct OpenAiTransport {
     client: reqwest::Client,
     api_key: String,
     base_url: String,
     managed: bool,
+    pub(crate) retry_guard: Option<ManagedRetryGuard>,
 }
 
 #[derive(Clone)]
@@ -101,6 +108,7 @@ impl OpenAiTransport {
             api_key: api_key.to_string(),
             base_url: normalize_openai_base_url(base_url),
             managed: false,
+            retry_guard: None,
         }
     }
 
@@ -119,6 +127,7 @@ impl OpenAiTransport {
             api_key: api_key.to_string(),
             base_url: issuer_root.to_string(),
             managed: true,
+            retry_guard: None,
         })
     }
 
@@ -160,7 +169,8 @@ impl OpenAiTransport {
 
     pub(crate) async fn send(&self, request: ProjectedHttpRequest) -> Result<reqwest::Response, ProviderError> {
         if self.managed {
-            return send_projected_json_request_with_policy(&self.client, request, true)
+            let (builder, shape) = projected_json_request(&self.client, request);
+            return send_managed_request(builder, shape, self.retry_guard.as_ref())
                 .await
                 .map(|mut response| {
                     if let Some(resume) =
@@ -169,8 +179,7 @@ impl OpenAiTransport {
                         response.extensions_mut().insert(resume);
                     }
                     response
-                })
-                .map_err(ProviderError::managed);
+                });
         }
         send_projected_json_request(&self.client, request).await
     }
@@ -348,18 +357,10 @@ fn normalize_openai_base_url(base_url: &str) -> String {
     base_url.to_string()
 }
 
-async fn send_projected_json_request(
+fn projected_json_request(
     client: &reqwest::Client,
     request: ProjectedHttpRequest,
-) -> Result<reqwest::Response, ProviderError> {
-    send_projected_json_request_with_policy(client, request, false).await
-}
-
-async fn send_projected_json_request_with_policy(
-    client: &reqwest::Client,
-    request: ProjectedHttpRequest,
-    managed: bool,
-) -> Result<reqwest::Response, ProviderError> {
+) -> (reqwest::RequestBuilder, ResolvedToolWireShape) {
     let ProjectedHttpRequest {
         url,
         headers,
@@ -373,9 +374,14 @@ async fn send_projected_json_request_with_policy(
         Some(bytes) => builder.body(bytes),
         None => builder.json(&body),
     };
-    if managed {
-        return send_managed_request(builder, tool_wire_shape).await;
-    }
+    (builder, tool_wire_shape)
+}
+
+async fn send_projected_json_request(
+    client: &reqwest::Client,
+    request: ProjectedHttpRequest,
+) -> Result<reqwest::Response, ProviderError> {
+    let (builder, tool_wire_shape) = projected_json_request(client, request);
     let response = builder.send().await?;
 
     let status = response.status();
@@ -395,14 +401,19 @@ async fn send_projected_json_request_with_policy(
 async fn send_managed_request(
     builder: reqwest::RequestBuilder,
     tool_wire_shape: ResolvedToolWireShape,
+    guard: Option<&ManagedRetryGuard>,
 ) -> Result<reqwest::Response, ProviderError> {
     let deadline = Instant::now() + MANAGED_REQUEST_LIMIT;
     let mut response = tokio::time::timeout_at(
         deadline,
-        send_managed_request_with_retry(builder, tool_wire_shape, ManagedInitialRetry::new()),
+        send_managed_request_with_retry(builder, tool_wire_shape, ManagedInitialRetry::new(), guard),
     )
     .await
-    .map_err(|_| map_common_status(408, String::new(), tool_wire_shape))??;
+    .map_err(|_| map_common_status(408, String::new(), tool_wire_shape).managed())?
+    .map_err(|error| match error {
+        ManagedSendError::Local(error) => error,
+        ManagedSendError::Gateway(error) => error.managed(),
+    })?;
     response.extensions_mut().insert(ManagedResponse { deadline });
     Ok(response)
 }
@@ -480,17 +491,47 @@ fn repair_history(body: &mut Value, repair: ResponseRepair) -> Option<()> {
     changed.then_some(())
 }
 
+// A local refusal is terminal, even when its status would normally trigger
+// another gateway attempt. Only this private boundary can mark errors local.
+enum ManagedSendError {
+    Local(ProviderError),
+    Gateway(ProviderError),
+}
+
 async fn send_managed_request_with_retry(
     mut builder: reqwest::RequestBuilder,
     tool_wire_shape: ResolvedToolWireShape,
     mut retries: ManagedInitialRetry,
-) -> Result<reqwest::Response, ProviderError> {
+    guard: Option<&ManagedRetryGuard>,
+) -> Result<reqwest::Response, ManagedSendError> {
+    use ManagedSendError::{Gateway, Local};
     let mut retried_gateway_exhaustion = false;
     let mut prior_repair = None;
     loop {
         let next_builder = builder.try_clone();
         let mut request_id = None;
-        let (mut failure, retry_after, gateway_exhausted) = match builder.send().await {
+        // Both the repair and transient branches re-enter here after backoff.
+        // Keep the local catalog permit only through the first send poll, just
+        // like the caller's initial admission. No lock spans network waits.
+        let attempt = if retries.attempts() > 1
+            && let Some(guard) = guard
+        {
+            let permit = guard().await.map_err(Local)?;
+            if !retries.can_start_retry() {
+                return Err(Gateway(map_common_status(408, String::new(), tool_wire_shape)));
+            }
+            let send = builder.send();
+            tokio::pin!(send);
+            let started = futures::poll!(&mut send);
+            drop(permit);
+            match started {
+                std::task::Poll::Ready(result) => result,
+                std::task::Poll::Pending => send.await,
+            }
+        } else {
+            builder.send().await
+        };
+        let (mut failure, retry_after, gateway_exhausted) = match attempt {
             Ok(response) => {
                 let status = response.status().as_u16();
                 let retry_after = managed_retry_after(response.headers());
@@ -527,7 +568,7 @@ async fn send_managed_request_with_retry(
                             );
                             tokio::time::sleep(delay).await;
                             if !retries.can_start_retry() {
-                                return Err(map_common_status(408, String::new(), tool_wire_shape));
+                                return Err(Gateway(map_common_status(408, String::new(), tool_wire_shape)));
                             }
                             prior_repair = Some(repair);
                             builder = rebuilt;
@@ -537,12 +578,12 @@ async fn send_managed_request_with_retry(
                             gateway_request_id = request_id.as_deref(),
                             "managed model request rejected (HTTP 400)"
                         );
-                        return Err(ProviderError::Api {
+                        return Err(Gateway(ProviderError::Api {
                             status,
                             message: request_id
                                 .map(|id| format!("{MANAGED_REJECTION}{id}"))
                                 .unwrap_or_default(),
-                        });
+                        }));
                     }
                     if status == 402 {
                         // Only this exact HTTP/code pair is native account evidence.
@@ -553,7 +594,7 @@ async fn send_managed_request_with_retry(
                         if body.is_some_and(|body| {
                             body.pointer("/error/code").and_then(Value::as_str) == Some("native_insufficient_balance")
                         }) {
-                            return Err(ProviderError::ManagedInsufficientBalance);
+                            return Err(Gateway(ProviderError::ManagedInsufficientBalance));
                         }
                     }
                     // Ordinary failed response bodies are dropped without waiting for EOF.
@@ -572,7 +613,7 @@ async fn send_managed_request_with_retry(
             ProviderError::Api { message, .. } => *message = diagnostic.unwrap_or_default(),
             ProviderError::RateLimited { body, .. } => *body = diagnostic,
             ProviderError::Http(_) if diagnostic.is_some() => {
-                return Err(ProviderError::Connection(diagnostic.unwrap_or_default()));
+                return Err(Gateway(ProviderError::Connection(diagnostic.unwrap_or_default())));
             }
             _ => {}
         }
@@ -591,16 +632,16 @@ async fn send_managed_request_with_retry(
             && is_managed_transport_configuration_error(error)
         {
             // Preserve a permanent classification after managed error redaction.
-            return Err(ProviderError::Api {
+            return Err(Gateway(ProviderError::Api {
                 status: 400,
                 message: "Managed transport configuration invalid".into(),
-            });
+            }));
         }
         if !retryable || retried_gateway_exhaustion {
-            return Err(failure);
+            return Err(Gateway(failure));
         }
         let (Some(next_builder), Some(delay)) = (next_builder, retries.next_delay(retry_after)) else {
-            return Err(failure);
+            return Err(Gateway(failure));
         };
         tracing::info!(
             attempt = retries.attempts(),
@@ -612,7 +653,7 @@ async fn send_managed_request_with_retry(
         // Inline sleep/send futures are dropped immediately on caller cancellation.
         tokio::time::sleep(delay).await;
         if !retries.can_start_retry() {
-            return Err(failure);
+            return Err(Gateway(failure));
         }
         retried_gateway_exhaustion = gateway_exhausted;
         builder = next_builder;

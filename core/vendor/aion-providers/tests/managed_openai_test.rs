@@ -16,6 +16,8 @@ use tokio::time::timeout;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+#[path = "managed/retry_guard.rs"]
+mod retry_guard;
 #[path = "managed/stream.rs"]
 mod stream;
 #[path = "managed/timing.rs"]
