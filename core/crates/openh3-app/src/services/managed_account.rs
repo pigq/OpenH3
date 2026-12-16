@@ -1,4 +1,5 @@
 //! Domain adapter, assembled only by AppServices.
+use openh3_ai_agent::managed::ManagedInputCapability;
 use openh3_ai_agent::managed::{ManagedCredentialResolver, ManagedCredentials, ProviderError};
 use openh3_system::provider::cloud_account::{CloudAccountError, CloudAccountService};
 use std::sync::Arc;
@@ -66,6 +67,31 @@ impl ManagedCredentialResolver for AccountCredentials {
                 match mode {
                     aion_config::compat::OpenAiApiMode::ChatCompletions => "ChatCompletions",
                     aion_config::compat::OpenAiApiMode::Responses => "Responses",
+                },
+            )
+            .await
+            .map_err(account_error)
+    }
+    async fn supports_input(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        mode: aion_config::compat::OpenAiApiMode,
+        capability: ManagedInputCapability,
+    ) -> Result<bool, ProviderError> {
+        self.0
+            .authorize_input(
+                owner,
+                provider,
+                model,
+                match mode {
+                    aion_config::compat::OpenAiApiMode::ChatCompletions => "ChatCompletions",
+                    aion_config::compat::OpenAiApiMode::Responses => "Responses",
+                },
+                match capability {
+                    ManagedInputCapability::Image => "image",
+                    ManagedInputCapability::Audio => "audio",
                 },
             )
             .await

@@ -40,10 +40,9 @@ use crate::protocol::events::AgentStreamEvent;
 use crate::protocol::send_error::AgentSendError;
 use crate::services::managed::ManagedProvider;
 use crate::services::provider_stream::RecoveringProvider;
-use crate::types::{AionrsResolvedConfig, SendMessageData};
+use crate::types::{AionrsResolvedConfig, PromptMediaCaps, SendMessageData};
 
 use super::capabilities::{CapabilityProvider, SessionCapabilities};
-use super::content::build_content_blocks;
 use super::error::{aionrs_engine_error_to_send_error, aionrs_runtime_error_summary};
 
 fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
@@ -111,6 +110,7 @@ fn build_aionrs_final_input_dump_value(
 
 pub struct AionrsAgentManager {
     managed_provider: Option<Arc<ManagedProvider>>,
+    managed_media_caps: PromptMediaCaps,
     byok_source: Option<(String, openh3_common::HistoricalModelSource)>,
     resolved_model: String,
     resolved_protocol: String,
@@ -253,6 +253,23 @@ impl AionrsAgentManager {
                 &config_extra.model,
             )
         });
+        let managed_media_caps = if managed_provider.is_some() {
+            PromptMediaCaps {
+                image: matches!(
+                    image_input_override,
+                    Some(aion_types::message::ImageInputCapability::Supported)
+                ),
+                audio: matches!(
+                    config_extra.compat_overrides.audio_input,
+                    Some(openh3_api_types::ModelAudioInputCapability::Supported)
+                ) && matches!(
+                    config_extra.compat_overrides.openai_api_mode,
+                    Some(aion_config::compat::OpenAiApiMode::Responses)
+                ),
+            }
+        } else {
+            PromptMediaCaps::default()
+        };
         info!(
             conversation_id = %conversation_id,
             provider = %config_extra.provider,
@@ -455,6 +472,7 @@ impl AionrsAgentManager {
 
         Ok(Self {
             managed_provider,
+            managed_media_caps,
             byok_source: None,
             resolved_model,
             resolved_protocol,
@@ -580,13 +598,14 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.reset_for_new_turn(ConversationStatus::Running);
         self.dump_aionrs_final_input(&data);
 
-        // Keep attachment paths in the provider-independent history. Images
-        // are loaded on demand by aionrs's ViewImage tool.
+        // Keep paths in the conversation snapshot and resolve media only when
+        // the managed provider projects the request to its verified protocol.
         debug!(
             attachment_count = data.files.len(),
             "Building structured Aionrs content blocks"
         );
-        let content_blocks = build_content_blocks(&data.content, &data.files);
+        let content_blocks =
+            super::content::build_content_blocks_with_native_media(&data.content, &data.files, self.managed_media_caps);
         debug!(
             block_count = content_blocks.len(),
             "Built structured Aionrs content blocks"

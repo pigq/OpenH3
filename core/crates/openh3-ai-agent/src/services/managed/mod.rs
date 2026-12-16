@@ -3,9 +3,22 @@ use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 pub use aion_providers::ProviderError;
 use aion_providers::{LlmProvider, openai::OpenAIProvider};
 use aion_types::llm::{LlmEvent, LlmRequest};
-use aion_types::message::StopReason;
+use aion_types::message::{ContentBlock, ImageUrl, Role, StopReason, extension_to_image_media_type};
+use base64::Engine as _;
+use std::path::Path;
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
+
+const OPENAI_RESPONSES_ITEM_OWNER: &str = "openai_responses";
+const MAX_MANAGED_AUDIO_DATA_URL_BYTES: usize = 50 * 1024 * 1024;
+const MAX_MANAGED_AUDIO_CONTEXT_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedInputCapability {
+    Image,
+    Audio,
+}
 
 pub const MANAGED_KEY_PLACEHOLDER: &str = "openh3-managed-credential-resolver";
 pub(crate) const TOOL_CAPABILITY_ERROR: &str = "Managed model tools changed or this text-only model cannot continue tool history; choose a tools-capable model or start a new conversation";
@@ -45,6 +58,16 @@ pub trait ManagedCredentialResolver: Send + Sync {
         model: &str,
         mode: OpenAiApiMode,
     ) -> Result<bool, ProviderError>;
+    async fn supports_input(
+        &self,
+        _owner: &str,
+        _provider: &str,
+        _model: &str,
+        _mode: OpenAiApiMode,
+        _capability: ManagedInputCapability,
+    ) -> Result<bool, ProviderError> {
+        Ok(false)
+    }
     async fn subscribe(&self, owner: &str, provider: &str) -> Result<watch::Receiver<bool>, ProviderError>;
     /// Legacy/test resolvers without authenticated identity stay unavailable.
     async fn binding(&self, owner: &str, provider: &str) -> Result<ManagedAccountBinding, ProviderError> {
@@ -174,6 +197,38 @@ impl LlmProvider for ManagedProvider {
         if supports_tools != self.supports_tools {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
+        let (needs_image, needs_audio) = request_input_capabilities(request);
+        for (needed, capability) in [
+            (needs_image, ManagedInputCapability::Image),
+            (needs_audio, ManagedInputCapability::Audio),
+        ] {
+            if !needed {
+                continue;
+            }
+            if capability == ManagedInputCapability::Audio && self.mode != OpenAiApiMode::Responses {
+                return Err(ProviderError::Api {
+                    status: 400,
+                    message: "Managed provider request failed".into(),
+                });
+            }
+            let allowed = tokio::select! {
+                biased;
+                _ = self.cancelled() => return Err(cancelled_error()),
+                result = self.resolver.supports_input(
+                    &self.owner,
+                    &self.provider,
+                    &self.model,
+                    self.mode,
+                    capability,
+                ) => result?,
+            };
+            if !allowed {
+                return Err(ProviderError::Api {
+                    status: 403,
+                    message: "Managed provider request failed".into(),
+                });
+            }
+        }
         if !supports_tools
             && (!request.tools.is_empty()
                 || request.messages.iter().any(|message| {
@@ -188,6 +243,8 @@ impl LlmProvider for ManagedProvider {
         {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
+        let materialized = materialize_managed_media(request).await?;
+        let request = materialized.as_ref().unwrap_or(request);
         let credentials = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
@@ -267,6 +324,167 @@ impl LlmProvider for ManagedProvider {
             }
         });
         Ok(rx)
+    }
+}
+
+fn request_input_capabilities(request: &LlmRequest) -> (bool, bool) {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .fold((false, false), |(image, audio), block| match block {
+            ContentBlock::Image { .. } => (true, audio),
+            ContentBlock::ProviderItem { provider, item }
+                if provider == crate::types::MANAGED_MEDIA_REFERENCE_OWNER =>
+            {
+                match item.get("type").and_then(serde_json::Value::as_str) {
+                    Some(crate::types::MANAGED_IMAGE_REFERENCE_TYPE) => (true, audio),
+                    Some(crate::types::MANAGED_AUDIO_REFERENCE_TYPE) => (image, true),
+                    _ => (image, audio),
+                }
+            }
+            ContentBlock::ProviderItem { provider, item }
+                if provider == OPENAI_RESPONSES_ITEM_OWNER
+                    && item.get("type").and_then(serde_json::Value::as_str) == Some("input_audio") =>
+            {
+                (image, true)
+            }
+            _ => (image, audio),
+        })
+}
+
+async fn materialize_managed_media(request: &LlmRequest) -> Result<Option<LlmRequest>, ProviderError> {
+    let has_managed_media = request.messages.iter().any(|message| {
+        message.content.iter().any(|block| {
+            matches!(
+                block,
+                ContentBlock::ProviderItem { provider, .. }
+                    if provider == crate::types::MANAGED_MEDIA_REFERENCE_OWNER
+            )
+        })
+    });
+    if !has_managed_media {
+        return Ok(None);
+    }
+
+    let mut materialized = request.clone();
+    let mut changed = false;
+    let mut total_audio_bytes = 0_u64;
+    for message in &mut materialized.messages {
+        for block in &mut message.content {
+            let ContentBlock::ProviderItem { provider, item } = block else {
+                continue;
+            };
+            if provider != crate::types::MANAGED_MEDIA_REFERENCE_OWNER {
+                continue;
+            }
+            if message.role != Role::User {
+                return Err(managed_media_request_error());
+            }
+            let path = item
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.trim().is_empty())
+                .ok_or_else(managed_media_request_error)?;
+            match item.get("type").and_then(serde_json::Value::as_str) {
+                Some(crate::types::MANAGED_IMAGE_REFERENCE_TYPE) => {
+                    let Some(mime) = Path::new(path)
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .and_then(extension_to_image_media_type)
+                        .filter(|mime| *mime != "image/svg+xml")
+                    else {
+                        return Err(managed_media_request_error());
+                    };
+                    let bytes = read_managed_media(path, crate::types::MAX_MANAGED_IMAGE_BYTES as usize).await?;
+                    let image_url = ImageUrl {
+                        url: format!(
+                            "data:{mime};base64,{}",
+                            base64::engine::general_purpose::STANDARD.encode(bytes)
+                        ),
+                    };
+                    *block = ContentBlock::Image { image_url };
+                    changed = true;
+                }
+                Some(crate::types::MANAGED_AUDIO_REFERENCE_TYPE) => {
+                    let Some(mime) = audio_mime_for_path(path) else {
+                        return Err(managed_media_request_error());
+                    };
+                    let max_file_bytes = max_audio_file_bytes(mime);
+                    let bytes = read_managed_media(path, max_file_bytes).await?;
+                    total_audio_bytes = total_audio_bytes.saturating_add(bytes.len() as u64);
+                    if total_audio_bytes > MAX_MANAGED_AUDIO_CONTEXT_BYTES {
+                        return Err(managed_media_request_error());
+                    }
+                    let audio_url = format!(
+                        "data:{mime};base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    );
+                    if audio_url.len() > MAX_MANAGED_AUDIO_DATA_URL_BYTES {
+                        return Err(managed_media_request_error());
+                    }
+                    *block = ContentBlock::ProviderItem {
+                        provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
+                        item: serde_json::json!({"type":"input_audio","audio_url":audio_url}),
+                    };
+                    changed = true;
+                }
+                _ => return Err(managed_media_request_error()),
+            }
+        }
+    }
+    Ok(changed.then_some(materialized))
+}
+
+async fn read_managed_media(path: &str, max_bytes: usize) -> Result<Vec<u8>, ProviderError> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(managed_media_request_error());
+    }
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| managed_media_request_error())?;
+    let metadata = file.metadata().await.map_err(|_| managed_media_request_error())?;
+    if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+        return Err(managed_media_request_error());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| managed_media_request_error())?;
+    if bytes.len() > max_bytes {
+        return Err(managed_media_request_error());
+    }
+    Ok(bytes)
+}
+
+fn audio_mime_for_path(path: &str) -> Option<&'static str> {
+    let extension = Path::new(path).extension()?.to_str()?;
+    if extension.eq_ignore_ascii_case("wav") {
+        Some("audio/wav")
+    } else if extension.eq_ignore_ascii_case("mp3") {
+        Some("audio/mpeg")
+    } else if extension.eq_ignore_ascii_case("m4a") {
+        Some("audio/mp4")
+    } else if extension.eq_ignore_ascii_case("webm") {
+        Some("audio/webm")
+    } else if extension.eq_ignore_ascii_case("ogg") {
+        Some("audio/ogg")
+    } else {
+        None
+    }
+}
+
+fn max_audio_file_bytes(mime: &str) -> usize {
+    let prefix_bytes = format!("data:{mime};base64,").len();
+    ((MAX_MANAGED_AUDIO_DATA_URL_BYTES - prefix_bytes) / 4) * 3
+}
+
+fn managed_media_request_error() -> ProviderError {
+    ProviderError::Api {
+        status: 400,
+        message: "Managed provider request failed".into(),
     }
 }
 

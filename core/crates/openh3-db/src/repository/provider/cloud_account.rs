@@ -12,6 +12,23 @@ pub struct SaveCloudAccount<'a> {
     pub state: &'a str,
 }
 
+/// A model admitted by the verified account catalogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloudAccountModelAdmission {
+    pub model_id: String,
+    pub protocol: String,
+    pub supports_tools: bool,
+    pub input_capabilities: Vec<String>,
+}
+
+/// Current, grant-bound capabilities for one admitted model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CloudAccountModelCapabilities {
+    pub supports_tools: bool,
+    pub image_input: bool,
+    pub audio_input: bool,
+}
+
 /// Service-owned admission snapshot, bound to the exact authenticated grant.
 pub struct SaveCloudCatalog<'a> {
     pub owner: &'a str,
@@ -19,8 +36,8 @@ pub struct SaveCloudCatalog<'a> {
     pub generation: i64,
     pub subject: &'a str,
     pub provider_id: &'a str,
-    /// Exact model IDs paired with one verified protocol each. No aliases.
-    pub models: &'a [(String, String, bool)],
+    /// Exact model IDs paired with one verified protocol and capability set. No aliases.
+    pub models: &'a [CloudAccountModelAdmission],
 }
 
 #[async_trait::async_trait]
@@ -46,6 +63,12 @@ pub trait ICloudAccountRepository: Send + Sync {
         model: &str,
         protocol: &str,
     ) -> Result<Option<bool>, DbError>;
+    async fn model_capabilities(
+        &self,
+        input: SaveCloudCatalog<'_>,
+        model: &str,
+        protocol: &str,
+    ) -> Result<Option<CloudAccountModelCapabilities>, DbError>;
 }
 
 pub struct SqliteCloudAccountRepository {
@@ -105,19 +128,27 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
         // owns capability/pricing validation; this port admits only known modes.
         let mut ids = Vec::new();
         let mut settings = std::collections::BTreeMap::new();
-        for (id, protocol, supports_tools) in p.models {
-            if id.is_empty() || id.len() > 255 || ids.contains(id) {
+        for model in p.models {
+            if model.model_id.is_empty() || model.model_id.len() > 255 || ids.contains(&model.model_id) {
                 return Err(conflict());
             }
-            let mode = match protocol.as_str() {
+            let mode = match model.protocol.as_str() {
                 "ChatCompletions" => "chat_completions",
                 "Responses" => "responses",
                 _ => return Err(conflict()),
             };
-            ids.push(id.clone());
+            ids.push(model.model_id.clone());
+            let image_input = model.input_capabilities.iter().any(|capability| capability == "image");
+            let audio_input =
+                mode == "responses" && model.input_capabilities.iter().any(|capability| capability == "audio");
             settings.insert(
-                id,
-                serde_json::json!({"image_input":"unsupported","openai_api_mode":mode,"supports_tools":supports_tools}),
+                &model.model_id,
+                serde_json::json!({
+                    "image_input": if image_input { "supported" } else { "unsupported" },
+                    "audio_input": if audio_input { "supported" } else { "unsupported" },
+                    "openai_api_mode": mode,
+                    "supports_tools": model.supports_tools
+                }),
             );
         }
         let models = serde_json::to_string(&ids).map_err(|_| conflict())?;
@@ -129,6 +160,17 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
         Ok(())
     }
     async fn model_tools(&self, p: SaveCloudCatalog<'_>, model: &str, protocol: &str) -> Result<Option<bool>, DbError> {
+        Ok(self
+            .model_capabilities(p, model, protocol)
+            .await?
+            .map(|capabilities| capabilities.supports_tools))
+    }
+    async fn model_capabilities(
+        &self,
+        p: SaveCloudCatalog<'_>,
+        model: &str,
+        protocol: &str,
+    ) -> Result<Option<CloudAccountModelCapabilities>, DbError> {
         let row: Option<(String, String)> = sqlx::query_as("SELECT models, model_settings FROM providers WHERE id = ? AND user_id = ? AND managed_by = 'cloud_account' AND enabled = 1 AND EXISTS (SELECT 1 FROM cloud_accounts WHERE owner = ? AND issuer = ? AND generation = ? AND subject = ? AND provider_id = providers.id AND state = 'active')")
             .bind(p.provider_id).bind(p.owner).bind(p.owner).bind(p.issuer).bind(p.generation).bind(p.subject).fetch_optional(&self.pool).await?;
         let Some((models, settings)) = row else {
@@ -145,7 +187,13 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
         Ok(settings
             .get(model)
             .filter(|s| models.iter().any(|id| id == model) && s["openai_api_mode"] == mode)
-            .and_then(|s| s["supports_tools"].as_bool()))
+            .and_then(|s| {
+                Some(CloudAccountModelCapabilities {
+                    supports_tools: s["supports_tools"].as_bool()?,
+                    image_input: s["image_input"] == "supported",
+                    audio_input: s["audio_input"] == "supported",
+                })
+            }))
     }
     async fn load(&self, owner: &str, issuer: &str) -> Result<Option<CloudAccountRow>, DbError> {
         Ok(

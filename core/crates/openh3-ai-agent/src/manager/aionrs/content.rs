@@ -1,5 +1,8 @@
+use crate::types::{MANAGED_MEDIA_REFERENCE_OWNER, PromptMediaCaps};
 use aion_types::message::ContentBlock;
+use aion_types::message::extension_to_image_media_type;
 use openh3_common::constants::AIONUI_FILES_MARKER;
+use std::path::Path;
 
 const ATTACHED_FILES_HEADER: &str = "[Attached files]";
 
@@ -25,6 +28,66 @@ pub(super) fn build_content_blocks(content: &str, files: &[String]) -> Vec<Conte
         Vec::new()
     } else {
         vec![ContentBlock::Text { text }]
+    }
+}
+
+pub(super) fn build_content_blocks_with_native_media(
+    content: &str,
+    files: &[String],
+    caps: PromptMediaCaps,
+) -> Vec<ContentBlock> {
+    let mut blocks = build_content_blocks(content, files);
+    if !caps.image && !caps.audio {
+        return blocks;
+    }
+
+    for file_path in files {
+        let path = Path::new(file_path);
+        if caps.image
+            && let Some(mime) = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .and_then(extension_to_image_media_type)
+            && mime != "image/svg+xml"
+        {
+            blocks.push(ContentBlock::ProviderItem {
+                provider: MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: serde_json::json!({
+                    "type": crate::types::MANAGED_IMAGE_REFERENCE_TYPE,
+                    "path": file_path,
+                }),
+            });
+            continue;
+        }
+
+        if caps.audio && managed_audio_mime(path).is_some() {
+            blocks.push(ContentBlock::ProviderItem {
+                provider: MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: serde_json::json!({
+                    "type": crate::types::MANAGED_AUDIO_REFERENCE_TYPE,
+                    "path": file_path,
+                }),
+            });
+        }
+    }
+
+    blocks
+}
+
+fn managed_audio_mime(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?;
+    if extension.eq_ignore_ascii_case("wav") {
+        Some("audio/wav")
+    } else if extension.eq_ignore_ascii_case("mp3") {
+        Some("audio/mpeg")
+    } else if extension.eq_ignore_ascii_case("m4a") {
+        Some("audio/mp4")
+    } else if extension.eq_ignore_ascii_case("webm") {
+        Some("audio/webm")
+    } else if extension.eq_ignore_ascii_case("ogg") {
+        Some("audio/ogg")
+    } else {
+        None
     }
 }
 

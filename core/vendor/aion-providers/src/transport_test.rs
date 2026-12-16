@@ -235,6 +235,34 @@ mod tests {
         assert!(body["tools"][0].get("function").is_none());
     }
 
+    #[test]
+    fn managed_responses_transport_projects_explicit_native_audio_input() {
+        let transport = ProviderTransport::OpenAi(
+            OpenAiTransport::new_managed("test-key", "https://gateway.example.test")
+                .expect("managed transport should build"),
+        );
+        let mut request = test_request(vec![]);
+        request.messages[0].content.push(ContentBlock::ProviderItem {
+            provider: "openai_responses".into(),
+            item: json!({
+                "type":"input_audio",
+                "audio_url":"data:audio/wav;base64,AA=="
+            }),
+        });
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.transport.openai_api_mode = Some(OpenAiApiMode::Responses);
+
+        let (body, _) = transport
+            .project_body(&request, &compat)
+            .expect("audio input should be projected");
+
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_audio");
+        assert_eq!(
+            body["input"][0]["content"][1]["audio_url"],
+            "data:audio/wav;base64,AA=="
+        );
+    }
+
     #[tokio::test]
     async fn openai_transport_maps_429_to_rate_limited() {
         let server = MockServer::start().await;

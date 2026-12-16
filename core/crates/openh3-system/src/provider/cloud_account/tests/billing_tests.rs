@@ -25,8 +25,79 @@ fn quote() -> Value {
 pub(super) fn model(id: &str, protocol: &str) -> Value {
     json!({"model_id":id,"display_name":"Verified text","provider":"verified-provider","purpose":"text","protocol":protocol,"input_capabilities":["text"],"supports_tools":true,"context_limit":8192,"max_output_tokens":1024,"compatibility_version":"v1","evidence":"controlled evidence","quotes":[quote()]})
 }
+fn model_with_inputs(id: &str, protocol: &str, input_capabilities: &[&str]) -> Value {
+    let mut model = model(id, protocol);
+    model["input_capabilities"] = json!(input_capabilities);
+    model
+}
 pub(super) fn catalog(models: Vec<Value>) -> Value {
     json!({"status":"available","quote_semantics":"observed_rules_not_frozen_final_charge","models":models})
+}
+
+#[tokio::test]
+async fn catalog_keeps_verified_native_media_capabilities_in_the_exact_model_grant() {
+    let (server, db, svc, owner) = connected().await;
+    Mock::given(method("GET"))
+        .and(path("/api/openh3/models"))
+        .respond_with(ok(catalog(vec![
+            model_with_inputs("image-model", "ChatCompletions", &["text", "image"]),
+            model_with_inputs("audio-model", "Responses", &["text", "audio"]),
+            model_with_inputs("chat-audio", "ChatCompletions", &["text", "audio"]),
+        ])))
+        .mount(&server)
+        .await;
+
+    let result = svc.models(&owner).await.unwrap();
+    assert!(
+        result
+            .models
+            .iter()
+            .all(|model| model.selection_unavailable_reason.is_none())
+    );
+
+    let stored = svc.read(&owner).await.unwrap().unwrap();
+    let settings: String = sqlx::query_scalar("SELECT model_settings FROM providers WHERE id=?")
+        .bind(&stored.provider_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&settings).unwrap()["audio-model"]["audio_input"],
+        "supported"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&settings).unwrap()["image-model"]["image_input"],
+        "supported"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&settings).unwrap()["chat-audio"]["audio_input"],
+        "unsupported"
+    );
+    assert!(
+        svc.authorize_input(&owner, &stored.provider_id, "image-model", "ChatCompletions", "image")
+            .await
+            .unwrap()
+    );
+    assert!(
+        svc.authorize_input(&owner, &stored.provider_id, "audio-model", "Responses", "audio")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !svc.authorize_input(&owner, &stored.provider_id, "chat-audio", "ChatCompletions", "audio")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        svc.authorize_input(&owner, &stored.provider_id, "audio-model", "Responses", "image")
+            .await,
+        Ok(false)
+    );
+    assert_eq!(
+        svc.authorize_input(&owner, &stored.provider_id, "unlisted", "Responses", "audio")
+            .await,
+        Err(CloudAccountError::Policy)
+    );
 }
 
 #[tokio::test]
