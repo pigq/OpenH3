@@ -149,24 +149,30 @@ async fn cached_managed_runtime_unreported() -> Option<ResolvedNodeRuntime> {
 }
 
 async fn cached_managed_runtime(reporter: Option<&dyn NodeRuntimeProgressReporter>) -> Option<ResolvedNodeRuntime> {
-    let cached = managed_runtime_cache().lock().await.clone()?;
-
-    match managed::validate_managed_runtime(&cached.root, reporter).await {
-        Ok(runtime) => {
-            emit_runtime_ready(reporter, &runtime);
-            *managed_runtime_cache().lock().await = Some(runtime.clone());
-            Some(runtime)
-        }
-        Err(error) => {
-            warn!(
-                error = %error,
-                root = %cached.root.display(),
-                "managed node runtime cache invalidated"
-            );
-            *managed_runtime_cache().lock().await = None;
-            None
-        }
+    // The install path has already validated this version. Recheck the selected
+    // entrypoints, without launching three processes for each MCP server.
+    let mut slot = managed_runtime_cache().lock().await;
+    let cached = slot.as_ref()?;
+    if !cached.node_path.is_file()
+        || !cached.npm_path.is_file()
+        || !cached.npx_path.is_file()
+        || cached
+            .npm_args_prefix
+            .iter()
+            .chain(&cached.npx_args_prefix)
+            .any(|p| !std::path::Path::new(p).is_file())
+    {
+        warn!(root = %cached.root.display(), "managed node runtime cache invalidated");
+        *slot = None;
+        return None;
     }
+    let runtime = cached.clone();
+    drop(slot);
+    if let Some(reporter) = reporter {
+        reporter.report(NodeRuntimeProgress::validating("checking managed Node entrypoints"));
+        emit_runtime_ready(Some(reporter), &runtime);
+    }
+    Some(runtime)
 }
 
 fn emit_runtime_ready(reporter: Option<&dyn NodeRuntimeProgressReporter>, runtime: &ResolvedNodeRuntime) {
@@ -236,8 +242,14 @@ async fn validate_runtime(
         )));
     }
 
-    let _ = command_version(runtime.npm_command(), "npm").await?;
-    let _ = command_version(runtime.npx_command(), "npx").await?;
+    // Both bundled CLI scripts run under the Node binary we just checked.
+    // Validate standalone wrapper commands only on layouts that use them.
+    if runtime.npm_path != runtime.node_path {
+        command_version(runtime.npm_command(), "npm").await?;
+    }
+    if runtime.npx_path != runtime.node_path {
+        command_version(runtime.npx_command(), "npx").await?;
+    }
     runtime.version = node_version;
     Ok(runtime)
 }
@@ -337,7 +349,7 @@ fn truncate_for_log(text: &str, limit: usize) -> String {
 
 async fn command_version_once(command: ResolvedCommand, label: &str) -> Result<semver::Version, NodeRuntimeError> {
     let mut builder = crate::Builder::from_resolved(&command);
-    builder.arg("--version");
+    builder.stdin(std::process::Stdio::null()).arg("--version");
 
     // AIONUI-62: the failure detail below is logged as structured fields ONLY and is
     // deliberately kept out of the returned error message. `classify_error` (managed.rs)
@@ -352,7 +364,16 @@ async fn command_version_once(command: ResolvedCommand, label: &str) -> Result<s
     // budget-exhausted verdict because its caller already warns — which left the actual
     // recurring production shape (every attempt failing) with no captured detail at all.
     // Logging per attempt here is what makes that case diagnosable.
-    let output = match builder.output().await {
+    let output = match tokio::time::timeout(Duration::from_secs(4), builder.output()).await {
+        Err(_) => {
+            warn!(label, "node runtime version probe timed out");
+            return Err(NodeRuntimeError::managed_invalid(format!(
+                "{label} version probe timed out"
+            )));
+        }
+        Ok(result) => result,
+    };
+    let output = match output {
         Ok(output) => output,
         Err(error) => {
             warn!(
@@ -901,6 +922,67 @@ mod tests {
             error.to_string().contains("not found"),
             "expected not-found error, got: {error}"
         );
+    }
+
+    #[tokio::test]
+    async fn packaged_npm_and_npx_are_resolved_without_starting_their_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut runtime = fake_managed_runtime(tmp.path());
+        let npm_root = tmp.path().join("node_modules/npm");
+        fs::create_dir_all(npm_root.join("bin")).unwrap();
+        for name in ["npm", "npx"] {
+            fs::write(npm_root.join(format!("bin/{name}-cli.js")), "process.exit(1)").unwrap();
+        }
+        runtime.npm_path = runtime.node_path.clone();
+        runtime.npx_path = runtime.node_path.clone();
+        runtime.npm_args_prefix = vec![npm_root.join("bin/npm-cli.js").into_os_string()];
+        runtime.npx_args_prefix = vec![npm_root.join("bin/npx-cli.js").into_os_string()];
+        let result = validate_runtime(runtime, None).await;
+        assert!(
+            result.is_ok(),
+            "packaged CLI startup must not block Node tools: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn version_probe_does_not_block_agent_build_on_a_stalled_cli() {
+        #[cfg(windows)]
+        let cli = {
+            let node = crate::resolve_command_path("node").expect("Node.js for Windows runtime tests");
+            let mut cli = ResolvedCommand::plain(node);
+            cli.args_prefix = ["-e", "setInterval(() => {}, 60000)", "--"].map(Into::into).to_vec();
+            cli
+        };
+        #[cfg(unix)]
+        let cli = {
+            let mut cli = ResolvedCommand::plain(PathBuf::from("/bin/sh"));
+            cli.args_prefix = ["-c", "exec sleep 60"].map(Into::into).to_vec();
+            cli
+        };
+        let result = tokio::time::timeout(Duration::from_secs(8), command_version_once(cli, "npm")).await;
+        let err = result
+            .expect("version probe must finish within its own deadline")
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn cached_node_does_not_run_package_manager_probes_on_every_tool() {
+        let _guard = test_managed_runtime_cache_lock().lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = fake_managed_runtime(tmp.path());
+        let marker = tmp.path().join("probe.log");
+        let script = if cfg!(windows) {
+            format!("@echo off\r\necho probe>>\"{}\"\r\necho 11.6.1\r\n", marker.display())
+        } else {
+            format!("#!/bin/sh\necho probe >> '{}'\necho 11.6.1\n", marker.display())
+        };
+        write_executable(&runtime.npm_path, &script);
+        *managed_runtime_cache().lock().await = Some(runtime.clone());
+        let cached = cached_managed_runtime_unreported().await;
+        *managed_runtime_cache().lock().await = None;
+        assert!(cached.is_some());
+        assert!(!marker.exists(), "a cache hit must not spawn npm");
     }
 
     #[tokio::test]

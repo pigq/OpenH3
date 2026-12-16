@@ -15,6 +15,27 @@ async fn serve_catalog(server: &MockServer, response: ResponseTemplate) {
 }
 
 #[tokio::test]
+async fn image_catalog_negotiation_is_limited_to_the_account_model_list() {
+    let (server, _, svc, owner) = connected().await;
+    let mut entry = model("opaque-vision", "Responses");
+    entry["input_capabilities"] = json!(["text", "image"]);
+    serve_catalog(&server, ok(catalog(vec![entry]))).await;
+    svc.models(&owner).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let catalogs = requests
+        .iter()
+        .filter(|r| r.method == "GET" && r.url.path() == "/api/openh3/models")
+        .count();
+    assert_eq!(catalogs, 1);
+    for request in requests {
+        let offered = request.headers.get("x-openh3-image-input").map(|v| v.as_bytes());
+        let expected =
+            (request.method == "GET" && request.url.path() == "/api/openh3/models").then_some(b"1".as_slice());
+        assert_eq!(offered, expected);
+    }
+}
+
+#[tokio::test]
 async fn image_admission_follows_verified_grant_without_transport_or_model_name_inference() {
     let (server, db, svc, owner) = connected().await;
     let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;

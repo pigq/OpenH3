@@ -60,6 +60,10 @@ impl Gateway {
             .join(&format!("api/openh3/{path}"))
             .map_err(|_| Error::Protocol)?;
         let mut request = self.client.request(method, url);
+        if path == "models" {
+            // Older clients can only deserialize the original text-only catalog.
+            request = request.header("X-OpenH3-Image-Input", "1");
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
