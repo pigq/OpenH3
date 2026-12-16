@@ -1,9 +1,9 @@
 use super::validation::*;
 use super::*;
-use openh3_db::SaveCloudCatalog;
+use openh3_db::{CloudAccountModelAdmission, CloudAccountModelCapabilities, SaveCloudCatalog};
 
 impl Stored {
-    fn catalog<'a>(&'a self, models: &'a [(String, String, bool)]) -> SaveCloudCatalog<'a> {
+    fn catalog<'a>(&'a self, models: &'a [CloudAccountModelAdmission]) -> SaveCloudCatalog<'a> {
         SaveCloudCatalog {
             owner: &self.owner,
             issuer: &self.issuer,
@@ -105,7 +105,12 @@ impl CloudAccountService {
             .models
             .iter()
             .filter(|m| m.selection_unavailable_reason.is_none())
-            .map(|m| (m.model_id.clone(), m.protocol.clone(), m.supports_tools))
+            .map(|m| CloudAccountModelAdmission {
+                model_id: m.model_id.clone(),
+                protocol: m.protocol.clone(),
+                supports_tools: m.supports_tools,
+                input_capabilities: m.input_capabilities.clone(),
+            })
             .collect();
         self.repo.replace_catalog(s.catalog(&selections)).await?;
         self.check_generation(owner, s.generation).await?;
@@ -113,17 +118,47 @@ impl CloudAccountService {
     }
     /// Called for each reused managed invocation, using the model and protocol
     /// already immutably bound to that engine. Never polls the gateway.
-    pub async fn authorize_model(&self, owner: &str, provider: &str, model: &str, protocol: &str) -> Result<bool> {
+    async fn authorized_model_capabilities(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        protocol: &str,
+    ) -> Result<CloudAccountModelCapabilities> {
         let s = self.connected(owner).await?;
         if s.provider_id != provider {
             return Err(Error::Conflict);
         }
-        let tools = self
+        let capabilities = self
             .repo
-            .model_tools(s.catalog(&[]), model, protocol)
+            .model_capabilities(s.catalog(&[]), model, protocol)
             .await?
             .ok_or(Error::Policy)?;
         self.check_generation(owner, s.generation).await?;
-        Ok(tools)
+        Ok(capabilities)
+    }
+    pub async fn authorize_model(&self, owner: &str, provider: &str, model: &str, protocol: &str) -> Result<bool> {
+        Ok(self
+            .authorized_model_capabilities(owner, provider, model, protocol)
+            .await?
+            .supports_tools)
+    }
+    pub async fn authorize_input(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        protocol: &str,
+        input: &str,
+    ) -> Result<bool> {
+        let capabilities = self
+            .authorized_model_capabilities(owner, provider, model, protocol)
+            .await?;
+        match input {
+            "image" => Ok(capabilities.image_input),
+            "audio" if protocol == "Responses" => Ok(capabilities.audio_input),
+            "audio" => Ok(false),
+            _ => Err(Error::Input),
+        }
     }
 }

@@ -104,6 +104,9 @@ fn project_input(messages: &[Message], compat: &ProviderCompat) -> Vec<Value> {
 }
 
 fn project_provider_items(message: &Message, input: &mut Vec<Value>) {
+    if message.role != Role::Assistant {
+        return;
+    }
     for block in &message.content {
         if let ContentBlock::ProviderItem { provider, item } = block
             && provider == PROVIDER_ITEM_OWNER
@@ -161,6 +164,12 @@ fn project_user_message(
                     "call_id": tool_use_id,
                     "output": output
                 }));
+            }
+            ContentBlock::ProviderItem { provider, item }
+                if provider == PROVIDER_ITEM_OWNER
+                    && item.get("type").and_then(Value::as_str) == Some("input_audio") =>
+            {
+                content.push(item.clone());
             }
             ContentBlock::ToolUse { .. } | ContentBlock::Thinking { .. } | ContentBlock::ProviderItem { .. } => {}
         }

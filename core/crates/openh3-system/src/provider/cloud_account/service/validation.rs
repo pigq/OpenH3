@@ -215,7 +215,7 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
         m.selection_unavailable_reason = if counts[&m.model_id] > 1 {
             Some("ambiguous_model_protocol")
         } else if m.purpose != "text"
-            || m.input_capabilities != ["text"]
+            || !m.input_capabilities.iter().any(|capability| capability == "text")
             || !matches!(m.protocol.as_str(), "ChatCompletions" | "Responses")
             || m.context_limit <= 0
             || m.max_output_tokens == 0

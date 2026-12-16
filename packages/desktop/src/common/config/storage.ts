@@ -527,11 +527,13 @@ export type ModelCapability = {
 export type ModelOpenAiApiMode = 'chat_completions' | 'responses';
 
 export type ModelImageInputCapability = 'supported' | 'unsupported';
+export type ModelAudioInputCapability = 'supported' | 'unsupported';
 
 export type ModelSettings = {
   /** Service-owned verification for official managed selections. */
   supports_tools?: boolean;
   image_input?: ModelImageInputCapability;
+  audio_input?: ModelAudioInputCapability;
   openai_api_mode?: ModelOpenAiApiMode;
 };
 

@@ -28,8 +28,18 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
     .await
     .unwrap();
     let models = vec![
-        ("actual-id".into(), "Responses".into(), true),
-        ("gpt-4o".into(), "ChatCompletions".into(), false),
+        CloudAccountModelAdmission {
+            model_id: "actual-id".into(),
+            protocol: "Responses".into(),
+            supports_tools: true,
+            input_capabilities: vec!["text".into(), "image".into(), "audio".into()],
+        },
+        CloudAccountModelAdmission {
+            model_id: "gpt-4o".into(),
+            protocol: "ChatCompletions".into(),
+            supports_tools: false,
+            input_capabilities: vec!["text".into()],
+        },
     ];
     let input = || SaveCloudCatalog {
         owner: &owner,
@@ -46,8 +56,11 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         .unwrap();
     let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
     assert_eq!(settings["actual-id"]["supports_tools"], true);
+    assert_eq!(settings["actual-id"]["image_input"], "supported");
+    assert_eq!(settings["actual-id"]["audio_input"], "supported");
     assert_eq!(settings["gpt-4o"]["supports_tools"], false);
     assert_eq!(settings["gpt-4o"]["image_input"], "unsupported");
+    assert_eq!(settings["gpt-4o"]["audio_input"], "unsupported");
     for wrong in [
         SaveCloudCatalog {
             owner: "other",
@@ -76,8 +89,18 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         ));
     }
     let duplicates = vec![
-        ("same".into(), "Responses".into(), true),
-        ("same".into(), "ChatCompletions".into(), false),
+        CloudAccountModelAdmission {
+            model_id: "same".into(),
+            protocol: "Responses".into(),
+            supports_tools: true,
+            input_capabilities: vec!["text".into()],
+        },
+        CloudAccountModelAdmission {
+            model_id: "same".into(),
+            protocol: "ChatCompletions".into(),
+            supports_tools: false,
+            input_capabilities: vec!["text".into()],
+        },
     ];
     assert!(matches!(
         repo.replace_catalog(SaveCloudCatalog {
@@ -90,6 +113,16 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
     assert_eq!(
         repo.model_tools(input(), "actual-id", "Responses").await.unwrap(),
         Some(true)
+    );
+    assert_eq!(
+        repo.model_capabilities(input(), "actual-id", "Responses")
+            .await
+            .unwrap(),
+        Some(CloudAccountModelCapabilities {
+            supports_tools: true,
+            image_input: true,
+            audio_input: true,
+        })
     );
     assert_eq!(
         repo.model_tools(input(), "gpt-4o", "ChatCompletions").await.unwrap(),

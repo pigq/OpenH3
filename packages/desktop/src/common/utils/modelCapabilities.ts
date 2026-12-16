@@ -81,14 +81,18 @@ export const updateModelSettings = (
   const next = { ...current };
 
   for (const modelId of modelIds) {
-    if (imageInput === 'auto' && openAiApiMode === 'auto') {
+    const existing = current?.[modelId];
+    const settings: ModelSettings = {
+      ...(existing?.supports_tools === undefined ? {} : { supports_tools: existing.supports_tools }),
+      ...(existing?.audio_input === undefined ? {} : { audio_input: existing.audio_input }),
+    };
+    if (imageInput !== 'auto') settings.image_input = imageInput;
+    if (openAiApiMode !== 'auto') settings.openai_api_mode = openAiApiMode;
+
+    if (Object.keys(settings).length === 0) {
       delete next[modelId];
       continue;
     }
-
-    const settings: ModelSettings = {};
-    if (imageInput !== 'auto') settings.image_input = imageInput;
-    if (openAiApiMode !== 'auto') settings.openai_api_mode = openAiApiMode;
     next[modelId] = settings;
   }
 

@@ -45,6 +45,14 @@ pub enum ModelImageInputCapability {
     Unsupported,
 }
 
+/// Explicit audio-input support configured for one model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelAudioInputCapability {
+    Supported,
+    Unsupported,
+}
+
 /// User-configured overrides for one model.
 ///
 /// Missing values retain automatic capability and protocol resolution.
@@ -55,6 +63,9 @@ pub struct ModelSettings {
     pub supports_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input: Option<ModelImageInputCapability>,
+    /// Service-owned verification for managed account models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input: Option<ModelAudioInputCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_api_mode: Option<ModelOpenAiApiMode>,
 }

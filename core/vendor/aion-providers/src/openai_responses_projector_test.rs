@@ -139,4 +139,33 @@ mod tests {
 
         assert_eq!(body["input"], json!([]));
     }
+
+    #[test]
+    fn projects_native_audio_inside_its_user_message() {
+        let audio = json!({
+            "type": "input_audio",
+            "audio_url": "data:audio/wav;base64,UklGRg=="
+        });
+        let messages = vec![Message::new(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "Summarize this recording".to_string(),
+                },
+                ContentBlock::ProviderItem {
+                    provider: PROVIDER_ITEM_OWNER.to_string(),
+                    item: audio.clone(),
+                },
+            ],
+        )];
+
+        let body =
+            OpenAiResponsesProjector::project(&request(messages, Vec::new()), &ProviderCompat::openai_defaults())
+                .expect("Responses body should project");
+
+        assert_eq!(body["input"].as_array().unwrap().len(), 1);
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["input"][0]["content"][1], audio);
+    }
 }

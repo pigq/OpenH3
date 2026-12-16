@@ -50,6 +50,14 @@ impl ICloudAccountRepository for RepositoryBarrier {
     ) -> std::result::Result<Option<bool>, DbError> {
         self.inner.model_tools(p, model, protocol).await
     }
+    async fn model_capabilities(
+        &self,
+        p: openh3_db::SaveCloudCatalog<'_>,
+        model: &str,
+        protocol: &str,
+    ) -> std::result::Result<Option<openh3_db::CloudAccountModelCapabilities>, DbError> {
+        self.inner.model_capabilities(p, model, protocol).await
+    }
     async fn load(&self, owner: &str, issuer: &str) -> std::result::Result<Option<CloudAccountRow>, DbError> {
         let row = self.inner.load(owner, issuer).await?;
         self.pause(LOAD_SNAPSHOT).await;

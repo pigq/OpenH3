@@ -8,6 +8,72 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[test]
+fn managed_media_urls_respect_the_account_gateway_request_budget() {
+    let mime = "audio/wav";
+    let prefix_len = format!("data:{mime};base64,").len();
+    let max_file_bytes = max_managed_data_url_file_bytes(mime, MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+    let encoded_len = prefix_len + max_file_bytes.div_ceil(3) * 4;
+    assert!(encoded_len <= MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+    assert!(prefix_len + (max_file_bytes + 1).div_ceil(3) * 4 > MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+
+    let mut total = MAX_MANAGED_MEDIA_DATA_URL_BYTES - 8;
+    reserve_managed_media_bytes(&mut total, 8).unwrap();
+    assert_eq!(total, MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+    assert!(matches!(
+        reserve_managed_media_bytes(&mut total, 1),
+        Err(ProviderError::Api { status: 413, .. })
+    ));
+}
+
+#[tokio::test]
+async fn oversized_managed_audio_is_rejected_before_gateway_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("recording.wav");
+    std::fs::File::create(&audio)
+        .unwrap()
+        .set_len(max_managed_data_url_file_bytes("audio/wav", MAX_MANAGED_MEDIA_DATA_URL_BYTES) as u64 + 1)
+        .unwrap();
+    let resolver = Arc::new(Resolver {
+        endpoint: "http://127.0.0.1:1".into(),
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let provider = ManagedProvider::bind(
+        resolver.clone(),
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    let request = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![aion_types::message::Message::new(
+            aion_types::message::Role::User,
+            vec![ContentBlock::ProviderItem {
+                provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: json!({
+                    "type": crate::types::MANAGED_AUDIO_REFERENCE_TYPE,
+                    "path": audio.to_string_lossy(),
+                }),
+            }],
+        )],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+
+    assert!(matches!(
+        provider.stream(&request).await,
+        Err(ProviderError::Api { status: 413, .. })
+    ));
+    assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 0);
+}
+
 #[path = "children_test.rs"]
 mod children_test;
 
@@ -141,6 +207,16 @@ impl ManagedCredentialResolver for Resolver {
             format!("synthetic-actor-{index}"),
         ))
     }
+    async fn supports_input(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: OpenAiApiMode,
+        _: ManagedInputCapability,
+    ) -> Result<bool, ProviderError> {
+        Ok(true)
+    }
 }
 
 fn config(dir: &std::path::Path, mode: OpenAiApiMode) -> AionrsResolvedConfig {
@@ -166,6 +242,134 @@ fn config(dir: &std::path::Path, mode: OpenAiApiMode) -> AionrsResolvedConfig {
         bedrock_config: None,
         runtime_env: vec![],
         prompt_dump_dir: None,
+    }
+}
+
+#[tokio::test]
+async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
+    use axum::{Json, Router, routing::post};
+
+    for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("reference.png");
+        let audio = dir.path().join("recording.wav");
+        std::fs::write(&image, b"synthetic image bytes").unwrap();
+        std::fs::write(&audio, b"synthetic audio bytes").unwrap();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            "/{*path}",
+            post({
+                let requests = requests.clone();
+                move |Json(body): Json<Value>| {
+                    requests.lock().unwrap().push(body);
+                    async move {
+                        (
+                            [("content-type", "text/event-stream")],
+                            format!("{}{}", text(mode, "OK"), done(mode)),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let resolver = Arc::new(Resolver {
+            endpoint,
+            lifetime: watch::channel(false).0,
+            resolutions: AtomicUsize::new(0),
+        });
+        let provider = ManagedProvider::bind(
+            resolver,
+            "owner".into(),
+            "original-provider".into(),
+            "test-model".into(),
+            mode,
+        )
+        .await
+        .unwrap();
+        let mut cfg = config(dir.path(), mode);
+        cfg.compat_overrides.image_input = Some(aion_types::message::ImageInputCapability::Supported);
+        cfg.compat_overrides.audio_input = Some(openh3_api_types::ModelAudioInputCapability::Supported);
+        let manager = AionrsAgentManager::new_with_managed_provider(
+            "native-media".into(),
+            dir.path().to_string_lossy().into(),
+            cfg,
+            None,
+            vec![],
+            Some(provider),
+        )
+        .await
+        .unwrap();
+        manager
+            .send_message(SendMessageData {
+                content: "Describe this picture and recording".into(),
+                files: vec![
+                    image.to_string_lossy().into_owned(),
+                    audio.to_string_lossy().into_owned(),
+                ],
+                ..message()
+            })
+            .await
+            .unwrap();
+
+        let requests = requests.lock().unwrap();
+        let body = &requests[0];
+        let serialized = body.to_string();
+        assert!(serialized.contains("data:image/png;base64,"), "mode={mode:?}");
+        if mode == OpenAiApiMode::Responses {
+            assert!(serialized.contains("data:audio/wav;base64,"));
+            let content = body["input"][0]["content"].as_array().unwrap();
+            assert_eq!(content[0]["type"], "input_text");
+            assert_eq!(content[1]["type"], "input_image");
+            assert_eq!(content[2]["type"], "input_audio");
+        } else {
+            assert!(!serialized.contains("data:audio/wav;base64,"));
+        }
+        drop(requests);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn managed_media_is_rejected_when_the_verified_catalog_does_not_grant_it() {
+    let resolver = Arc::new(BlockedResolver {
+        lifetime: watch::channel(false).0,
+        entered: tokio::sync::Notify::new(),
+    });
+    let provider = ManagedProvider::bind(
+        resolver,
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    for (media_type, path) in [
+        (crate::types::MANAGED_IMAGE_REFERENCE_TYPE, "C:/workspace/image.png"),
+        (crate::types::MANAGED_AUDIO_REFERENCE_TYPE, "C:/workspace/audio.wav"),
+    ] {
+        let request = LlmRequest {
+            model: "test-model".into(),
+            system: String::new(),
+            messages: vec![aion_types::message::Message::new(
+                aion_types::message::Role::User,
+                vec![ContentBlock::ProviderItem {
+                    provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                    item: json!({"type":media_type,"path":path}),
+                }],
+            )],
+            tools: vec![],
+            max_tokens: None,
+            thinking: None,
+            reasoning_effort: None,
+        };
+
+        assert!(matches!(
+            provider.stream(&request).await,
+            Err(ProviderError::Api { status: 403, .. })
+        ));
     }
 }
 fn message() -> SendMessageData {
