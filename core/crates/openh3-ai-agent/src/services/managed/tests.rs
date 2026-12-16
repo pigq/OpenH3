@@ -8,6 +8,72 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[test]
+fn managed_media_urls_respect_the_account_gateway_request_budget() {
+    let mime = "audio/wav";
+    let prefix_len = format!("data:{mime};base64,").len();
+    let max_file_bytes = max_managed_data_url_file_bytes(mime, MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+    let encoded_len = prefix_len + max_file_bytes.div_ceil(3) * 4;
+    assert!(encoded_len <= MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+    assert!(prefix_len + (max_file_bytes + 1).div_ceil(3) * 4 > MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+
+    let mut total = MAX_MANAGED_MEDIA_DATA_URL_BYTES - 8;
+    reserve_managed_media_bytes(&mut total, 8).unwrap();
+    assert_eq!(total, MAX_MANAGED_MEDIA_DATA_URL_BYTES);
+    assert!(matches!(
+        reserve_managed_media_bytes(&mut total, 1),
+        Err(ProviderError::Api { status: 413, .. })
+    ));
+}
+
+#[tokio::test]
+async fn oversized_managed_audio_is_rejected_before_gateway_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("recording.wav");
+    std::fs::File::create(&audio)
+        .unwrap()
+        .set_len(max_managed_data_url_file_bytes("audio/wav", MAX_MANAGED_MEDIA_DATA_URL_BYTES) as u64 + 1)
+        .unwrap();
+    let resolver = Arc::new(Resolver {
+        endpoint: "http://127.0.0.1:1".into(),
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let provider = ManagedProvider::bind(
+        resolver.clone(),
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    let request = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![aion_types::message::Message::new(
+            aion_types::message::Role::User,
+            vec![ContentBlock::ProviderItem {
+                provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: json!({
+                    "type": crate::types::MANAGED_AUDIO_REFERENCE_TYPE,
+                    "path": audio.to_string_lossy(),
+                }),
+            }],
+        )],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+
+    assert!(matches!(
+        provider.stream(&request).await,
+        Err(ProviderError::Api { status: 413, .. })
+    ));
+    assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 0);
+}
+
 #[path = "children_test.rs"]
 mod children_test;
 
@@ -280,29 +346,31 @@ async fn managed_media_is_rejected_when_the_verified_catalog_does_not_grant_it()
     )
     .await
     .unwrap();
-    let request = LlmRequest {
-        model: "test-model".into(),
-        system: String::new(),
-        messages: vec![aion_types::message::Message::new(
-            aion_types::message::Role::User,
-            vec![ContentBlock::ProviderItem {
-                provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
-                item: json!({
-                    "type": crate::types::MANAGED_IMAGE_REFERENCE_TYPE,
-                    "path": "C:/workspace/image.png",
-                }),
-            }],
-        )],
-        tools: vec![],
-        max_tokens: None,
-        thinking: None,
-        reasoning_effort: None,
-    };
+    for (media_type, path) in [
+        (crate::types::MANAGED_IMAGE_REFERENCE_TYPE, "C:/workspace/image.png"),
+        (crate::types::MANAGED_AUDIO_REFERENCE_TYPE, "C:/workspace/audio.wav"),
+    ] {
+        let request = LlmRequest {
+            model: "test-model".into(),
+            system: String::new(),
+            messages: vec![aion_types::message::Message::new(
+                aion_types::message::Role::User,
+                vec![ContentBlock::ProviderItem {
+                    provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                    item: json!({"type":media_type,"path":path}),
+                }],
+            )],
+            tools: vec![],
+            max_tokens: None,
+            thinking: None,
+            reasoning_effort: None,
+        };
 
-    assert!(matches!(
-        provider.stream(&request).await,
-        Err(ProviderError::Api { status: 403, .. })
-    ));
+        assert!(matches!(
+            provider.stream(&request).await,
+            Err(ProviderError::Api { status: 403, .. })
+        ));
+    }
 }
 fn message() -> SendMessageData {
     SendMessageData {

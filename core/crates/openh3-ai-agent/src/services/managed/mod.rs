@@ -11,8 +11,9 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 
 const OPENAI_RESPONSES_ITEM_OWNER: &str = "openai_responses";
-const MAX_MANAGED_AUDIO_DATA_URL_BYTES: usize = 50 * 1024 * 1024;
-const MAX_MANAGED_AUDIO_CONTEXT_BYTES: u64 = 64 * 1024 * 1024;
+// The account gateway caps a JSON request at 32 MiB. Keep encoded media below
+// that limit and leave room for the conversation, tools, and request metadata.
+const MAX_MANAGED_MEDIA_DATA_URL_BYTES: usize = 28 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagedInputCapability {
@@ -354,6 +355,7 @@ fn request_input_capabilities(request: &LlmRequest) -> (bool, bool) {
 }
 
 async fn materialize_managed_media(request: &LlmRequest) -> Result<Option<LlmRequest>, ProviderError> {
+    let mut media_bytes = managed_media_data_url_bytes(request)?;
     let has_managed_media = request.messages.iter().any(|message| {
         message.content.iter().any(|block| {
             matches!(
@@ -369,7 +371,6 @@ async fn materialize_managed_media(request: &LlmRequest) -> Result<Option<LlmReq
 
     let mut materialized = request.clone();
     let mut changed = false;
-    let mut total_audio_bytes = 0_u64;
     for message in &mut materialized.messages {
         for block in &mut message.content {
             let ContentBlock::ProviderItem { provider, item } = block else {
@@ -396,13 +397,17 @@ async fn materialize_managed_media(request: &LlmRequest) -> Result<Option<LlmReq
                     else {
                         return Err(managed_media_request_error());
                     };
-                    let bytes = read_managed_media(path, crate::types::MAX_MANAGED_IMAGE_BYTES as usize).await?;
+                    let remaining_media_bytes = MAX_MANAGED_MEDIA_DATA_URL_BYTES - media_bytes;
+                    let max_file_bytes = max_managed_data_url_file_bytes(mime, remaining_media_bytes)
+                        .min(crate::types::MAX_MANAGED_IMAGE_BYTES as usize);
+                    let bytes = read_managed_media(path, max_file_bytes).await?;
                     let image_url = ImageUrl {
                         url: format!(
                             "data:{mime};base64,{}",
                             base64::engine::general_purpose::STANDARD.encode(bytes)
                         ),
                     };
+                    reserve_managed_media_bytes(&mut media_bytes, image_url.url.len())?;
                     *block = ContentBlock::Image { image_url };
                     changed = true;
                 }
@@ -410,19 +415,14 @@ async fn materialize_managed_media(request: &LlmRequest) -> Result<Option<LlmReq
                     let Some(mime) = audio_mime_for_path(path) else {
                         return Err(managed_media_request_error());
                     };
-                    let max_file_bytes = max_audio_file_bytes(mime);
+                    let remaining_media_bytes = MAX_MANAGED_MEDIA_DATA_URL_BYTES - media_bytes;
+                    let max_file_bytes = max_managed_data_url_file_bytes(mime, remaining_media_bytes);
                     let bytes = read_managed_media(path, max_file_bytes).await?;
-                    total_audio_bytes = total_audio_bytes.saturating_add(bytes.len() as u64);
-                    if total_audio_bytes > MAX_MANAGED_AUDIO_CONTEXT_BYTES {
-                        return Err(managed_media_request_error());
-                    }
                     let audio_url = format!(
                         "data:{mime};base64,{}",
                         base64::engine::general_purpose::STANDARD.encode(bytes)
                     );
-                    if audio_url.len() > MAX_MANAGED_AUDIO_DATA_URL_BYTES {
-                        return Err(managed_media_request_error());
-                    }
+                    reserve_managed_media_bytes(&mut media_bytes, audio_url.len())?;
                     *block = ContentBlock::ProviderItem {
                         provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
                         item: serde_json::json!({"type":"input_audio","audio_url":audio_url}),
@@ -436,6 +436,34 @@ async fn materialize_managed_media(request: &LlmRequest) -> Result<Option<LlmReq
     Ok(changed.then_some(materialized))
 }
 
+fn managed_media_data_url_bytes(request: &LlmRequest) -> Result<usize, ProviderError> {
+    let mut total = 0;
+    for block in request.messages.iter().flat_map(|message| &message.content) {
+        let data_url = match block {
+            ContentBlock::Image { image_url } => Some(image_url.url.as_str()),
+            ContentBlock::ProviderItem { provider, item }
+                if provider == OPENAI_RESPONSES_ITEM_OWNER
+                    && item.get("type").and_then(serde_json::Value::as_str) == Some("input_audio") =>
+            {
+                item.get("audio_url").and_then(serde_json::Value::as_str)
+            }
+            _ => None,
+        };
+        if let Some(data_url) = data_url.filter(|value| value.starts_with("data:")) {
+            reserve_managed_media_bytes(&mut total, data_url.len())?;
+        }
+    }
+    Ok(total)
+}
+
+fn reserve_managed_media_bytes(total: &mut usize, bytes: usize) -> Result<(), ProviderError> {
+    *total = total
+        .checked_add(bytes)
+        .filter(|total| *total <= MAX_MANAGED_MEDIA_DATA_URL_BYTES)
+        .ok_or_else(managed_media_too_large_error)?;
+    Ok(())
+}
+
 async fn read_managed_media(path: &str, max_bytes: usize) -> Result<Vec<u8>, ProviderError> {
     let path = Path::new(path);
     if !path.is_absolute() {
@@ -445,8 +473,11 @@ async fn read_managed_media(path: &str, max_bytes: usize) -> Result<Vec<u8>, Pro
         .await
         .map_err(|_| managed_media_request_error())?;
     let metadata = file.metadata().await.map_err(|_| managed_media_request_error())?;
-    if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+    if !metadata.is_file() {
         return Err(managed_media_request_error());
+    }
+    if metadata.len() > max_bytes as u64 {
+        return Err(managed_media_too_large_error());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(max_bytes as u64 + 1)
@@ -454,7 +485,7 @@ async fn read_managed_media(path: &str, max_bytes: usize) -> Result<Vec<u8>, Pro
         .await
         .map_err(|_| managed_media_request_error())?;
     if bytes.len() > max_bytes {
-        return Err(managed_media_request_error());
+        return Err(managed_media_too_large_error());
     }
     Ok(bytes)
 }
@@ -476,14 +507,21 @@ fn audio_mime_for_path(path: &str) -> Option<&'static str> {
     }
 }
 
-fn max_audio_file_bytes(mime: &str) -> usize {
+fn max_managed_data_url_file_bytes(mime: &str, data_url_budget_bytes: usize) -> usize {
     let prefix_bytes = format!("data:{mime};base64,").len();
-    ((MAX_MANAGED_AUDIO_DATA_URL_BYTES - prefix_bytes) / 4) * 3
+    ((data_url_budget_bytes.saturating_sub(prefix_bytes)) / 4) * 3
 }
 
 fn managed_media_request_error() -> ProviderError {
     ProviderError::Api {
         status: 400,
+        message: "Managed provider request failed".into(),
+    }
+}
+
+fn managed_media_too_large_error() -> ProviderError {
+    ProviderError::Api {
+        status: 413,
         message: "Managed provider request failed".into(),
     }
 }
