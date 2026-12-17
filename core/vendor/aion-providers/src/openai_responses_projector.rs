@@ -12,7 +12,11 @@ use crate::projector::{ProjectionError, ResolvedToolWireShape, WireProvider, pre
 pub(crate) struct OpenAiResponsesProjector;
 
 impl OpenAiResponsesProjector {
-    pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
+    pub(crate) fn project(
+        request: &LlmRequest,
+        compat: &ProviderCompat,
+        managed_account: bool,
+    ) -> Result<Value, ProjectionError> {
         let max_tokens = request
             .max_tokens
             .or_else(|| compat.default_max_tokens_for_model(&request.model));
@@ -31,7 +35,7 @@ impl OpenAiResponsesProjector {
             body["max_output_tokens"] = json!(max_tokens);
         }
 
-        let has_video_read = request.tools.iter().any(|tool| tool.name == "video_read");
+        let has_video_read = managed_account && request.tools.iter().any(|tool| tool.name == "video_read");
         let mut tool_count = 0;
         if (!request.tools.is_empty() && compat.emit_tools()) || has_video_read {
             let mut tools = project_tools(&request.tools, ResolvedToolWireShape::OpenAiFunction)

@@ -500,6 +500,8 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
                             "type": "video_read_call",
                             "execution": "client",
                             "call_id": "read-call",
+                            "status": "completed",
+                            "compression": 0.05,
                             "video_id": video_id,
                             "start_seconds": 0.0,
                             "end_seconds": 1.0,
@@ -617,6 +619,14 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
     let mut events = provider.stream(&request).await.unwrap();
     let mut final_usage = None;
     while let Some(event) = events.recv().await {
+        if let LlmEvent::ProviderItem { item, .. } = &event {
+            assert!(
+                !item
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("video_"))
+            );
+        }
         if let LlmEvent::Done { usage, .. } = event {
             final_usage = Some(usage);
             break;
@@ -633,6 +643,11 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["store"], false);
     assert_eq!(requests[1]["store"], false);
+    assert_eq!(requests[1]["input"][0], requests[0]["input"][0]);
+    assert_eq!(requests[1]["input"][3]["compression"], 0.05);
+    assert_eq!(requests[1]["input"][2]["output"]["width"], 160);
+    assert_eq!(requests[1]["input"][2]["output"]["has_audio"], true);
+    assert_eq!(requests[1]["input"][4]["output"]["frames"].as_array().unwrap().len(), 2);
     server.abort();
 }
 

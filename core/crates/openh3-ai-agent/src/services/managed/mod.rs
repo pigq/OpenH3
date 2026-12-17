@@ -455,7 +455,6 @@ async fn forward_managed_stream(
                 .await;
             return;
         }
-        let mut continuation_items = Vec::with_capacity(video_calls.len() * 2);
         for call in video_calls {
             let output = match call.get("type").and_then(Value::as_str) {
                 Some("video_metadata_call") => {
@@ -510,23 +509,9 @@ async fn forward_managed_stream(
                 provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
                 item: output.clone(),
             });
-            continuation_items.push(call);
-            continuation_items.push(output);
         }
         if !assistant_content.is_empty() {
             request.messages.push(Message::new(Role::Assistant, assistant_content));
-        }
-        for item in continuation_items {
-            if tx
-                .send(LlmEvent::ProviderItem {
-                    provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
-                    item,
-                })
-                .await
-                .is_err()
-            {
-                return;
-            }
         }
         video_rounds += 1;
     }

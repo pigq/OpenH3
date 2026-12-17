@@ -41,9 +41,12 @@ mod tests {
             }],
         )];
 
-        let body =
-            OpenAiResponsesProjector::project(&request(messages, vec![tool()]), &ProviderCompat::openai_defaults())
-                .expect("Responses body should project");
+        let body = OpenAiResponsesProjector::project(
+            &request(messages, vec![tool()]),
+            &ProviderCompat::openai_defaults(),
+            false,
+        )
+        .expect("Responses body should project");
 
         assert_eq!(body["model"], "gpt-5.6-sol");
         assert_eq!(body["instructions"], "Be helpful");
@@ -111,9 +114,12 @@ mod tests {
             ),
         ];
 
-        let body =
-            OpenAiResponsesProjector::project(&request(messages, vec![tool()]), &ProviderCompat::openai_defaults())
-                .expect("Responses body should project");
+        let body = OpenAiResponsesProjector::project(
+            &request(messages, vec![tool()]),
+            &ProviderCompat::openai_defaults(),
+            false,
+        )
+        .expect("Responses body should project");
 
         assert_eq!(body["input"][0], reasoning);
         assert_eq!(body["input"][1], function_call);
@@ -133,9 +139,12 @@ mod tests {
             }],
         )];
 
-        let body =
-            OpenAiResponsesProjector::project(&request(messages, Vec::new()), &ProviderCompat::openai_defaults())
-                .expect("Responses body should project");
+        let body = OpenAiResponsesProjector::project(
+            &request(messages, Vec::new()),
+            &ProviderCompat::openai_defaults(),
+            false,
+        )
+        .expect("Responses body should project");
 
         assert_eq!(body["input"], json!([]));
     }
@@ -159,9 +168,12 @@ mod tests {
             ],
         )];
 
-        let body =
-            OpenAiResponsesProjector::project(&request(messages, Vec::new()), &ProviderCompat::openai_defaults())
-                .expect("Responses body should project");
+        let body = OpenAiResponsesProjector::project(
+            &request(messages, Vec::new()),
+            &ProviderCompat::openai_defaults(),
+            false,
+        )
+        .expect("Responses body should project");
 
         assert_eq!(body["input"].as_array().unwrap().len(), 1);
         assert_eq!(body["input"][0]["role"], "user");
@@ -255,9 +267,12 @@ mod tests {
             ),
         ];
 
-        let body =
-            OpenAiResponsesProjector::project(&request(messages, vec![video_tool]), &ProviderCompat::openai_defaults())
-                .expect("Responses body should project");
+        let body = OpenAiResponsesProjector::project(
+            &request(messages, vec![video_tool]),
+            &ProviderCompat::openai_defaults(),
+            true,
+        )
+        .expect("Responses body should project");
 
         assert_eq!(body["tools"], json!([{"type": "video_read", "execution": "client"}]));
         assert_eq!(
@@ -276,5 +291,21 @@ mod tests {
                 read_output
             ])
         );
+    }
+
+    #[test]
+    fn byok_video_read_tool_keeps_its_function_schema() {
+        let mut video_read = tool();
+        video_read.name = "video_read".into();
+
+        let body = OpenAiResponsesProjector::project(
+            &request(Vec::new(), vec![video_read]),
+            &ProviderCompat::openai_defaults(),
+            false,
+        )
+        .expect("BYOK Responses body should project");
+
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["name"], "video_read");
     }
 }
