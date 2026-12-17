@@ -64,10 +64,15 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                         }
                     }
                 } else {
-                    // Check if message has image content blocks
-                    let has_images = msg.content.iter().any(|b| matches!(b, ContentBlock::Image { .. }));
+                    // Check for native image, audio, or PDF/file content blocks.
+                    let has_multimodal = msg.content.iter().any(|b| {
+                        matches!(b, ContentBlock::Image { .. })
+                            || matches!(b, ContentBlock::ProviderItem { provider, item }
+                                if provider == "openai_responses"
+                                    && matches!(item.get("type").and_then(Value::as_str), Some("input_audio" | "input_file")))
+                    });
 
-                    if has_images {
+                    if has_multimodal {
                         // Build content as array of blocks for multimodal support
                         let mut content_array: Vec<Value> = Vec::new();
 
@@ -97,6 +102,30 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                                             "url": image_url.url
                                         }
                                     }));
+                                }
+                                ContentBlock::ProviderItem { provider, item }
+                                    if provider == "openai_responses"
+                                        && item.get("type").and_then(Value::as_str) == Some("input_file") =>
+                                {
+                                    let Some(file_data) = item.get("file_data").and_then(Value::as_str) else {
+                                        continue;
+                                    };
+                                    let filename = item.get("filename").and_then(Value::as_str).unwrap_or("attachment");
+                                    content_array.push(json!({
+                                        "type": "file",
+                                        "file": {
+                                            "filename": filename,
+                                            "file_data": file_data
+                                        }
+                                    }));
+                                }
+                                ContentBlock::ProviderItem { provider, item }
+                                    if provider == "openai_responses"
+                                        && item.get("type").and_then(Value::as_str) == Some("input_audio") =>
+                                {
+                                    if item.get("input_audio").is_some() {
+                                        content_array.push(item.clone());
+                                    }
                                 }
                                 _ => {} // Skip other block types for user messages
                             }

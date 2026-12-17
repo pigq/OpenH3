@@ -12,7 +12,11 @@ use crate::projector::{ProjectionError, ResolvedToolWireShape, WireProvider, pre
 pub(crate) struct OpenAiResponsesProjector;
 
 impl OpenAiResponsesProjector {
-    pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
+    pub(crate) fn project(
+        request: &LlmRequest,
+        compat: &ProviderCompat,
+        managed_account: bool,
+    ) -> Result<Value, ProjectionError> {
         let max_tokens = request
             .max_tokens
             .or_else(|| compat.default_max_tokens_for_model(&request.model));
@@ -31,12 +35,17 @@ impl OpenAiResponsesProjector {
             body["max_output_tokens"] = json!(max_tokens);
         }
 
+        let has_video_read = managed_account && request.tools.iter().any(|tool| tool.name == "video_read");
         let mut tool_count = 0;
-        if !request.tools.is_empty() && compat.emit_tools() {
-            let tools = project_tools(&request.tools, ResolvedToolWireShape::OpenAiFunction)
+        if (!request.tools.is_empty() && compat.emit_tools()) || has_video_read {
+            let mut tools = project_tools(&request.tools, ResolvedToolWireShape::OpenAiFunction)
                 .into_iter()
                 .filter_map(flatten_function_tool)
                 .collect::<Vec<_>>();
+            if has_video_read {
+                tools.retain(|tool| tool.get("name").and_then(Value::as_str) != Some("video_read"));
+                tools.push(json!({"type":"video_read","execution":"client"}));
+            }
             tool_count = tools.len();
             body["tools"] = json!(tools);
         } else if !request.tools.is_empty() {
@@ -168,6 +177,18 @@ fn project_user_message(
             ContentBlock::ProviderItem { provider, item }
                 if provider == PROVIDER_ITEM_OWNER
                     && item.get("type").and_then(Value::as_str) == Some("input_audio") =>
+            {
+                content.push(item.clone());
+            }
+            ContentBlock::ProviderItem { provider, item }
+                if provider == PROVIDER_ITEM_OWNER
+                    && item.get("type").and_then(Value::as_str) == Some("input_file") =>
+            {
+                content.push(item.clone());
+            }
+            ContentBlock::ProviderItem { provider, item }
+                if provider == PROVIDER_ITEM_OWNER
+                    && item.get("type").and_then(Value::as_str) == Some("input_video_reference") =>
             {
                 content.push(item.clone());
             }

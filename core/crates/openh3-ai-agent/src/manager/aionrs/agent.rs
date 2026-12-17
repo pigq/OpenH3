@@ -262,6 +262,22 @@ impl AionrsAgentManager {
                 audio: matches!(
                     config_extra.compat_overrides.audio_input,
                     Some(openh3_api_types::ModelAudioInputCapability::Supported)
+                ),
+                audio_wav_mp3_only: matches!(
+                    config_extra.compat_overrides.openai_api_mode,
+                    Some(aion_config::compat::OpenAiApiMode::ChatCompletions)
+                ),
+                file: matches!(
+                    config_extra.compat_overrides.file_input,
+                    Some(openh3_api_types::ModelFileInputCapability::Supported)
+                ),
+                file_pdf_only: matches!(
+                    config_extra.compat_overrides.openai_api_mode,
+                    Some(aion_config::compat::OpenAiApiMode::ChatCompletions)
+                ),
+                video: matches!(
+                    config_extra.compat_overrides.video_input,
+                    Some(openh3_api_types::ModelVideoInputCapability::Supported)
                 ) && matches!(
                     config_extra.compat_overrides.openai_api_mode,
                     Some(aion_config::compat::OpenAiApiMode::Responses)

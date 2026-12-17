@@ -254,8 +254,8 @@ impl ProviderTransport {
                     Ok((body, OpenAiProjector::resolved_tool_wire_shape(compat)))
                 }
                 OpenAiApiMode::Responses => {
-                    let body =
-                        OpenAiResponsesProjector::project(request, compat).map_err(projection_to_provider_error)?;
+                    let body = OpenAiResponsesProjector::project(request, compat, self.is_managed())
+                        .map_err(projection_to_provider_error)?;
                     Ok((body, ResolvedToolWireShape::OpenAiFunction))
                 }
             },

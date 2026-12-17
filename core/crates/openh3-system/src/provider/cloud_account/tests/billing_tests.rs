@@ -42,7 +42,7 @@ async fn catalog_keeps_verified_native_media_capabilities_in_the_exact_model_gra
         .respond_with(ok(catalog(vec![
             model_with_inputs("image-model", "ChatCompletions", &["text", "image"]),
             model_with_inputs("audio-model", "Responses", &["text", "audio"]),
-            model_with_inputs("chat-audio", "ChatCompletions", &["text", "audio"]),
+            model_with_inputs("chat-audio", "ChatCompletions", &["text", "audio", "file"]),
         ])))
         .mount(&server)
         .await;
@@ -71,7 +71,11 @@ async fn catalog_keeps_verified_native_media_capabilities_in_the_exact_model_gra
     );
     assert_eq!(
         serde_json::from_str::<Value>(&settings).unwrap()["chat-audio"]["audio_input"],
-        "unsupported"
+        "supported"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&settings).unwrap()["chat-audio"]["file_input"],
+        "supported"
     );
     assert!(
         svc.authorize_input(&owner, &stored.provider_id, "image-model", "ChatCompletions", "image")
@@ -84,7 +88,12 @@ async fn catalog_keeps_verified_native_media_capabilities_in_the_exact_model_gra
             .unwrap()
     );
     assert!(
-        !svc.authorize_input(&owner, &stored.provider_id, "chat-audio", "ChatCompletions", "audio")
+        svc.authorize_input(&owner, &stored.provider_id, "chat-audio", "ChatCompletions", "audio")
+            .await
+            .unwrap()
+    );
+    assert!(
+        svc.authorize_input(&owner, &stored.provider_id, "chat-audio", "ChatCompletions", "file")
             .await
             .unwrap()
     );

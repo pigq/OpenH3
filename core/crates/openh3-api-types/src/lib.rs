@@ -181,10 +181,10 @@ pub use project::{
 pub use provider::{
     BedrockAuthMethod, BedrockConfig, CreateProviderRequest, DetectProtocolRequest, DetectionSuggestion,
     FetchModelsAnonymousRequest, FetchModelsRequest, FetchModelsResponse, HealthStatus, KeyTestResult,
-    ModelAudioInputCapability, ModelCapability, ModelHealthStatus, ModelImageInputCapability, ModelInfo,
-    ModelOpenAiApiMode, ModelSettings, ModelType, MultiKeyResult, ProtocolDetectionResponse,
-    ProviderHealthCheckErrorKind, ProviderHealthCheckRequest, ProviderHealthCheckResponse, ProviderResponse,
-    SuggestionType, UpdateProviderRequest,
+    ModelAudioInputCapability, ModelCapability, ModelFileInputCapability, ModelHealthStatus, ModelImageInputCapability,
+    ModelInfo, ModelOpenAiApiMode, ModelSettings, ModelType, ModelVideoInputCapability, MultiKeyResult,
+    ProtocolDetectionResponse, ProviderHealthCheckErrorKind, ProviderHealthCheckRequest, ProviderHealthCheckResponse,
+    ProviderResponse, SuggestionType, UpdateProviderRequest,
 };
 pub use remote_agent::{
     CreateRemoteAgentRequest, HandshakeResponse, RemoteAgentListItem, RemoteAgentResponse,

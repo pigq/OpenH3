@@ -185,10 +185,18 @@ mod tests {
     const CAPS_IMAGE: PromptMediaCaps = PromptMediaCaps {
         image: true,
         audio: false,
+        audio_wav_mp3_only: false,
+        file: false,
+        file_pdf_only: false,
+        video: false,
     };
     const CAPS_ALL: PromptMediaCaps = PromptMediaCaps {
         image: true,
         audio: true,
+        audio_wav_mp3_only: false,
+        file: true,
+        file_pdf_only: false,
+        video: true,
     };
 
     fn inline(content: &str, paths: &[&str]) -> String {

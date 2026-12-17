@@ -288,6 +288,23 @@ describe('buildSpawnEnv', () => {
     expect(env.PATH).toBe(process.env.PATH); // inherits
   });
 
+  it('passes the resolved media decoder paths to Core for managed video reads', () => {
+    vi.stubEnv('OPENH3_FFMPEG_PATH', 'C:/resources/ffmpeg/ffmpeg.exe');
+    vi.stubEnv('OPENH3_FFPROBE_PATH', 'C:/resources/ffmpeg/ffprobe.exe');
+    vi.stubEnv('AIONUI_FFMPEG_PATH', 'C:/resources/ffmpeg/ffmpeg.exe');
+    vi.stubEnv('AIONUI_FFPROBE_PATH', 'C:/resources/ffmpeg/ffprobe.exe');
+    try {
+      expect(buildSpawnEnv()).toMatchObject({
+        OPENH3_FFMPEG_PATH: 'C:/resources/ffmpeg/ffmpeg.exe',
+        OPENH3_FFPROBE_PATH: 'C:/resources/ffmpeg/ffprobe.exe',
+        AIONUI_FFMPEG_PATH: 'C:/resources/ffmpeg/ffmpeg.exe',
+        AIONUI_FFPROBE_PATH: 'C:/resources/ffmpeg/ffprobe.exe',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('strips PREBUILDS_ONLY so agent CLIs spawned under aioncore can load their build/Release natives (#4070)', () => {
     const prev = process.env.PREBUILDS_ONLY;
     process.env.PREBUILDS_ONLY = '1';

@@ -156,8 +156,10 @@ impl CloudAccountService {
             .await?;
         match input {
             "image" => Ok(capabilities.image_input),
-            "audio" if protocol == "Responses" => Ok(capabilities.audio_input),
-            "audio" => Ok(false),
+            "audio" => Ok(capabilities.audio_input),
+            "file" => Ok(capabilities.file_input),
+            "video" if protocol == "Responses" => Ok(capabilities.video_input),
+            "video" => Ok(false),
             _ => Err(Error::Input),
         }
     }
