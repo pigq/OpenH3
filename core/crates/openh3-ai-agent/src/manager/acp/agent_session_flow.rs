@@ -1596,6 +1596,10 @@ mod tests {
         let caps = crate::types::PromptMediaCaps {
             image: true,
             audio: false,
+            audio_wav_mp3_only: false,
+            file: false,
+            file_pdf_only: false,
+            video: false,
         };
         let blocks = super::build_prompt_blocks(&data, caps).await;
         assert_eq!(blocks.len(), 2);
@@ -1649,6 +1653,10 @@ mod tests {
         let caps = crate::types::PromptMediaCaps {
             image: true,
             audio: false,
+            audio_wav_mp3_only: false,
+            file: false,
+            file_pdf_only: false,
+            video: false,
         };
         let blocks = super::build_prompt_blocks(&data, caps).await;
         assert_eq!(blocks.len(), 2, "text + native image block: {blocks:?}");
@@ -1682,6 +1690,10 @@ mod tests {
         let caps = crate::types::PromptMediaCaps {
             image: true,
             audio: false,
+            audio_wav_mp3_only: false,
+            file: false,
+            file_pdf_only: false,
+            video: false,
         };
         // Classification uses fs::metadata inside partition_media, which runs
         // inside build_prompt_blocks — so remove the file first and verify the

@@ -993,6 +993,13 @@ const handleAppReady = async (): Promise<void> => {
     // close it before the backend touches the same file.
     const backendStartup = await startBackendOrExit({
       startBackend: async () => {
+        const { resolveMediaBinary } = await import('./process/services/media/mediaBinary');
+        const ffmpegPath = resolveMediaBinary('ffmpeg');
+        const ffprobePath = resolveMediaBinary('ffprobe');
+        process.env.OPENH3_FFMPEG_PATH = ffmpegPath;
+        process.env.OPENH3_FFPROBE_PATH = ffprobePath;
+        process.env.AIONUI_FFMPEG_PATH = ffmpegPath;
+        process.env.AIONUI_FFPROBE_PATH = ffprobePath;
         assertStartupArchitectureCompatible({
           arch: process.arch,
           isPackaged: app.isPackaged,

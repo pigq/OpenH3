@@ -1485,6 +1485,10 @@ impl crate::agent_task::IAgentTask for AcpAgentManager {
         crate::types::PromptMediaCaps {
             image: caps.image,
             audio: caps.audio,
+            audio_wav_mp3_only: false,
+            file: false,
+            file_pdf_only: false,
+            video: false,
         }
     }
 

@@ -165,6 +165,13 @@ fn events_for_output_item(item: &Value, state: &mut StreamState) -> Vec<LlmEvent
             item: item.clone(),
         }],
         Some("function_call") => function_call_event(item, state).into_iter().collect(),
+        Some("video_metadata_call" | "video_read_call") => {
+            state.saw_tool_call = true;
+            vec![LlmEvent::ProviderItem {
+                provider: PROVIDER_ITEM_OWNER.to_string(),
+                item: item.clone(),
+            }]
+        }
         _ => Vec::new(),
     }
 }

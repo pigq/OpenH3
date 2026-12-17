@@ -122,6 +122,8 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
             supports_tools: true,
             image_input: true,
             audio_input: true,
+            file_input: false,
+            video_input: false,
         })
     );
     assert_eq!(

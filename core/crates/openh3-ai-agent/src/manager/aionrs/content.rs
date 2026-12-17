@@ -37,7 +37,7 @@ pub(super) fn build_content_blocks_with_native_media(
     caps: PromptMediaCaps,
 ) -> Vec<ContentBlock> {
     let mut blocks = build_content_blocks(content, files);
-    if !caps.image && !caps.audio {
+    if !caps.image && !caps.audio && !caps.file && !caps.video {
         return blocks;
     }
 
@@ -60,11 +60,47 @@ pub(super) fn build_content_blocks_with_native_media(
             continue;
         }
 
-        if caps.audio && managed_audio_mime(path).is_some() {
+        let chat_audio_format_supported = !caps.audio_wav_mp3_only
+            || path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("wav") || extension.eq_ignore_ascii_case("mp3")
+                });
+        if caps.audio && chat_audio_format_supported && managed_audio_mime(path).is_some() {
             blocks.push(ContentBlock::ProviderItem {
                 provider: MANAGED_MEDIA_REFERENCE_OWNER.into(),
                 item: serde_json::json!({
                     "type": crate::types::MANAGED_AUDIO_REFERENCE_TYPE,
+                    "path": file_path,
+                }),
+            });
+            continue;
+        }
+
+        if caps.file
+            && (!caps.file_pdf_only
+                || path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")))
+            && managed_file_mime(path).is_some()
+        {
+            blocks.push(ContentBlock::ProviderItem {
+                provider: MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: serde_json::json!({
+                    "type": crate::types::MANAGED_FILE_REFERENCE_TYPE,
+                    "path": file_path,
+                }),
+            });
+            continue;
+        }
+
+        if caps.video && managed_video_mime(path).is_some() {
+            blocks.push(ContentBlock::ProviderItem {
+                provider: MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: serde_json::json!({
+                    "type": crate::types::MANAGED_VIDEO_REFERENCE_TYPE,
                     "path": file_path,
                 }),
             });
@@ -88,6 +124,33 @@ fn managed_audio_mime(path: &Path) -> Option<&'static str> {
         Some("audio/ogg")
     } else {
         None
+    }
+}
+
+fn managed_file_mime(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "pdf" => Some("application/pdf"),
+        "txt" => Some("text/plain"),
+        "md" | "markdown" => Some("text/markdown"),
+        "csv" => Some("text/csv"),
+        "json" => Some("application/json"),
+        "html" | "htm" => Some("text/html"),
+        "xml" => Some("application/xml"),
+        "doc" => Some("application/msword"),
+        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "ppt" => Some("application/vnd.ms-powerpoint"),
+        "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "xls" => Some("application/vnd.ms-excel"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        _ => None,
+    }
+}
+
+fn managed_video_mime(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" => Some("video/*"),
+        _ => None,
     }
 }
 

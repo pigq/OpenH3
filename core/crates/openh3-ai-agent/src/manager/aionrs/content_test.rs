@@ -6,6 +6,15 @@ use crate::types::{
     MANAGED_AUDIO_REFERENCE_TYPE, MANAGED_IMAGE_REFERENCE_TYPE, MANAGED_MEDIA_REFERENCE_OWNER, PromptMediaCaps,
 };
 
+const CHAT_AUDIO_CAPS: PromptMediaCaps = PromptMediaCaps {
+    image: false,
+    audio: true,
+    audio_wav_mp3_only: true,
+    file: false,
+    file_pdf_only: false,
+    video: false,
+};
+
 #[test]
 fn keeps_image_as_path_for_on_demand_viewing() {
     let image_path = "/tmp/image.png".to_owned();
@@ -51,9 +60,18 @@ fn appends_all_authoritative_attachment_paths() {
 fn managed_native_media_stays_as_local_references_until_provider_projection() {
     let image = "C:/workspace/reference.png".to_owned();
     let audio = "C:/workspace/recording.wav".to_owned();
+    let pdf = "C:/workspace/report.pdf".to_owned();
+    let docx = "C:/workspace/report.docx".to_owned();
     let unsupported_image = "C:/workspace/vector.svg".to_owned();
     let video = "C:/workspace/clip.mp4".to_owned();
-    let files = vec![image.clone(), audio.clone(), unsupported_image, video];
+    let files = vec![
+        image.clone(),
+        audio.clone(),
+        pdf.clone(),
+        docx,
+        unsupported_image,
+        video,
+    ];
 
     let blocks = build_content_blocks_with_native_media(
         "Describe the attachments",
@@ -61,10 +79,14 @@ fn managed_native_media_stays_as_local_references_until_provider_projection() {
         PromptMediaCaps {
             image: true,
             audio: true,
+            audio_wav_mp3_only: false,
+            file: true,
+            file_pdf_only: false,
+            video: false,
         },
     );
 
-    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks.len(), 5);
     assert!(matches!(&blocks[0], ContentBlock::Text { text } if text.contains("clip.mp4")));
     let refs = blocks[1..]
         .iter()
@@ -80,7 +102,9 @@ fn managed_native_media_stays_as_local_references_until_provider_projection() {
         refs,
         vec![
             (MANAGED_IMAGE_REFERENCE_TYPE, image.as_str()),
-            (MANAGED_AUDIO_REFERENCE_TYPE, audio.as_str())
+            (MANAGED_AUDIO_REFERENCE_TYPE, audio.as_str()),
+            (crate::types::MANAGED_FILE_REFERENCE_TYPE, pdf.as_str()),
+            (crate::types::MANAGED_FILE_REFERENCE_TYPE, "C:/workspace/report.docx"),
         ]
     );
 }
@@ -97,6 +121,10 @@ fn unsupported_managed_media_remains_a_path_for_other_tools() {
         PromptMediaCaps {
             image: true,
             audio: false,
+            audio_wav_mp3_only: false,
+            file: false,
+            file_pdf_only: false,
+            video: false,
         },
     );
 
@@ -104,4 +132,20 @@ fn unsupported_managed_media_remains_a_path_for_other_tools() {
     assert!(
         matches!(&blocks[0], ContentBlock::Text { text } if text.contains("recording.wav") && text.contains("clip.mp4"))
     );
+}
+
+#[test]
+fn chat_completions_only_materializes_supported_audio_containers() {
+    let wav = "C:/workspace/recording.wav".to_owned();
+    let m4a = "C:/workspace/recording.m4a".to_owned();
+    let blocks =
+        build_content_blocks_with_native_media("Review these recordings", &[wav.clone(), m4a.clone()], CHAT_AUDIO_CAPS);
+
+    assert_eq!(blocks.len(), 2);
+    assert!(matches!(&blocks[0], ContentBlock::Text { text } if text.contains(&m4a)));
+    assert!(matches!(
+        &blocks[1],
+        ContentBlock::ProviderItem { item, .. }
+            if item["type"] == MANAGED_AUDIO_REFERENCE_TYPE && item["path"] == wav
+    ));
 }

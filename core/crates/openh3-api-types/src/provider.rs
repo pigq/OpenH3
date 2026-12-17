@@ -53,6 +53,22 @@ pub enum ModelAudioInputCapability {
     Unsupported,
 }
 
+/// Explicit file-input support configured for one model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelFileInputCapability {
+    Supported,
+    Unsupported,
+}
+
+/// Explicit video-understanding support configured for one model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelVideoInputCapability {
+    Supported,
+    Unsupported,
+}
+
 /// User-configured overrides for one model.
 ///
 /// Missing values retain automatic capability and protocol resolution.
@@ -66,6 +82,12 @@ pub struct ModelSettings {
     /// Service-owned verification for managed account models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_input: Option<ModelAudioInputCapability>,
+    /// Service-owned verification for managed account models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_input: Option<ModelFileInputCapability>,
+    /// Service-owned verification for managed account models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input: Option<ModelVideoInputCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_api_mode: Option<ModelOpenAiApiMode>,
 }

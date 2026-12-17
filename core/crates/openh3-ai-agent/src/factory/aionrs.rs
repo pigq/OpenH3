@@ -7,8 +7,9 @@ use aion_config::compat::OpenAiApiMode;
 use aion_config::config::{McpServerConfig, TransportType};
 use aion_types::message::ImageInputCapability;
 use openh3_api_types::{
-    AionrsBuildExtra, ForkSpec, ModelAudioInputCapability, ModelImageInputCapability, ModelOpenAiApiMode,
-    ModelSettings, SessionMcpServer, SessionMcpTransport, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
+    AionrsBuildExtra, ForkSpec, ModelAudioInputCapability, ModelFileInputCapability, ModelImageInputCapability,
+    ModelOpenAiApiMode, ModelSettings, ModelVideoInputCapability, SessionMcpServer, SessionMcpTransport,
+    TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
 };
 use openh3_common::ProviderWithModel;
 use openh3_db::IMcpServerRepository;
@@ -274,6 +275,8 @@ pub(super) async fn build(
             AionrsCompatOverrides {
                 openai_api_mode: model_overrides.openai_api_mode,
                 audio_input: model_overrides.audio_input,
+                file_input: model_overrides.file_input,
+                video_input: model_overrides.video_input,
                 ..Default::default()
             },
         )
@@ -794,6 +797,8 @@ fn rewrite_openai_api_url(url: &str, mode: OpenAiApiMode) -> Option<String> {
 pub(crate) struct ModelCompatOverrides {
     pub(crate) image_input: Option<ImageInputCapability>,
     pub(crate) audio_input: Option<ModelAudioInputCapability>,
+    pub(crate) file_input: Option<ModelFileInputCapability>,
+    pub(crate) video_input: Option<ModelVideoInputCapability>,
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
 }
 
@@ -814,6 +819,8 @@ pub(crate) fn resolve_model_compat_overrides(
             ModelImageInputCapability::Unsupported => ImageInputCapability::Unsupported,
         }),
         audio_input: settings.audio_input,
+        file_input: settings.file_input,
+        video_input: settings.video_input,
         openai_api_mode: settings.openai_api_mode.map(|value| match value {
             ModelOpenAiApiMode::ChatCompletions => OpenAiApiMode::ChatCompletions,
             ModelOpenAiApiMode::Responses => OpenAiApiMode::Responses,

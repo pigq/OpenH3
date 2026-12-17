@@ -7,12 +7,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_context::AgentSessionContext;
 use crate::session_context::AgentSessionKind;
-use openh3_api_types::{ModelAudioInputCapability, SessionMcpServer, SessionMcpTransport};
+use openh3_api_types::{
+    ModelAudioInputCapability, ModelFileInputCapability, ModelVideoInputCapability, SessionMcpServer,
+    SessionMcpTransport,
+};
 
 pub(crate) const MANAGED_MEDIA_REFERENCE_OWNER: &str = "openh3_managed_media_reference";
 pub(crate) const MANAGED_IMAGE_REFERENCE_TYPE: &str = "image_reference";
 pub(crate) const MANAGED_AUDIO_REFERENCE_TYPE: &str = "audio_reference";
+pub(crate) const MANAGED_FILE_REFERENCE_TYPE: &str = "file_reference";
+pub(crate) const MANAGED_VIDEO_REFERENCE_TYPE: &str = "video_reference";
 pub(crate) const MAX_MANAGED_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const MAX_MANAGED_FILE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Data payload for sending a user message to an Agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +47,10 @@ pub struct SendMessageData {
 pub struct PromptMediaCaps {
     pub image: bool,
     pub audio: bool,
+    pub audio_wav_mp3_only: bool,
+    pub file: bool,
+    pub file_pdf_only: bool,
+    pub video: bool,
 }
 
 /// Options for building (creating or resuming) an Agent task.
@@ -183,6 +193,8 @@ pub struct AionrsCompatOverrides {
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
     pub(crate) image_input: Option<ImageInputCapability>,
     pub(crate) audio_input: Option<ModelAudioInputCapability>,
+    pub(crate) file_input: Option<ModelFileInputCapability>,
+    pub(crate) video_input: Option<ModelVideoInputCapability>,
     pub max_tokens_field: Option<String>,
     pub api_path: Option<String>,
 }

@@ -168,4 +168,113 @@ mod tests {
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][1], audio);
     }
+
+    #[test]
+    fn replays_native_video_reference_calls_and_outputs_in_order() {
+        let video_reference = json!({
+            "type": "input_video_reference",
+            "execution": "client",
+            "video_id": "clip-1"
+        });
+        let metadata_call = json!({
+            "type": "video_metadata_call",
+            "call_id": "call_meta",
+            "video_id": "clip-1"
+        });
+        let metadata_output = json!({
+            "type": "video_metadata_call_output",
+            "execution": "client",
+            "call_id": "call_meta",
+            "output": {
+                "duration_seconds": 2,
+                "width": 640,
+                "height": 360,
+                "source_fps": 24,
+                "has_audio": false
+            }
+        });
+        let read_call = json!({
+            "type": "video_read_call",
+            "id": "vrc_1",
+            "call_id": "call_read",
+            "execution": "client",
+            "status": "completed",
+            "video_id": "clip-1",
+            "start_seconds": 0,
+            "end_seconds": 1,
+            "modalities": ["frames"],
+            "frames": {"fps": 1, "size": {"width": 320, "height": 180}},
+            "compression": 0.05
+        });
+        let read_output = json!({
+            "type": "video_read_call_output",
+            "execution": "client",
+            "call_id": "call_read",
+            "status": "completed",
+            "output": {"frames": [{"timestamp_seconds": 0, "image_url": "data:image/jpeg;base64,AA=="}]}
+        });
+        let video_tool = ToolDef {
+            name: "video_read".to_string(),
+            description: "Read selected video frames".to_string(),
+            input_schema: json!({"type": "object"}),
+            deferred: false,
+        };
+        let messages = vec![
+            Message::new(
+                Role::User,
+                vec![
+                    ContentBlock::Text {
+                        text: "Describe this clip".to_string(),
+                    },
+                    ContentBlock::ProviderItem {
+                        provider: PROVIDER_ITEM_OWNER.to_string(),
+                        item: video_reference.clone(),
+                    },
+                ],
+            ),
+            Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::ProviderItem {
+                        provider: PROVIDER_ITEM_OWNER.to_string(),
+                        item: metadata_call.clone(),
+                    },
+                    ContentBlock::ProviderItem {
+                        provider: PROVIDER_ITEM_OWNER.to_string(),
+                        item: metadata_output.clone(),
+                    },
+                    ContentBlock::ProviderItem {
+                        provider: PROVIDER_ITEM_OWNER.to_string(),
+                        item: read_call.clone(),
+                    },
+                    ContentBlock::ProviderItem {
+                        provider: PROVIDER_ITEM_OWNER.to_string(),
+                        item: read_output.clone(),
+                    },
+                ],
+            ),
+        ];
+
+        let body =
+            OpenAiResponsesProjector::project(&request(messages, vec![video_tool]), &ProviderCompat::openai_defaults())
+                .expect("Responses body should project");
+
+        assert_eq!(body["tools"], json!([{"type": "video_read", "execution": "client"}]));
+        assert_eq!(
+            body["input"],
+            json!([
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Describe this clip"},
+                        video_reference
+                    ]
+                },
+                metadata_call,
+                metadata_output,
+                read_call,
+                read_output
+            ])
+        );
+    }
 }

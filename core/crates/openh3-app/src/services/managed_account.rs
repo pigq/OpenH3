@@ -92,6 +92,8 @@ impl ManagedCredentialResolver for AccountCredentials {
                 match capability {
                     ManagedInputCapability::Image => "image",
                     ManagedInputCapability::Audio => "audio",
+                    ManagedInputCapability::File => "file",
+                    ManagedInputCapability::Video => "video",
                 },
             )
             .await

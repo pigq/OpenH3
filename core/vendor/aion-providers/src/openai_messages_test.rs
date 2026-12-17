@@ -11,6 +11,35 @@ mod tests {
         ProviderCompat::default()
     }
 
+    #[test]
+    fn projects_native_audio_input_for_chat_completions() {
+        let messages = vec![Message::new(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "What is in this recording?".into(),
+                },
+                ContentBlock::ProviderItem {
+                    provider: "openai_responses".into(),
+                    item: json!({
+                        "type": "input_audio",
+                        "input_audio": {"data": "UklGRg==", "format": "wav"}
+                    }),
+                },
+            ],
+        )];
+
+        let result = build_messages(&messages, "", &openai_compat());
+
+        assert_eq!(
+            result[0]["content"],
+            json!([
+                {"type": "text", "text": "What is in this recording?"},
+                {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
+            ])
+        );
+    }
+
     fn openai_compat() -> ProviderCompat {
         ProviderCompat::openai_defaults()
     }

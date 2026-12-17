@@ -27,6 +27,8 @@ pub struct CloudAccountModelCapabilities {
     pub supports_tools: bool,
     pub image_input: bool,
     pub audio_input: bool,
+    pub file_input: bool,
+    pub video_input: bool,
 }
 
 /// Service-owned admission snapshot, bound to the exact authenticated grant.
@@ -139,13 +141,17 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
             };
             ids.push(model.model_id.clone());
             let image_input = model.input_capabilities.iter().any(|capability| capability == "image");
-            let audio_input =
-                mode == "responses" && model.input_capabilities.iter().any(|capability| capability == "audio");
+            let audio_input = model.input_capabilities.iter().any(|capability| capability == "audio");
+            let file_input = model.input_capabilities.iter().any(|capability| capability == "file");
+            let video_input =
+                mode == "responses" && model.input_capabilities.iter().any(|capability| capability == "video");
             settings.insert(
                 &model.model_id,
                 serde_json::json!({
                     "image_input": if image_input { "supported" } else { "unsupported" },
                     "audio_input": if audio_input { "supported" } else { "unsupported" },
+                    "file_input": if file_input { "supported" } else { "unsupported" },
+                    "video_input": if video_input { "supported" } else { "unsupported" },
                     "openai_api_mode": mode,
                     "supports_tools": model.supports_tools
                 }),
@@ -192,6 +198,8 @@ impl ICloudAccountRepository for SqliteCloudAccountRepository {
                     supports_tools: s["supports_tools"].as_bool()?,
                     image_input: s["image_input"] == "supported",
                     audio_input: s["audio_input"] == "supported",
+                    file_input: s["file_input"] == "supported",
+                    video_input: s["video_input"] == "supported",
                 })
             }))
     }

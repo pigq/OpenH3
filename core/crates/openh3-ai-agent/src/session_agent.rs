@@ -1424,6 +1424,10 @@ impl IAgentTask for SessionAgentTask {
         PromptMediaCaps {
             image: blocks.image,
             audio: blocks.audio,
+            audio_wav_mp3_only: false,
+            file: false,
+            file_pdf_only: false,
+            video: false,
         }
     }
 

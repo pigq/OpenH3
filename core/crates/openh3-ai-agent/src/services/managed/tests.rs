@@ -253,8 +253,12 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("reference.png");
         let audio = dir.path().join("recording.wav");
+        let pdf = dir.path().join("report.pdf");
+        let docx = dir.path().join("report.docx");
         std::fs::write(&image, b"synthetic image bytes").unwrap();
         std::fs::write(&audio, b"synthetic audio bytes").unwrap();
+        std::fs::write(&pdf, b"synthetic PDF bytes").unwrap();
+        std::fs::write(&docx, b"synthetic DOCX bytes").unwrap();
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let app = Router::new().route(
             "/{*path}",
@@ -291,6 +295,7 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         let mut cfg = config(dir.path(), mode);
         cfg.compat_overrides.image_input = Some(aion_types::message::ImageInputCapability::Supported);
         cfg.compat_overrides.audio_input = Some(openh3_api_types::ModelAudioInputCapability::Supported);
+        cfg.compat_overrides.file_input = Some(openh3_api_types::ModelFileInputCapability::Supported);
         let manager = AionrsAgentManager::new_with_managed_provider(
             "native-media".into(),
             dir.path().to_string_lossy().into(),
@@ -303,11 +308,21 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         .unwrap();
         manager
             .send_message(SendMessageData {
-                content: "Describe this picture and recording".into(),
-                files: vec![
-                    image.to_string_lossy().into_owned(),
-                    audio.to_string_lossy().into_owned(),
-                ],
+                content: "Describe the attached files".into(),
+                files: if mode == OpenAiApiMode::Responses {
+                    vec![
+                        image.to_string_lossy().into_owned(),
+                        audio.to_string_lossy().into_owned(),
+                        pdf.to_string_lossy().into_owned(),
+                        docx.to_string_lossy().into_owned(),
+                    ]
+                } else {
+                    vec![
+                        image.to_string_lossy().into_owned(),
+                        audio.to_string_lossy().into_owned(),
+                        pdf.to_string_lossy().into_owned(),
+                    ]
+                },
                 ..message()
             })
             .await
@@ -319,16 +334,353 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         assert!(serialized.contains("data:image/png;base64,"), "mode={mode:?}");
         if mode == OpenAiApiMode::Responses {
             assert!(serialized.contains("data:audio/wav;base64,"));
+            assert!(serialized.contains("data:application/pdf;base64,"));
+            assert!(
+                serialized
+                    .contains("data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,")
+            );
             let content = body["input"][0]["content"].as_array().unwrap();
             assert_eq!(content[0]["type"], "input_text");
             assert_eq!(content[1]["type"], "input_image");
             assert_eq!(content[2]["type"], "input_audio");
+            assert_eq!(content[3]["type"], "input_file");
+            assert_eq!(content[3]["filename"], "report.pdf");
+            assert_eq!(content[4]["type"], "input_file");
+            assert_eq!(content[4]["filename"], "report.docx");
         } else {
-            assert!(!serialized.contains("data:audio/wav;base64,"));
+            assert!(serialized.contains("\"type\":\"input_audio\""));
+            assert!(serialized.contains("\"format\":\"wav\""));
+            assert!(serialized.contains("\"data\":\"c3ludGhldGljIGF1ZGlvIGJ5dGVz\""));
+            assert!(serialized.contains("data:application/pdf;base64,"));
+            assert!(
+                !serialized
+                    .contains("data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,")
+            );
+            let user_message = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["role"] == "user")
+                .unwrap();
+            let content = user_message["content"].as_array().unwrap();
+            let file = content.iter().find(|block| block["type"] == "file").unwrap();
+            assert_eq!(file["file"]["filename"], "report.pdf");
         }
         drop(requests);
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn managed_video_is_sent_as_a_client_video_reference_for_responses() {
+    use axum::{Json, Router, routing::post};
+
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    std::fs::write(&video, b"synthetic video bytes").unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/{*path}",
+        post({
+            let requests = requests.clone();
+            move |Json(body): Json<Value>| {
+                requests.lock().unwrap().push(body);
+                async move {
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!(
+                            "{}{}",
+                            text(OpenAiApiMode::Responses, "The clip shows a test scene."),
+                            done(OpenAiApiMode::Responses)
+                        ),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let resolver = Arc::new(Resolver {
+        endpoint,
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let provider = ManagedProvider::bind(
+        resolver,
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    let mut cfg = config(dir.path(), OpenAiApiMode::Responses);
+    cfg.compat_overrides.video_input = Some(openh3_api_types::ModelVideoInputCapability::Supported);
+    let manager = AionrsAgentManager::new_with_managed_provider(
+        "native-video".into(),
+        dir.path().to_string_lossy().into(),
+        cfg,
+        None,
+        vec![],
+        Some(provider),
+    )
+    .await
+    .unwrap();
+    manager
+        .send_message(SendMessageData {
+            content: "Describe this video".into(),
+            files: vec![video.to_string_lossy().into_owned()],
+            ..message()
+        })
+        .await
+        .unwrap();
+
+    let requests = requests.lock().unwrap();
+    let body = &requests[0];
+    let video_tool = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["type"] == "video_read")
+        .unwrap();
+    assert_eq!(video_tool["execution"], "client");
+    let content = body["input"][0]["content"].as_array().unwrap();
+    let video_reference = content
+        .iter()
+        .find(|part| part["type"] == "input_video_reference")
+        .unwrap();
+    assert_eq!(video_reference["execution"], "client");
+    assert!(
+        video_reference["video_id"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(content.iter().any(|part| part["type"] == "input_text"));
+    drop(requests);
+    server.abort();
+}
+
+#[tokio::test]
+async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
+    use axum::{Json, Router, routing::post};
+
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    std::fs::write(&video, include_bytes!("fixtures/managed-video-with-audio.mp4")).unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let round = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/{*path}",
+        post({
+            let requests = requests.clone();
+            let round = round.clone();
+            move |Json(body): Json<Value>| {
+                requests.lock().unwrap().push(body.clone());
+                let round = round.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let response = if round == 0 {
+                        let reference = body["input"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .flat_map(|item| item["content"].as_array().unwrap())
+                            .find(|item| item["type"] == "input_video_reference")
+                            .unwrap();
+                        let video_id = reference["video_id"].as_str().unwrap();
+                        let metadata_call = json!({
+                            "id": "metadata-item",
+                            "type": "video_metadata_call",
+                            "execution": "client",
+                            "call_id": "metadata-call",
+                            "video_id": video_id,
+                        });
+                        let read_call = json!({
+                            "id": "read-item",
+                            "type": "video_read_call",
+                            "execution": "client",
+                            "call_id": "read-call",
+                            "video_id": video_id,
+                            "start_seconds": 0.0,
+                            "end_seconds": 1.0,
+                            "modalities": ["frames", "audio"],
+                            "frames": {"fps": 2.0, "size": {"width": 160, "height": 90}},
+                        });
+                        format!(
+                            "data: {}\n\ndata: {}\n\ndata: {}\n\n",
+                            json!({"type":"response.output_item.done","item":metadata_call}),
+                            json!({"type":"response.output_item.done","item":read_call}),
+                            json!({
+                                "type":"response.completed",
+                                "response":{
+                                    "status":"completed",
+                                    "output":[metadata_call,read_call],
+                                    "usage":{"input_tokens":10,"output_tokens":1}
+                                }
+                            })
+                        )
+                    } else {
+                        let input = body["input"].as_array().unwrap();
+                        let history = input
+                            .iter()
+                            .filter(|item| item["type"] == "video_metadata_call" || item["type"] == "video_read_call")
+                            .collect::<Vec<_>>();
+                        assert_eq!(history.len(), 2);
+                        let exchange = input
+                            .iter()
+                            .filter_map(|item| {
+                                item["type"].as_str().filter(|kind| {
+                                    kind.starts_with("video_metadata_call") || kind.starts_with("video_read_call")
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        assert_eq!(
+                            exchange,
+                            [
+                                "video_metadata_call",
+                                "video_metadata_call_output",
+                                "video_read_call",
+                                "video_read_call_output"
+                            ]
+                        );
+                        let read_output = input
+                            .iter()
+                            .find(|item| item["type"] == "video_read_call_output")
+                            .unwrap();
+                        assert!(
+                            read_output
+                                .pointer("/output/frames/0/image_url")
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| value.starts_with("data:image/jpeg;base64,"))
+                        );
+                        assert!(
+                            read_output
+                                .pointer("/output/audio/audio_url")
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| value.starts_with("data:audio/wav;base64,"))
+                        );
+                        format!(
+                            "{}{}",
+                            text(OpenAiApiMode::Responses, "The clip has audio."),
+                            done(OpenAiApiMode::Responses).replace(
+                                "\"input_tokens\":10,\"output_tokens\":1",
+                                "\"input_tokens\":20,\"output_tokens\":2"
+                            )
+                        )
+                    };
+                    ([("content-type", "text/event-stream")], response)
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let resolver = Arc::new(Resolver {
+        endpoint,
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let provider = ManagedProvider::bind(
+        resolver,
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    let request = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![Message::new(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "Describe this video".into(),
+                },
+                ContentBlock::ProviderItem {
+                    provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                    item: json!({
+                        "type": crate::types::MANAGED_VIDEO_REFERENCE_TYPE,
+                        "path": video.to_string_lossy(),
+                    }),
+                },
+            ],
+        )],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+
+    let mut events = provider.stream(&request).await.unwrap();
+    let mut final_usage = None;
+    while let Some(event) = events.recv().await {
+        if let LlmEvent::Done { usage, .. } = event {
+            final_usage = Some(usage);
+            break;
+        }
+        if let LlmEvent::Error(message) = event {
+            panic!("managed video stream failed: {message}");
+        }
+    }
+
+    let usage = final_usage.expect("video continuation should finish");
+    assert_eq!(usage.input_tokens, 30);
+    assert_eq!(usage.output_tokens, 3);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["store"], false);
+    assert_eq!(requests[1]["store"], false);
+    server.abort();
+}
+
+#[tokio::test]
+async fn managed_initial_provider_http_status_is_preserved() {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+
+    let app = Router::new().route(
+        "/{*path}",
+        post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"message":"invalid managed model request"}})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let resolver = Arc::new(Resolver {
+        endpoint,
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let provider = ManagedProvider::bind(
+        resolver,
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::Responses,
+    )
+    .await
+    .unwrap();
+    let request = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![Message::new(Role::User, vec![ContentBlock::Text { text: "Hi".into() }])],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+
+    assert!(matches!(
+        provider.stream(&request).await,
+        Err(ProviderError::Api { status: 400, .. })
+    ));
+    server.abort();
 }
 
 #[tokio::test]
@@ -349,6 +701,8 @@ async fn managed_media_is_rejected_when_the_verified_catalog_does_not_grant_it()
     for (media_type, path) in [
         (crate::types::MANAGED_IMAGE_REFERENCE_TYPE, "C:/workspace/image.png"),
         (crate::types::MANAGED_AUDIO_REFERENCE_TYPE, "C:/workspace/audio.wav"),
+        (crate::types::MANAGED_FILE_REFERENCE_TYPE, "C:/workspace/report.pdf"),
+        (crate::types::MANAGED_VIDEO_REFERENCE_TYPE, "C:/workspace/clip.mp4"),
     ] {
         let request = LlmRequest {
             model: "test-model".into(),
@@ -371,6 +725,87 @@ async fn managed_media_is_rejected_when_the_verified_catalog_does_not_grant_it()
             Err(ProviderError::Api { status: 403, .. })
         ));
     }
+}
+
+#[test]
+fn managed_file_media_matches_openai_endpoint_support() {
+    assert_eq!(
+        file_mime_for_path("C:/docs/report.pdf", OpenAiApiMode::ChatCompletions),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        file_mime_for_path("C:/docs/report.docx", OpenAiApiMode::ChatCompletions),
+        None
+    );
+    assert_eq!(
+        file_mime_for_path("C:/docs/report.docx", OpenAiApiMode::Responses),
+        Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    );
+}
+
+#[test]
+fn managed_video_call_outputs_follow_the_openai_client_execution_shape() {
+    let metadata_call = json!({"type":"video_metadata_call","call_id":"call_meta"});
+    let metadata = video_read::VideoMetadata {
+        duration_seconds: 12.0,
+        width: 1920,
+        height: 1080,
+        source_fps: 30.0,
+        has_audio: true,
+    };
+    let metadata_output = video_read::metadata_output(&metadata_call, &metadata);
+    assert_eq!(metadata_output["type"], "video_metadata_call_output");
+    assert_eq!(metadata_output["execution"], "client");
+    assert_eq!(metadata_output["call_id"], "call_meta");
+    assert!(metadata_output.get("id").is_none());
+
+    let read_call = json!({"type":"video_read_call","call_id":"call_read"});
+    let read_output = video_read_output(&read_call, json!({"frames":[]}));
+    assert_eq!(read_output["type"], "video_read_call_output");
+    assert_eq!(read_output["status"], "completed");
+    assert_eq!(read_output["call_id"], "call_read");
+    assert!(read_output.get("id").is_none());
+}
+
+#[tokio::test]
+async fn managed_chat_rejects_non_pdf_files_before_gateway_resolution() {
+    let resolver = Arc::new(Resolver {
+        endpoint: "http://127.0.0.1:1".into(),
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let provider = ManagedProvider::bind(
+        resolver.clone(),
+        "owner".into(),
+        "original-provider".into(),
+        "test-model".into(),
+        OpenAiApiMode::ChatCompletions,
+    )
+    .await
+    .unwrap();
+    let request = LlmRequest {
+        model: "test-model".into(),
+        system: String::new(),
+        messages: vec![aion_types::message::Message::new(
+            aion_types::message::Role::User,
+            vec![ContentBlock::ProviderItem {
+                provider: crate::types::MANAGED_MEDIA_REFERENCE_OWNER.into(),
+                item: json!({
+                    "type": crate::types::MANAGED_FILE_REFERENCE_TYPE,
+                    "path": "C:/docs/report.docx",
+                }),
+            }],
+        )],
+        tools: vec![],
+        max_tokens: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+    assert!(matches!(
+        provider.stream(&request).await,
+        Err(ProviderError::Api { status: 400, .. })
+    ));
+    assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 0);
 }
 fn message() -> SendMessageData {
     SendMessageData {
