@@ -99,6 +99,7 @@ pub trait ManagedCredentialResolver: Send + Sync {
 }
 
 /// Shared by the parent engine and native child agents. Its identity/model is immutable.
+#[derive(Clone)]
 pub struct ManagedProvider {
     resolver: Arc<dyn ManagedCredentialResolver>,
     owner: String,
@@ -194,9 +195,8 @@ async fn cancelled(mut lifetime: watch::Receiver<bool>) {
     }
 }
 
-#[async_trait::async_trait]
-impl LlmProvider for ManagedProvider {
-    async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+impl ManagedProvider {
+    async fn authorize_request(&self, request: &LlmRequest) -> Result<(), ProviderError> {
         if request.model != self.model {
             return Err(ProviderError::Parse(
                 "Managed model differs from verified selection".into(),
@@ -267,20 +267,13 @@ impl LlmProvider for ManagedProvider {
         {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
-        let materialized = materialize_managed_media(request, self.mode).await?;
-        let (mut request, video_sources, initial_media_bytes) = match materialized {
-            Some(media) => (media.request, media.video_sources, media.media_bytes),
-            None => (request.clone(), HashMap::new(), managed_media_data_url_bytes(request)?),
-        };
-        if !video_sources.is_empty() {
-            request.tools.push(ToolDef {
-                name: "video_read".into(),
-                description: "Read the requested time range of an attached video, including selected frames and audio."
-                    .into(),
-                input_schema: serde_json::json!({"type":"object"}),
-                deferred: false,
-            });
-        }
+        Ok(())
+    }
+
+    async fn open_stream(
+        &self,
+        request: &LlmRequest,
+    ) -> Result<(OpenAIProvider, mpsc::Receiver<LlmEvent>), ProviderError> {
         let credentials = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
@@ -292,16 +285,44 @@ impl LlmProvider for ManagedProvider {
             self.mode,
             ProviderCompat::openai_defaults(),
         )?;
-        let initial_upstream = tokio::select! {
+        let events = tokio::select! {
             biased;
-            _ = self.cancelled() => return Err(cancelled_error()),
-            result = provider.stream(&request) => result?,
-        };
+            _ = self.cancelled() => Err(cancelled_error()),
+            result = provider.stream(request) => result,
+        }?;
+        Ok((provider, events))
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for ManagedProvider {
+    async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+        let mut request = request.clone();
+        if self.mode == OpenAiApiMode::Responses {
+            classify_webm(&mut request).await?;
+        }
+        self.authorize_request(&request).await?;
+        let (video_sources, initial_media_bytes) = materialize_managed_media(&mut request, self.mode).await?;
+        if !video_sources.is_empty() {
+            if !self.supports_tools {
+                return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+            }
+            request.tools.push(ToolDef {
+                name: "video_read".into(),
+                description: "Read the requested time range of an attached video, including selected frames and audio."
+                    .into(),
+                input_schema: serde_json::json!({"type":"object"}),
+                deferred: false,
+            });
+        }
+        let (upstream_provider, initial_upstream) = self.open_stream(&request).await?;
         let (tx, rx) = mpsc::channel(64);
         let lifetime = self.lifetime.clone();
+        let provider = self.clone();
         tokio::spawn(async move {
             let forwarding = forward_managed_stream(
                 provider,
+                upstream_provider,
                 initial_upstream,
                 request,
                 video_sources,
@@ -324,7 +345,8 @@ impl LlmProvider for ManagedProvider {
 }
 
 async fn forward_managed_stream(
-    provider: OpenAIProvider,
+    provider: ManagedProvider,
+    upstream_provider: OpenAIProvider,
     initial_upstream: mpsc::Receiver<LlmEvent>,
     mut request: LlmRequest,
     video_sources: HashMap<String, String>,
@@ -337,7 +359,16 @@ async fn forward_managed_stream(
     loop {
         let mut upstream = match next_upstream.take() {
             Some(upstream) => upstream,
-            None => match provider.stream(&request).await {
+            None => match async {
+                provider.authorize_request(&request).await?;
+                tokio::select! {
+                    biased;
+                    _ = provider.cancelled() => Err(cancelled_error()),
+                    result = upstream_provider.stream(&request) => result,
+                }
+            }
+            .await
+            {
                 Ok(upstream) => upstream,
                 Err(_) => {
                     let _ = tx.send(LlmEvent::Error("Managed provider stream failed".into())).await;
@@ -391,6 +422,10 @@ async fn forward_managed_stream(
                         Some("video_metadata_call" | "video_read_call")
                     ) =>
                 {
+                    assistant_content.push(ContentBlock::ProviderItem {
+                        provider: item_provider,
+                        item: item.clone(),
+                    });
                     video_calls.push(item);
                 }
                 LlmEvent::ProviderItem {
@@ -472,12 +507,9 @@ async fn forward_managed_stream(
                     match video_sources.get(video_id) {
                         Some(path) => match video_read::read(path, &call).await {
                             Ok(output) => {
-                                if managed_media_json_bytes(&output).is_ok_and(|bytes| {
-                                    media_bytes
-                                        .checked_add(bytes)
-                                        .is_some_and(|total| total <= MAX_MANAGED_MEDIA_DATA_URL_BYTES)
-                                }) {
-                                    let bytes = managed_media_json_bytes(&output).unwrap_or_default();
+                                if let Ok(bytes) = managed_media_json_bytes(&output)
+                                    && bytes <= MAX_MANAGED_MEDIA_DATA_URL_BYTES - media_bytes
+                                {
                                     media_bytes += bytes;
                                     video_read_output(&call, output)
                                 } else {
@@ -503,11 +535,7 @@ async fn forward_managed_stream(
             };
             assistant_content.push(ContentBlock::ProviderItem {
                 provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
-                item: call.clone(),
-            });
-            assistant_content.push(ContentBlock::ProviderItem {
-                provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
-                item: output.clone(),
+                item: output,
             });
         }
         if !assistant_content.is_empty() {
@@ -611,28 +639,56 @@ fn request_has_non_pdf_file(request: &LlmRequest) -> bool {
         })
 }
 
-async fn materialize_managed_media(
-    request: &LlmRequest,
-    mode: OpenAiApiMode,
-) -> Result<Option<MaterializedManagedMedia>, ProviderError> {
-    let mut media_bytes = managed_media_data_url_bytes(request)?;
-    let has_managed_media = request.messages.iter().any(|message| {
-        message.content.iter().any(|block| {
-            matches!(
-                block,
-                ContentBlock::ProviderItem { provider, .. }
-                    if provider == crate::types::MANAGED_MEDIA_REFERENCE_OWNER
-            )
-        })
-    });
-    if !has_managed_media {
-        return Ok(None);
+// WebM carries either audio-only recordings or a video track. Resolve this
+// locally before checking the exact grant, without changing persisted history.
+async fn classify_webm(request: &mut LlmRequest) -> Result<(), ProviderError> {
+    for message in &mut request.messages {
+        if message.role != Role::User {
+            continue;
+        }
+        for block in &mut message.content {
+            let ContentBlock::ProviderItem { provider, item } = block else {
+                continue;
+            };
+            if provider != crate::types::MANAGED_MEDIA_REFERENCE_OWNER
+                || !matches!(
+                    item["type"].as_str(),
+                    Some(crate::types::MANAGED_AUDIO_REFERENCE_TYPE | crate::types::MANAGED_VIDEO_REFERENCE_TYPE)
+                )
+            {
+                continue;
+            }
+            let Some(path) = item["path"].as_str().filter(|path| {
+                Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("webm"))
+            }) else {
+                continue;
+            };
+            let has_video = video_read::has_video_track(path)
+                .await
+                .map_err(|_| managed_media_request_error())?;
+            classify_webm_reference(item, has_video);
+        }
     }
+    Ok(())
+}
 
-    let mut materialized = request.clone();
-    let mut changed = false;
+fn classify_webm_reference(item: &mut Value, has_video: bool) {
+    item["type"] = json!(if has_video {
+        crate::types::MANAGED_VIDEO_REFERENCE_TYPE
+    } else {
+        crate::types::MANAGED_AUDIO_REFERENCE_TYPE
+    });
+}
+
+async fn materialize_managed_media(
+    request: &mut LlmRequest,
+    mode: OpenAiApiMode,
+) -> Result<(HashMap<String, String>, usize), ProviderError> {
+    let mut media_bytes = managed_media_data_url_bytes(request)?;
     let mut video_sources = HashMap::new();
-    for message in &mut materialized.messages {
+    for message in &mut request.messages {
         for block in &mut message.content {
             let ContentBlock::ProviderItem { provider, item } = block else {
                 continue;
@@ -676,7 +732,6 @@ async fn materialize_managed_media(
                     };
                     reserve_managed_media_bytes(&mut media_bytes, image_url.url.len())?;
                     *block = ContentBlock::Image { image_url };
-                    changed = true;
                 }
                 value if value == crate::types::MANAGED_AUDIO_REFERENCE_TYPE => {
                     let Some(mime) = audio_mime_for_path(&path) else {
@@ -717,7 +772,6 @@ async fn materialize_managed_media(
                         provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
                         item: audio_input,
                     };
-                    changed = true;
                 }
                 value if value == crate::types::MANAGED_FILE_REFERENCE_TYPE => {
                     let Some(mime) = file_mime_for_path(&path, mode) else {
@@ -745,7 +799,6 @@ async fn materialize_managed_media(
                             "file_data": file_data,
                         }),
                     };
-                    changed = true;
                 }
                 value if value == crate::types::MANAGED_VIDEO_REFERENCE_TYPE => {
                     if mode != OpenAiApiMode::Responses || managed_video_mime(&path).is_none() {
@@ -765,27 +818,12 @@ async fn materialize_managed_media(
                         }),
                     };
                     video_sources.insert(video_id, path);
-                    changed = true;
                 }
                 _ => return Err(managed_media_request_error()),
             }
         }
     }
-    if changed {
-        Ok(Some(MaterializedManagedMedia {
-            request: materialized,
-            video_sources,
-            media_bytes,
-        }))
-    } else {
-        Ok(None)
-    }
-}
-
-struct MaterializedManagedMedia {
-    request: LlmRequest,
-    video_sources: HashMap<String, String>,
-    media_bytes: usize,
+    Ok((video_sources, media_bytes))
 }
 
 fn managed_video_mime(path: &str) -> Option<&'static str> {
