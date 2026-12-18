@@ -45,7 +45,7 @@ struct ProbeFormat {
     duration: Option<String>,
 }
 
-pub(crate) async fn probe(path: &str) -> Result<VideoMetadata, &'static str> {
+async fn probe_streams(path: &str) -> Result<ProbeOutput, &'static str> {
     let path = local_video_path(path)?;
     let output = run_bounded(
         media_binary("FFPROBE", "ffprobe"),
@@ -64,7 +64,16 @@ pub(crate) async fn probe(path: &str) -> Result<VideoMetadata, &'static str> {
         Duration::from_secs(20),
     )
     .await?;
-    let metadata: ProbeOutput = serde_json::from_slice(&output).map_err(|_| "Video metadata is unavailable.")?;
+    serde_json::from_slice(&output).map_err(|_| "Video metadata is unavailable.")
+}
+
+pub(super) async fn has_video_track(path: &str) -> Result<bool, &'static str> {
+    let metadata = probe_streams(path).await?;
+    Ok(metadata.streams.iter().any(|stream| stream.codec_type == "video"))
+}
+
+pub(crate) async fn probe(path: &str) -> Result<VideoMetadata, &'static str> {
+    let metadata = probe_streams(path).await?;
     let video = metadata
         .streams
         .iter()
@@ -267,7 +276,22 @@ fn local_video_path(path: &str) -> Result<&Path, &'static str> {
 fn media_binary(variable: &str, fallback: &str) -> String {
     std::env::var(format!("OPENH3_{variable}_PATH"))
         .or_else(|_| std::env::var(format!("AIONUI_{variable}_PATH")))
-        .unwrap_or_else(|_| fallback.to_owned())
+        .ok()
+        .or_else(|| bundled_binary(&std::env::current_exe().ok()?, fallback))
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+// The desktop ships the decoders alongside bundled-openh3-core/<platform>.
+fn bundled_binary(executable: &Path, name: &str) -> Option<String> {
+    let bundle = executable.parent()?.parent()?;
+    if bundle.file_name()? != "bundled-openh3-core" {
+        return None;
+    }
+    let path = bundle
+        .parent()?
+        .join("ffmpeg")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
 async fn run_bounded(binary: String, args: Vec<std::ffi::OsString>, limit: Duration) -> Result<Vec<u8>, &'static str> {

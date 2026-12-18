@@ -9,6 +9,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[test]
+fn managed_webm_uses_its_actual_media_stream() {
+    let mut video = json!({"type": crate::types::MANAGED_AUDIO_REFERENCE_TYPE});
+    super::classify_webm_reference(&mut video, true);
+    assert_eq!(video["type"], crate::types::MANAGED_VIDEO_REFERENCE_TYPE);
+
+    let mut audio = json!({"type": crate::types::MANAGED_VIDEO_REFERENCE_TYPE});
+    super::classify_webm_reference(&mut audio, false);
+    assert_eq!(audio["type"], crate::types::MANAGED_AUDIO_REFERENCE_TYPE);
+}
+
+#[test]
 fn managed_media_urls_respect_the_account_gateway_request_budget() {
     let mime = "audio/wav";
     let prefix_len = format!("data:{mime};base64,").len();
@@ -540,8 +551,8 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
                             exchange,
                             [
                                 "video_metadata_call",
-                                "video_metadata_call_output",
                                 "video_read_call",
+                                "video_metadata_call_output",
                                 "video_read_call_output"
                             ]
                         );
@@ -584,7 +595,7 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
         resolutions: AtomicUsize::new(0),
     });
     let provider = ManagedProvider::bind(
-        resolver,
+        resolver.clone(),
         "owner".into(),
         "original-provider".into(),
         "test-model".into(),
@@ -637,6 +648,7 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
     }
 
     let usage = final_usage.expect("video continuation should finish");
+    assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 1);
     assert_eq!(usage.input_tokens, 30);
     assert_eq!(usage.output_tokens, 3);
     let requests = requests.lock().unwrap();
@@ -644,9 +656,9 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
     assert_eq!(requests[0]["store"], false);
     assert_eq!(requests[1]["store"], false);
     assert_eq!(requests[1]["input"][0], requests[0]["input"][0]);
-    assert_eq!(requests[1]["input"][3]["compression"], 0.05);
-    assert_eq!(requests[1]["input"][2]["output"]["width"], 160);
-    assert_eq!(requests[1]["input"][2]["output"]["has_audio"], true);
+    assert_eq!(requests[1]["input"][2]["compression"], 0.05);
+    assert_eq!(requests[1]["input"][3]["output"]["width"], 160);
+    assert_eq!(requests[1]["input"][3]["output"]["has_audio"], true);
     assert_eq!(requests[1]["input"][4]["output"]["frames"].as_array().unwrap().len(), 2);
     server.abort();
 }

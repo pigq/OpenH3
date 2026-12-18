@@ -39,6 +39,7 @@ async fn catalog_keeps_verified_native_media_capabilities_in_the_exact_model_gra
     let (server, db, svc, owner) = connected().await;
     Mock::given(method("GET"))
         .and(path("/api/openh3/models"))
+        .and(wiremock::matchers::header("X-OpenH3-Media-Input", "1"))
         .respond_with(ok(catalog(vec![
             model_with_inputs("image-model", "ChatCompletions", &["text", "image"]),
             model_with_inputs("audio-model", "Responses", &["text", "audio"]),
