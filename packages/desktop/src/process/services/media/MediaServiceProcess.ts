@@ -6,6 +6,8 @@ import { resolveMediaBinary } from './mediaBinary';
 import { resolveComfyResourcesRoot } from './comfy/planning/catalog';
 import { accountMediaFetch } from './cloud/accountMediaChannel';
 
+export const MEDIA_SERVICE_LISTENING = 'openh3:media:listening';
+
 /** Permit the application renderer, including its exact development origin. */
 export function mediaServiceCorsHeaders(origin?: string, rendererUrl?: string): Record<string, string> {
   const allowed = new Set(['http://127.0.0.1:33001']);
@@ -38,7 +40,12 @@ export type MediaServiceProcessOptions = {
   spawnProcess?: (
     command: string,
     args: string[],
-    options: { cwd: string; windowsHide: boolean; env: NodeJS.ProcessEnv; stdio: ['ignore' | 'pipe', number, number] }
+    options: {
+      cwd: string;
+      windowsHide: boolean;
+      env: NodeJS.ProcessEnv;
+      stdio: ['ignore' | 'pipe', number, number, 'ipc'];
+    }
   ) => ChildProcess;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -158,7 +165,7 @@ export class MediaServiceProcess {
         cwd: this.options.dataDir,
         windowsHide: true,
         env,
-        stdio: [this.options.accountMediaCapability ? 'pipe' : 'ignore', logHandle, logHandle],
+        stdio: [this.options.accountMediaCapability ? 'pipe' : 'ignore', logHandle, logHandle, 'ipc'],
       });
       const launched = this.child;
       spawned = launched;
@@ -186,7 +193,7 @@ export class MediaServiceProcess {
       if (this.closing || generation !== this.generation) throw new Error('MEDIA_SERVICE_STOPPING');
       if (!launched || this.child !== launched) throw new Error('MEDIA_SERVICE_EXITED_DURING_START');
       if (Date.now() >= deadline) break;
-      await this.sleep(250);
+      await this.waitForProbe(launched);
       try {
         const response = await this.fetchImpl(`http://127.0.0.1:${this.port}/health`, {
           signal: AbortSignal.any([
@@ -237,6 +244,24 @@ export class MediaServiceProcess {
       launched?.kill();
     }
     throw new Error('MEDIA_SERVICE_START_TIMEOUT');
+  }
+
+  // A listen notification only advances the next probe. Older bundles and
+  // launchers without IPC still poll, and all paths require the same handshake.
+  private waitForProbe(child: ChildProcess): Promise<void> {
+    if (!child.connected) return this.sleep(250);
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        child.off('message', onMessage);
+        resolve();
+      };
+      const onMessage = (message: unknown) => {
+        if (message === MEDIA_SERVICE_LISTENING) finish();
+      };
+      const timer = setTimeout(finish, 250);
+      child.on('message', onMessage);
+    });
   }
 
   private childFailed(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {

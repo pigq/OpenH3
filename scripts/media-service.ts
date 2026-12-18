@@ -4,7 +4,10 @@ import { prepareComfyWorkflowVariants } from '../packages/desktop/src/process/se
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { mediaServiceCorsHeaders } from '../packages/desktop/src/process/services/media/MediaServiceProcess';
+import {
+  MEDIA_SERVICE_LISTENING,
+  mediaServiceCorsHeaders,
+} from '../packages/desktop/src/process/services/media/MediaServiceProcess';
 import { UpdateAdmissionGate } from '../packages/desktop/src/process/startup/updateInstallGuard';
 import { H3SetupTask } from '../packages/desktop/src/process/services/runtime/H3SetupTask';
 import {
@@ -108,8 +111,10 @@ if (process.env.OPENH3_MEDIA_OWNED_PIPE === '1') {
   channel.on('line', (line) => {
     try {
       const v = JSON.parse(line) as MediaCore & { privateKey?: string };
-      if (v.privateKey)
+      if (v.privateKey) {
         mediaIdentity = createPrivateKey({ key: Buffer.from(v.privateKey, 'base64'), format: 'der', type: 'pkcs8' });
+        if (server.listening) notifyListening();
+      }
       if (
         mediaIdentity &&
         Number.isInteger(v.port) &&
@@ -972,7 +977,15 @@ const server = http.createServer(async (req, res) => {
     finish?.();
   }
 });
-server.listen(port, '127.0.0.1', () => console.log(`[media-service] listening on http://127.0.0.1:${port}`));
+function notifyListening() {
+  // Opening the socket and reading the owner's identity can finish in either order.
+  if (process.connected) process.send?.(MEDIA_SERVICE_LISTENING, () => {});
+}
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`[media-service] listening on http://127.0.0.1:${port}`);
+  if (mediaIdentity || process.env.OPENH3_MEDIA_OWNED_PIPE !== '1') notifyListening();
+});
 process.on('SIGINT', () => {
   clearInterval(comfyObserverTimer);
   comfyObserver.close();

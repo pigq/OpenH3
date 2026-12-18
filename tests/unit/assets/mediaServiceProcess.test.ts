@@ -5,7 +5,11 @@ import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MediaServiceProcess, mediaServiceCorsHeaders } from '@/process/services/media/MediaServiceProcess';
+import {
+  MEDIA_SERVICE_LISTENING,
+  MediaServiceProcess,
+  mediaServiceCorsHeaders,
+} from '@/process/services/media/MediaServiceProcess';
 import * as accountChannel from '@/process/services/media/cloud/accountMediaChannel';
 import type { MediaServiceProcessOptions } from '@/process/services/media/MediaServiceProcess';
 import { acquireUpdateInstallLease } from '@/process/startup/updateInstallGuard';
@@ -17,7 +21,7 @@ describe('media service process', () => {
     vi.restoreAllMocks();
   });
 
-  function supervisedFixture(overrides: Partial<MediaServiceProcessOptions> = {}) {
+  function supervisedFixture(overrides: Partial<MediaServiceProcessOptions> = {}, connected = false) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'media-service-supervisor-'));
     const scriptPath = path.join(root, 'media-service.js');
     fs.writeFileSync(scriptPath, '');
@@ -32,6 +36,7 @@ describe('media service process', () => {
     const fetchImpl = vi.fn(async () => new Response('{}', { status: 200 }));
     const spawnProcess = vi.fn((_command, _args, options) => {
       const child = Object.assign(new EventEmitter(), {
+        connected,
         pid: 1000 + children.length,
         kill: vi.fn(),
         stdin: Object.assign(new EventEmitter(), { writable: true, write: vi.fn() }),
@@ -51,6 +56,37 @@ describe('media service process', () => {
     });
     return { root, manager, children, environments, fetchImpl, spawnProcess };
   }
+
+  it('uses a listening hint to advance a pending poll while still requiring authenticated readiness', async () => {
+    vi.useFakeTimers();
+    const fixture = supervisedFixture({}, true);
+    const { manager, children, fetchImpl } = fixture;
+    fetchImpl.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fetchImpl.mockResolvedValueOnce(new Response('{}'));
+    fetchImpl.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    try {
+      const pending = manager.start();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(fixture.spawnProcess.mock.calls[0][2].stdio[3]).toBe('ipc');
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      children[0].emit('message', 'unrelated');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      children[0].emit('message', MEDIA_SERVICE_LISTENING);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(manager.updateEndpoint).toBeNull();
+      // If the child emits nothing else, the normal polling path must still work.
+      await vi.advanceTimersByTimeAsync(250);
+      await pending;
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+      expect(manager.updateEndpoint).not.toBeNull();
+      expect(children[0].listenerCount('message')).toBe(0);
+    } finally {
+      manager.stop();
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
 
   it('restarts an unexpectedly exited owned media child with the same identity and current Core port', async () => {
     vi.useFakeTimers();
