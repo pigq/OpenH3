@@ -15,6 +15,10 @@ import {
 } from '@/renderer/pages/conversation/runtime/GenerationCard/generationRatio';
 import { useSyncExternalStore } from 'react';
 import { agentErrorDisplayCode } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/agentErrorPresentation';
+import {
+  managedDiagnostic,
+  type ManagedReason,
+} from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
 
 export type WorkStatus = 'pending' | 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting' | 'cancelled';
 export type WorkKind = 'plan' | 'task' | 'subagent' | 'background' | 'workflow' | 'install' | 'generation';
@@ -50,7 +54,7 @@ export type WorkSnapshot = {
   isProcessing: boolean;
   pendingConfirmations: number;
   /** Classification only; raw error diagnostics stay in the message details. */
-  failure?: { tipId: string; code?: string };
+  failure?: { tipId: string; code?: string; managedReason?: ManagedReason };
 };
 export type WorkRuntime = {
   isProcessing: boolean;
@@ -216,7 +220,9 @@ export function projectWorkProgress(
     (message) =>
       !message.hidden && (message.type === 'text' || (message.type === 'tips' && message.content.type === 'error'))
   );
-  const failureCode = latestReply?.type === 'tips' ? agentErrorDisplayCode(latestReply) : undefined;
+  const diagnostic = latestReply?.type === 'tips' ? managedDiagnostic(latestReply) : undefined;
+  const failureCode = latestReply?.type === 'tips' ? agentErrorDisplayCode(latestReply, diagnostic) : undefined;
+  const managedReason = diagnostic?.reason;
   const currentRefs = new Set<string>();
   if (lastUser >= 0) {
     const comfy = workComfyIds(currentMessages);
@@ -557,6 +563,7 @@ export function projectWorkProgress(
       failure: {
         tipId: latestReply.id,
         ...(failureCode ? { code: failureCode } : {}),
+        ...(managedReason ? { managedReason } : {}),
       },
     }),
   };

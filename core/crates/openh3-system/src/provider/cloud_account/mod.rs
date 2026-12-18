@@ -15,7 +15,7 @@ pub use lifetime::CloudAccountInferenceBinding;
 pub use service::{CloudAccountInferenceCredentials, CloudAccountService};
 
 /// Sanitized errors only: never retains an upstream body, URL or credential.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum CloudAccountError {
     #[error("Invalid account input")]
     Input,
@@ -31,6 +31,16 @@ pub enum CloudAccountError {
     Transport,
     #[error("Invalid account gateway response")]
     Protocol,
+    #[error("Managed model catalog unavailable")]
+    CatalogUnavailable,
+    #[error("Managed model no longer available")]
+    ModelUnavailable,
+    #[error("Managed model protocol is ambiguous")]
+    ModelAmbiguous,
+    #[error("Managed model protocol unsupported")]
+    ModelUnsupported,
+    #[error("Managed model capabilities unsupported")]
+    ModelCapabilityUnsupported,
     #[error("Media catalog unavailable")]
     MediaCatalogMissing,
     #[error("Media catalog v2 unavailable")]

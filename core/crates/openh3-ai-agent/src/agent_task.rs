@@ -19,6 +19,7 @@ use tokio::sync::broadcast;
 use crate::error::AgentError;
 use crate::manager::acp::{AcpAgentManager, RequiredFullAutoApplication};
 use crate::manager::aionrs::AionrsAgentManager;
+use crate::manager::aionrs::agent::ManagedTurn;
 use crate::protocol::events::AgentStreamEvent;
 use crate::protocol::send_error::AgentSendError;
 use crate::types::{PromptMediaCaps, SendMessageData};
@@ -216,6 +217,35 @@ pub enum AgentInstance {
     Mock(Arc<dyn IMockAgent>),
 }
 
+/// A single-use reservation. Dropping it without sending also releases the
+/// managed engine, for example if the caller fails to initialize its relay.
+pub struct PreparedAgentTurn {
+    agent: AgentInstance,
+    source: Option<openh3_common::HistoricalModelSource>,
+    managed: Option<ManagedTurn>,
+}
+
+impl PreparedAgentTurn {
+    pub fn is_managed(&self) -> bool {
+        self.managed.is_some()
+    }
+
+    pub fn historical_source(&self) -> Option<openh3_common::HistoricalModelSource> {
+        self.source.clone()
+    }
+
+    pub async fn send_message(self, mut data: SendMessageData) -> Result<(), AgentSendError> {
+        if let (AgentInstance::Aionrs(manager), Some(turn)) = (&self.agent, self.managed) {
+            if data.turn_id.as_ref().is_some_and(|id| id != &turn.turn_id) {
+                return Err(AgentError::bad_request("Mismatched managed turn identity").into());
+            }
+            data.turn_id = Some(turn.turn_id.clone());
+            return manager.send_prepared(data, Some(turn)).await;
+        }
+        self.agent.send_message(data).await
+    }
+}
+
 impl AgentInstance {
     /// Read-only runtime MCP diagnostics. This never builds or reconnects an
     /// agent; a cold conversation therefore returns an empty list.
@@ -296,6 +326,25 @@ impl AgentInstance {
             Self::Aionrs(manager) => manager.historical_source(owner),
             _ => None,
         }
+    }
+
+    /// Resolve once before stamping the user and assistant rows. Nothing
+    /// outside a managed native turn acquires an engine lock here.
+    pub async fn prepare_turn(&self, owner: &str, turn_id: &str) -> Result<PreparedAgentTurn, AgentError> {
+        let managed = match self {
+            Self::Aionrs(manager) => manager.reserve_turn(owner, turn_id).await?,
+            _ => None,
+        };
+        let source = if managed.as_ref().is_some_and(ManagedTurn::cancelled) {
+            None
+        } else {
+            self.historical_source(owner)
+        };
+        Ok(PreparedAgentTurn {
+            agent: self.clone(),
+            source,
+            managed,
+        })
     }
 
     /// Send a user message to the agent.

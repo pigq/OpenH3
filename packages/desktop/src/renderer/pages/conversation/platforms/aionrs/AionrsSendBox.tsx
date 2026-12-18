@@ -63,6 +63,7 @@ import { allSupportedExts } from '@/renderer/services/FileService';
 import { iconColors } from '@/renderer/styles/colors';
 import type { SessionRef } from '@/common/adapter/ipcBridge';
 import CrossSessionDisabledBanner from '@/renderer/components/chat/CrossSessionDisabledBanner';
+import { ManagedImageNotice } from '@/renderer/components/chat/SendBox/ManagedImageNotice';
 import { useCrossSessionMessageEnabled } from '@/renderer/hooks/chat/useCrossSessionMessageEnabled';
 import { emitter, useAddEventListener } from '@/renderer/utils/emitter';
 import { type ChatFileRef, isChatFileRef, uploadFileRef } from '@/common/types/chatFile';
@@ -77,6 +78,7 @@ import { useTranslation } from 'react-i18next';
 import { classifyConversationBusyError } from '../conversationBusyError';
 import { useAionrsMessage } from './useAionrsMessage';
 import type { AionrsModelSelection } from './useAionrsModelSelection';
+import { MANAGED_ERROR_KEYS } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
 
 const configErrorMessageKey = (error: unknown) => {
   const errorKind = classifyConfigSetError(error);
@@ -217,7 +219,7 @@ const AionrsSendBox: React.FC<{
   const { t } = useTranslation();
   const addOrUpdateMessage = useAddOrUpdateMessage();
   const { checkAndUpdateTitle } = useAutoTitle();
-  const { current_model } = modelSelection;
+  const { current_model, managedBlock } = modelSelection;
   const teamPermission = useTeamPermission();
   const propagateMode = teamPermission?.propagateMode;
 
@@ -936,6 +938,25 @@ const AionrsSendBox: React.FC<{
         onRetryStart={teamRuntime?.onRetryStart ? () => void teamRuntime.onRetryStart?.() : undefined}
       />
       <CrossSessionDisabledBanner />
+      {!conversationContext?.creationRequest && (
+        <ManagedImageNotice model={current_model} files={uploadFile} workspaceItems={atPath} />
+      )}
+      {managedBlock && (
+        <div role='status' className='flex items-center gap-8px mb-8px px-8px text-12px text-t-secondary'>
+          <span className='flex-1'>
+            <strong className='text-t-primary'>
+              {t(`conversation.agentError.${MANAGED_ERROR_KEYS[managedBlock]}.title`)}
+            </strong>{' '}
+            {managedBlock !== 'model_ambiguous' &&
+              t(`conversation.agentError.${MANAGED_ERROR_KEYS[managedBlock]}.body`)}
+          </span>
+          {managedBlock === 'catalog_unavailable' && cloud && (
+            <Button size='small' loading={cloud.catalogPending} onClick={() => void cloud.refreshCatalog()}>
+              {t('settings.cloudAccount.refreshCatalog')}
+            </Button>
+          )}
+        </div>
+      )}
       <SendBox
         data-testid='aionrs-sendbox'
         onMobilePlusClick={

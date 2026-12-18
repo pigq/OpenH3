@@ -43,6 +43,20 @@ mod tests {
     }
 
     #[test]
+    fn truncate_result_never_duplicates_utf8_or_exceeds_the_byte_budget() {
+        let text = format!("start{}end", "汉字🧡".repeat(5200));
+        for bytes in [0, 1, 2, 3, 4, 18, 50, 501, 50_000] {
+            let result = truncate_result(&text, bytes);
+            assert!(result.len() <= bytes);
+            if bytes >= 50 {
+                assert!(result.starts_with("start") && result.ends_with("end"));
+                assert_eq!(result.matches("start").count(), 1);
+                assert_eq!(result.matches("end").count(), 1);
+            }
+        }
+    }
+
+    #[test]
     fn truncate_result_cjk_does_not_panic() {
         let cjk: String = "这是一段较长的中文内容用于测试截断功能".repeat(50);
         let result = truncate_result(&cjk, 100);
@@ -68,7 +82,8 @@ mod tests {
         let input = json!({});
         let result = maybe_append_deferred_hint("Missing or invalid 'tasks' array", schema, &input);
         assert!(result.contains("Missing or invalid 'tasks' array"));
-        assert!(result.contains("ToolSearch"));
+        assert!(result.contains("Missing required fields: tasks"));
+        assert!(!result.contains("ToolSearch"));
     }
 
     #[test]
@@ -119,7 +134,8 @@ mod tests {
         });
         let input = json!({"a": "present"});
         let result = maybe_append_deferred_hint("validation failed", schema, &input);
-        assert!(result.contains("ToolSearch"));
+        assert!(result.contains("Missing required fields: b"));
+        assert!(!result.contains("not loaded"));
     }
 
     // -- execute_single integration tests (deferred tool hint) ----------------
@@ -162,6 +178,62 @@ mod tests {
         }
         fn category(&self) -> aion_protocol::events::ToolCategory {
             aion_protocol::events::ToolCategory::Exec
+        }
+    }
+
+    struct MockScriptDenial;
+
+    #[async_trait::async_trait]
+    impl Tool for MockScriptDenial {
+        fn name(&self) -> &str {
+            "ExecCommand"
+        }
+        fn description(&self) -> &str {
+            "Test command"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            json!({})
+        }
+        fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+            false
+        }
+        async fn execute(&self, input: serde_json::Value) -> aion_types::tool::ToolResult {
+            aion_types::tool::ToolResult {
+                content: input["result"].as_str().unwrap().to_string(),
+                is_error: input["failed"].as_bool().unwrap(),
+            }
+        }
+        fn category(&self) -> aion_protocol::events::ToolCategory {
+            aion_protocol::events::ToolCategory::Exec
+        }
+    }
+
+    #[tokio::test]
+    async fn script_policy_failure_is_identified_without_suggesting_a_new_approval() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(MockScriptDenial));
+        let refused =
+            "Exit code: 1\nSTDOUT:\n\nSTDERR:\nPSSecurityException\nFullyQualifiedErrorId : UnauthorizedAccess";
+        for (failed, output, expected) in [
+            (true, refused, true),
+            (false, refused, false),
+            (true, "Permission denied", false),
+        ] {
+            let call = ContentBlock::ToolUse {
+                id: "script".into(),
+                name: "ExecCommand".into(),
+                input: json!({
+                    "cmd":r#"& "$pwd\check.ps1""#,"shell":"powershell","failed":failed,"result":output
+                }),
+                extra: None,
+            };
+            let (result, _, _) = execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            let ContentBlock::ToolResult { content, is_error, .. } = result else {
+                panic!("missing result")
+            };
+            assert_eq!(is_error, failed);
+            assert_eq!(content.contains("PowerShell denied this script"), expected);
+            assert!(content.contains(output));
         }
     }
 
@@ -230,7 +302,8 @@ mod tests {
         if let ContentBlock::ToolResult { content, is_error, .. } = &result {
             assert!(is_error);
             assert!(content.contains("Missing or invalid 'tasks' array"));
-            assert!(content.contains("ToolSearch"));
+            assert!(content.contains("Missing required fields: tasks"));
+            assert!(!content.contains("ToolSearch"));
         } else {
             panic!("expected ToolResult");
         }

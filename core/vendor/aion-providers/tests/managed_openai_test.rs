@@ -16,6 +16,13 @@ use tokio::time::timeout;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+#[path = "managed/retry_guard.rs"]
+mod retry_guard;
+#[path = "managed/stream.rs"]
+mod stream;
+#[path = "managed/timing.rs"]
+mod timing;
+
 const SENTINEL: &str = "PRIVATE-UPSTREAM-SENTINEL";
 const DEADLINE: Duration = Duration::from_secs(2);
 
@@ -285,39 +292,50 @@ async fn managed_recovery_drops_a_silent_error_body_before_retrying() {
 }
 
 #[tokio::test]
-async fn managed_recovery_retries_a_truncated_initial_json_body() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let root = format!("http://{}", listener.local_addr().unwrap());
-    let observed = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        read_request(&mut socket).await;
-        socket
-            .write_all(
-                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 999999\r\n\r\n{\"error\":",
-            )
-            .await
-            .unwrap();
-        drop(socket);
-        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
-        read_request(&mut socket).await;
-        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-    });
-    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(events.last(), Some(LlmEvent::Done { .. })));
-    observed.await.unwrap();
+async fn managed_truncated_initial_json_never_resubmits_an_ambiguous_post() {
+    let request_id = "20261214093354123000000aabbccddAb12Cd34";
+    for (mode, success) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            r#"{"choices":[{"message":{"content":"partial"#,
+        ),
+        (
+            OpenAiApiMode::Responses,
+            r#"{"output":[{"type":"message","content":[{"text":"partial"#,
+        ),
+    ] {
+        for prefix in [r#"{"error":"#, success] {
+            let header = if prefix == success { request_id } else { SENTINEL };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let root = format!("http://{}", listener.local_addr().unwrap());
+            let observed = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_request(&mut socket).await;
+                let body = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-oneapi-request-id: {header}\r\ncontent-length: 999999\r\n\r\n{prefix}{SENTINEL}"
+                );
+                socket.write_all(body.as_bytes()).await.unwrap();
+                drop(socket);
+                if let Ok(Ok((mut socket, _))) = timeout(Duration::from_secs(1), listener.accept()).await {
+                    read_request(&mut socket).await;
+                    socket
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    return 2;
+                }
+                1
+            });
+            let error = timeout(DEADLINE, collect(&provider(&root, mode)))
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(observed.await.unwrap(), 1, "unexpected replay for {mode:?}");
+            assert!(matches!(error, ProviderError::Connection(_)));
+            assert_eq!(error.managed_request_id(), (header == request_id).then_some(request_id));
+            assert_safe(&format!("{error:?} {error}"));
+        }
+    }
 }
 
 #[tokio::test]
@@ -402,6 +420,331 @@ async fn managed_prefix_preserves_base_path_for_both_protocols() {
             assert_eq!(requests[0].headers["authorization"], "Bearer synthetic-credential");
         }
     }
+}
+
+#[tokio::test]
+async fn managed_400_diagnostic_retains_only_the_gateway_correlation_id() {
+    let request_id = "20261214093354123000000aabbccddAb12Cd34";
+    for (header, valid) in [(request_id, true), (SENTINEL, false)] {
+        let server = server(
+            ResponseTemplate::new(400)
+                .insert_header("x-oneapi-request-id", header)
+                .insert_header("x-request-id", SENTINEL)
+                .set_body_json(json!({"error":{"code":"native_request_failed","message":SENTINEL}})),
+        )
+        .await;
+        let error = collect(&provider(&server.uri(), OpenAiApiMode::Responses))
+            .await
+            .unwrap_err();
+        assert_safe(&format!("{error:?} {error}"));
+        assert_eq!(error.to_string().contains(request_id), valid);
+        assert_one(&server).await;
+    }
+}
+
+#[tokio::test]
+async fn managed_responses_replay_only_gateway_accepted_fields() {
+    use aion_types::message::{ContentBlock, Message, Role};
+    let mut req = request();
+    req.messages = vec![
+        Message::new(Role::User, vec![ContentBlock::Text { text: "file".into() }]),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ProviderItem {
+                    provider: "openai_responses".into(),
+                    item: json!({
+                        "type":"reasoning","id":"rs_1","content":[],"encrypted_content":"private",
+                        "summary":[{"type":"summary_text","text":"summary","extension":1}]
+                    }),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_x".into(),
+                    name: "Read".into(),
+                    input: json!({}),
+                    extra: Some(json!({
+                        "openai_responses":{"function_call":{"type":"function_call","id":"fc_x","status":"completed",
+                        "name":"Read","namespace":"tools","arguments":"{}","call_id":"call_x"}}
+                    })),
+                },
+            ],
+        ),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call_x".into(),
+                content: "file result".into(),
+                is_error: false,
+            }],
+        ),
+    ];
+    let mode = OpenAiApiMode::Responses;
+    let server = server(successful_stream(mode)).await;
+    provider(&server.uri(), mode).stream(&req).await.unwrap();
+    let calls = server.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 1);
+    let body: Value = calls[0].body_json().unwrap();
+    assert_eq!(
+        body["input"][1],
+        json!({"type":"reasoning","id":"rs_1","encrypted_content":"private",
+        "summary":[{"type":"summary_text","text":"summary"}]})
+    );
+    assert_eq!(
+        body["input"][2],
+        json!({"type":"function_call","name":"Read","id":"fc_x","status":"completed",
+        "arguments":"{}","call_id":"call_x"})
+    );
+    assert_eq!(body["input"][3]["output"], "file result");
+
+    // A different channel may not recognize the previous channel's item id.
+    // Rebuild the wire history only, preserving the tool call_id and output.
+    req.messages[1].content.remove(0);
+    let gateway = scripted_server(vec![
+        ResponseTemplate::new(400).set_body_json(json!({"error":{"code":"native_request_failed"}})),
+        successful_stream(mode),
+    ])
+    .await;
+    let mut stream = provider(&gateway.uri(), mode).stream(&req).await.unwrap();
+    while stream.recv().await.is_some() {}
+    let calls = gateway.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 2);
+    let mut original: Value = calls[0].body_json().unwrap();
+    assert_eq!(original["input"][1]["call_id"], "call_x");
+    original["input"][1].as_object_mut().unwrap().remove("id");
+    original["input"][1].as_object_mut().unwrap().remove("status");
+    assert_eq!(calls[1].body_json::<Value>().unwrap(), original);
+}
+
+fn document_continuation() -> LlmRequest {
+    use aion_types::message::{ContentBlock, Message, Role};
+    let mut req = request();
+    req.messages = vec![
+        Message::new(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "read the document".into(),
+            }],
+        ),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ProviderItem {
+                    provider: "openai_responses".into(),
+                    item: json!({
+                        "type":"reasoning","id":"rs_1","encrypted_content":"encrypted","summary":[]
+                    }),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    input: json!({"path":"file.docx"}),
+                    extra: None,
+                },
+            ],
+        ),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: "processed-once".into(),
+                is_error: false,
+            }],
+        ),
+    ];
+    req
+}
+
+#[tokio::test]
+async fn managed_400_rebuilds_only_rejected_responses_history_once() {
+    let req = document_continuation();
+    for (code, should_repair, succeeds) in [
+        ("invalid_encrypted_content", true, true),
+        ("native_request_failed", true, true),
+        ("native_request_failed", true, false),
+        ("content_policy_violation", false, false),
+        ("bad_model", false, false),
+        ("native_invalid_request", false, false),
+    ] {
+        let error = || ResponseTemplate::new(400).set_body_json(json!({"error":{"code":code,"message":SENTINEL}}));
+        let server = scripted_server(vec![
+            error(),
+            if succeeds {
+                successful_stream(OpenAiApiMode::Responses)
+            } else {
+                error()
+            },
+        ])
+        .await;
+        let provider = provider(&server.uri(), OpenAiApiMode::Responses);
+        let response = provider.stream(&req).await;
+        assert_eq!(response.is_ok(), succeeds, "{code}");
+        if let Err(error) = response {
+            assert_safe(&format!("{error:?} {error}"));
+        }
+        let calls = server.received_requests().await.unwrap();
+        assert_eq!(calls.len(), if should_repair { 2 } else { 1 }, "{code}");
+        if should_repair {
+            let mut original: Value = calls[0].body_json().unwrap();
+            let retry: Value = calls[1].body_json().unwrap();
+            let input = original["input"].as_array_mut().unwrap();
+            assert_eq!(input.remove(1)["type"], "reasoning");
+            assert_eq!(input[1]["call_id"], "call_1");
+            assert_eq!(input[2]["output"], "processed-once");
+            assert_eq!(retry, original);
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_400_applies_distinct_repairs_without_replaying_a_tool_or_resetting_transient_retries() {
+    let mode = OpenAiApiMode::Responses;
+    let unsupported = || {
+        ResponseTemplate::new(400).set_body_json(json!({"error":{
+            "code":"unsupported_parameter","param":"include","message":SENTINEL
+        }}))
+    };
+    let encrypted = || {
+        ResponseTemplate::new(400).set_body_json(json!({"error":{
+            "code":"invalid_encrypted_content","message":SENTINEL
+        }}))
+    };
+    let server = scripted_server(vec![
+        unsupported(),
+        encrypted(),
+        ResponseTemplate::new(502),
+        successful_stream(mode),
+    ])
+    .await;
+    let mut stream = provider(&server.uri(), mode)
+        .stream(&document_continuation())
+        .await
+        .unwrap();
+    assert!(matches!(stream.recv().await, Some(LlmEvent::TextDelta(text)) if text == "recovered"));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    let mut expected = requests[0].body_json::<Value>().unwrap();
+    assert_eq!(
+        expected.as_object_mut().unwrap().remove("include"),
+        Some(json!(["reasoning.encrypted_content"]))
+    );
+    assert_eq!(requests[1].body_json::<Value>().unwrap(), expected);
+    assert_eq!(expected["input"].as_array_mut().unwrap().remove(1)["type"], "reasoning");
+    assert_eq!(expected["input"][2]["output"], "processed-once");
+    assert_eq!(requests[2].body_json::<Value>().unwrap(), expected);
+    assert_eq!(requests[2].body, requests[3].body);
+
+    let repeated = scripted_server(vec![unsupported(), unsupported(), successful_stream(mode)]).await;
+    let error = provider(&repeated.uri(), mode)
+        .stream(&document_continuation())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Api { status: 400, .. }));
+    assert_eq!(repeated.received_requests().await.unwrap().len(), 2);
+    assert_safe(&error.to_string());
+}
+
+#[tokio::test]
+async fn managed_400_does_not_drop_user_fields_change_models_or_retry_without_a_fix() {
+    for param in ["model", "input", "tools", "reasoning", "instructions", "not_include"] {
+        let error = ResponseTemplate::new(400).set_body_json(json!({"error":{
+            "code":"unsupported_parameter","param":param,"message":"unsupported include"
+        }}));
+        let service = server(error).await;
+        let result = provider(&service.uri(), OpenAiApiMode::Responses)
+            .stream(&document_continuation())
+            .await;
+        assert!(matches!(result, Err(ProviderError::Api { status: 400, .. })));
+        assert_one(&service).await;
+    }
+    let mut req = document_continuation();
+    req.messages[1].content.remove(0);
+    let service =
+        server(ResponseTemplate::new(400).set_body_json(json!({"error":{"code":"native_request_failed"}}))).await;
+    assert!(
+        provider(&service.uri(), OpenAiApiMode::Responses)
+            .stream(&req)
+            .await
+            .is_err()
+    );
+    assert_one(&service).await;
+}
+
+#[tokio::test]
+async fn managed_400_encrypted_reasoning_repairs_regular_followups_but_never_unrelated_tool_ids() {
+    use aion_types::message::{ContentBlock, Message, Role};
+    let mode = OpenAiApiMode::Responses;
+    let rejected = |code: &str| ResponseTemplate::new(400).set_body_json(json!({"error":{"code":code}}));
+    let mut req = document_continuation();
+    req.messages[1].content.truncate(1);
+    req.messages[1].content.push(ContentBlock::Text {
+        text: "previous answer".into(),
+    });
+    req.messages[2] = Message::new(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "follow up".into(),
+        }],
+    );
+    let service = scripted_server(vec![rejected("invalid_encrypted_content"), successful_stream(mode)]).await;
+    let mut stream = provider(&service.uri(), mode).stream(&req).await.unwrap();
+    while stream.recv().await.is_some() {}
+    let calls = service.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 2);
+    let mut original = calls[0].body_json::<Value>().unwrap();
+    assert_eq!(original["input"].as_array_mut().unwrap().remove(1)["type"], "reasoning");
+    assert_eq!(calls[1].body_json::<Value>().unwrap(), original);
+    let generic = server(rejected("native_request_failed")).await;
+    assert!(provider(&generic.uri(), mode).stream(&req).await.is_err());
+    assert_one(&generic).await;
+    let mut req = document_continuation();
+    req.messages[1].content.remove(0);
+    let ContentBlock::ToolUse { extra, .. } = &mut req.messages[1].content[0] else {
+        unreachable!()
+    };
+    *extra = Some(
+        json!({"openai_responses":{"function_call":{"type":"function_call","id":"fc_a",
+         "call_id":"call_1","name":"read","arguments":json!({"path":"file.docx"}).to_string(),"status":"completed"}}}),
+    );
+    let service = server(rejected("invalid_encrypted_content")).await;
+    assert!(provider(&service.uri(), mode).stream(&req).await.is_err());
+    assert_one(&service).await;
+}
+
+#[tokio::test]
+async fn managed_400_honors_stop_and_one_budget_after_repair() {
+    let mode = OpenAiApiMode::Responses;
+    let reject = || ResponseTemplate::new(400).set_body_json(json!({"error":{"code":"native_request_failed"}}));
+    let service = scripted_server(vec![
+        reject().insert_header("retry-after", "1"),
+        successful_stream(mode),
+    ])
+    .await;
+    let client = provider(&service.uri(), mode);
+    let req = document_continuation();
+    let beyond = server(reject().insert_header("retry-after", "61")).await;
+    let blocked = timeout(DEADLINE, provider(&beyond.uri(), mode).stream(&req))
+        .await
+        .unwrap();
+    assert!(matches!(blocked, Err(ProviderError::Api { status: 400, .. })));
+    assert_one(&beyond).await;
+    let mut future = Box::pin(client.stream(&req));
+    assert!(timeout(Duration::from_millis(300), &mut future).await.is_err());
+    drop(future);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_one(&service).await;
+    let service = scripted_server(vec![
+        reject(),
+        ResponseTemplate::new(502),
+        ResponseTemplate::new(500),
+        ResponseTemplate::new(429),
+        ResponseTemplate::new(502),
+        ResponseTemplate::new(503),
+        successful_stream(mode),
+    ])
+    .await;
+    let error = provider(&service.uri(), mode).stream(&req).await.unwrap_err();
+    assert!(matches!(error, ProviderError::Api { status: 503, .. }));
+    assert_eq!(service.received_requests().await.unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -819,11 +1162,10 @@ async fn managed_connection_error_values_omit_url() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let requests = tokio::spawn(async move {
-        for _ in 0..6 {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            read_request(&mut socket).await;
-            drop(socket);
-        }
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        drop(socket);
+        assert!(timeout(Duration::from_secs(1), listener.accept()).await.is_err());
     });
     let error = timeout(
         Duration::from_secs(22),
@@ -993,34 +1335,22 @@ async fn managed_chat_limits_reconnections_and_never_replays_the_post() {
 }
 
 #[tokio::test]
-async fn managed_recovers_a_lost_initial_response_before_stream_consumption() {
+async fn managed_lost_headers_after_post_are_not_proof_that_inference_was_rejected() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let observed_requests = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         read_request(&mut socket).await;
         drop(socket);
-        let (mut socket, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
-        read_request(&mut socket).await;
-        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n";
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-        2
+        assert!(timeout(Duration::from_secs(1), listener.accept()).await.is_err());
     });
-    let events = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::ChatCompletions)))
+    let error = timeout(DEADLINE, collect(&provider(&root, OpenAiApiMode::Responses)))
         .await
         .unwrap()
-        .unwrap();
-    assert!(matches!(events.as_slice(), [LlmEvent::TextDelta(text), LlmEvent::Done { .. }] if text == "recovered"));
-    assert_eq!(observed_requests.await.unwrap(), 2);
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Connection(ref text) if text == "Managed transport failure"));
+    assert_safe(&format!("{error:?} {error}"));
+    observed_requests.await.unwrap();
 }
 
 #[tokio::test]
@@ -1056,10 +1386,7 @@ async fn managed_done_without_finish_reason_does_not_invent_terminal_event() {
     let events = collect(&provider(&server.uri(), OpenAiApiMode::ChatCompletions))
         .await
         .unwrap();
-    assert!(
-        events.is_empty(),
-        "the higher-level wrapper must reject a missing terminal: {events:?}"
-    );
+    assert!(matches!(events.as_slice(), [LlmEvent::Error(detail)] if detail.ends_with("kind=invalid")));
     assert_one(&server).await;
 }
 

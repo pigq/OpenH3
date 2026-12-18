@@ -498,7 +498,7 @@ describe('useGuidAssistantSelection', () => {
       } as unknown as ManagedAgent,
     ];
 
-    const { result } = renderHook(() =>
+    const { result, rerender } = renderHook(() =>
       useGuidAssistantSelection({
         resetAssistant: false,
       })
@@ -511,6 +511,10 @@ describe('useGuidAssistantSelection', () => {
     expect(result.current.selectedAssistantBackend).toBe('aionrs');
     expect(result.current.selectedMode).toBe('default');
     expect(result.current.currentAgentModeOptions.map((mode) => mode.value)).toEqual(['default', 'auto_edit', 'yolo']);
+    act(() => result.current.setSelectedMode('auto_edit'));
+    mockManagedAgents = [{ ...mockManagedAgents[0] }];
+    await act(async () => rerender());
+    expect(result.current.selectedMode).toBe('auto_edit');
   });
 });
 

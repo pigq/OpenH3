@@ -292,11 +292,17 @@ export const useGuidAssistantSelection = ({
     });
   }, [selectedAssistantId, selectedAssistantModels, selectedAgentRuntimeModelInfo]);
 
+  const modeScope = useRef<string | null>(null);
   useEffect(() => {
-    const fallbackMode =
-      selectedAgentRuntimeModeState.currentMode || selectedAgentRuntimeModeState.options[0]?.value || 'default';
-    _setSelectedMode(fallbackMode);
-  }, [selectedAgentRuntimeModeState]);
+    const changed = modeScope.current !== selectedAssistantId;
+    modeScope.current = selectedAssistantId;
+    const { currentMode, options } = selectedAgentRuntimeModeState;
+    _setSelectedMode((previous) =>
+      !changed && (options.length === 0 || options.some((option) => option.value === previous))
+        ? previous
+        : currentMode || options[0]?.value || 'default'
+    );
+  }, [selectedAgentRuntimeModeState, selectedAssistantId]);
 
   const thoughtLevelSelectionScopeRef = useRef<string | null>(null);
   useEffect(() => {

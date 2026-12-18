@@ -904,6 +904,9 @@ describe('generic ComfyUI MCP tools', () => {
   it('registers browser-independent research and scopes source discovery to the selected request', async () => {
     expect(registered.has('openh3_web_search')).toBe(true);
     expect(registered.has('openh3_web_fetch')).toBe(true);
+    const search = registered.get('openh3_web_search')!;
+    expect(z.object(search.schema).parse({ query: '公开资料', verify: true })).toMatchObject({ verify: true });
+    expect(search.description).toContain('verify=true');
     respond({ sources: [], attempts: [] });
     await invoke('openh3_comfy_sources', { component: 'z', repositories: ['Org/Model'] });
     expect(requestBody()).toEqual({ requestId, component: 'z', repositories: ['Org/Model'] });

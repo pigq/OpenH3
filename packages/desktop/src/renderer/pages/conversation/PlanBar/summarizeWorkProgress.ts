@@ -1,5 +1,6 @@
 import type { WorkSnapshot, WorkStatus, WorkTask } from './workProgress';
 import type { TFunction } from 'i18next';
+import { MANAGED_ERROR_KEYS } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
 
 type Overview = {
   status: WorkStatus | 'partial' | 'history';
@@ -13,6 +14,9 @@ export const visibleWorkRows = (tasks: WorkTask[]): WorkTask[] =>
 
 /** Keep internal messages, paths and stack traces out of the compact failure summary. */
 export function workProgressFailureReason(snapshot: WorkSnapshot, t: TFunction): string {
+  if (snapshot.failure?.managedReason) {
+    return t(`conversation.agentError.${MANAGED_ERROR_KEYS[snapshot.failure.managedReason]}.title`);
+  }
   if (snapshot.failure?.code) {
     return t(`conversation.agentError.codes.${snapshot.failure.code}.title`, {
       defaultValue: t('conversation.agentError.fallbackTitle'),

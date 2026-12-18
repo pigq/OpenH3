@@ -1,6 +1,6 @@
 import type { CloudAccountRequest, CloudAccountResponse } from '@/common/types/platform/cloudAccount';
 import { httpRequest, isBackendHttpError } from '@/common/adapter/httpBridge';
-import { safeCloudError } from '@/common/adapter/httpBridge/cloudAccount';
+import { FRESH_MODELS_PATH, safeCloudError } from '@/common/adapter/httpBridge/cloudAccount';
 
 // Browser requests use the existing same-origin Core adapter. Desktop uses only
 // the sender-checked preload operation, never renderer loopback HTTP.
@@ -45,10 +45,11 @@ export async function requestCloudAccount(request: CloudAccountRequest): Promise
       'mediaModels',
       'mediaModelsV2',
     ].includes(request.operation);
+    const path = request.operation === 'models' && request.input?.fresh ? FRESH_MODELS_PATH : paths[request.operation];
     const data = await httpRequest<Extract<CloudAccountResponse, { success: true }>['data']>(
       get ? 'GET' : 'POST',
-      `/api/cloud-account/${paths[request.operation]}`,
-      'input' in request ? request.input : get ? undefined : {}
+      `/api/cloud-account/${path}`,
+      get ? undefined : 'input' in request ? request.input : {}
     );
     return { success: true, data };
   } catch (error) {

@@ -8,14 +8,16 @@ vi.mock('@/renderer/components/ContentCatalog/useContentCatalog', () => ({
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LayoutContext } from '@/renderer/hooks/context/LayoutContext';
 import { COMFY_FAMILIES } from '@/renderer/pages/guid/Creation/comfyDraft';
 import type { ModelCenterEntry } from '@/renderer/pages/guid/Creation/modelCenterEntry';
+import type { ChatFileRef } from '@/common/types/chatFile';
 
 const {
+  refreshCatalog,
   modelSelectionMock,
   agentSelectionMock,
   locationMock,
@@ -28,6 +30,7 @@ const {
   sendMock,
   navigateMock,
 } = vi.hoisted(() => ({
+  refreshCatalog: vi.fn(),
   modelSelectionMock: {
     modelList: [],
     isGoogleAuth: false,
@@ -92,7 +95,7 @@ const {
   guidInputMock: {
     input: '',
     setInput: vi.fn(),
-    files: [],
+    files: [] as ChatFileRef[],
     setFiles: vi.fn(),
     dir: '',
     setDir: vi.fn(),
@@ -165,6 +168,9 @@ vi.mock('@/renderer/hooks/chat/useInputFocusRing', () => ({
 
 vi.mock('@/renderer/pages/guid/hooks/useGuidModelSelection', () => ({
   useGuidModelSelection: () => modelSelectionMock,
+}));
+vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/Provider', () => ({
+  useOptionalCloudAccount: () => ({ refreshCatalog }),
 }));
 
 const useGuidAssistantSelectionMock = vi.fn(() => agentSelectionMock);
@@ -315,6 +321,8 @@ describe('GuidPage', () => {
     locationMock.key = 'guid-location';
     locationMock.pathname = '/guid';
     guidInputMock.input = '';
+    guidInputMock.files = [];
+    modelSelectionMock.current_model = undefined;
     navigateMock.mockReset();
     swrMock.useSWRMock.mockReturnValue({ data: null });
     capturedGuidActionRowProps.length = 0;
@@ -357,6 +365,39 @@ describe('GuidPage', () => {
         deletable: false,
       },
     ];
+  });
+
+  it('shows the OCR hint only for ordinary Core chats with a managed text-only model and a picture', async () => {
+    refreshCatalog.mockClear();
+    const model = {
+      id: 'managed',
+      name: 'Cloud',
+      use_model: 'opaque',
+      managed_by: 'cloud_account',
+      model_settings: { opaque: { image_input: 'unsupported' } },
+    };
+    modelSelectionMock.current_model = model;
+    guidInputMock.files = [{ kind: 'project', pe_id: 'p', relative_path: 'notes/example.jpeg' }];
+    const view = render(<GuidPage />);
+    const hint = 'conversation.chat.managedTextOnlyImages';
+    expect(await screen.findByText(hint)).toBeVisible();
+    expect(refreshCatalog).toHaveBeenCalledExactlyOnceWith(false);
+    guidInputMock.files = [{ kind: 'local', path: 'notes/example.jpg.txt' }];
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    guidInputMock.files = [{ kind: 'local', path: 'notes/example.jpg' }];
+    modelSelectionMock.current_model = { ...model, managed_by: undefined };
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    modelSelectionMock.current_model = model;
+    agentSelectionMock.selectedAssistantBackend = 'claude';
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    agentSelectionMock.selectedAssistantBackend = 'aionrs';
+    locationMock.pathname = '/ai-creation';
+    view.rerender(<GuidPage />);
+    expect(screen.queryByText(hint)).toBeNull();
+    expect(refreshCatalog).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the existing replace contract for ordinary Guid prefills', () => {
@@ -837,6 +878,33 @@ describe('GuidPage', () => {
     expect(agentSelectionMock.setSelectedMode).toHaveBeenCalledWith('yolo', { persistPreference: false });
     view.unmount();
     modelSelectionMock.current_model = undefined;
+  });
+
+  it('retains a manual permission choice when a provider refreshes after loading defaults', async () => {
+    swrMock.useSWRMock.mockImplementation((key: unknown) => ({
+      data: typeof key === 'string' && key.startsWith('guid.assistant.detail.') ? assistantDetailFixture : undefined,
+    }));
+    resolveGuidAssistantDefaultsMock.mockReturnValue({
+      modelId: undefined,
+      permissionMode: 'yolo',
+      disabledBuiltinSkillIds: [],
+      skillIds: [],
+      mcpIds: [],
+    });
+    const view = render(<GuidPage />);
+    await waitFor(() =>
+      expect(agentSelectionMock.setSelectedMode).toHaveBeenCalledWith('yolo', { persistPreference: false })
+    );
+    const select = capturedGuidActionRowProps.at(-1)?.onModeSelect as (mode: string) => void;
+    select('default');
+    agentSelectionMock.setSelectedMode.mockClear();
+    modelSelectionMock.modelList = [
+      { id: 'fresh', name: 'Fresh', models: ['fresh'], use_model: 'fresh', enabled: true },
+    ];
+    await act(async () => view.rerender(<GuidPage />));
+    expect(agentSelectionMock.setSelectedMode).not.toHaveBeenCalled();
+    view.unmount();
+    modelSelectionMock.modelList = [];
   });
 
   it('applies an aionrs assistant default model after provider models load', async () => {

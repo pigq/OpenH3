@@ -119,10 +119,14 @@ export function browserCloudCheckout(order: CloudTopupOrder, intent: CloudTopupC
   };
 }
 
+/** Core may reuse a fresh catalog for automatic checks. Manual refresh uses plain models. */
+export const FRESH_MODELS_PATH = 'models?fresh=true';
+
 /** Finite practical operation caps. Credential and failure bodies stay at 64 KiB. */
 export function cloudSuccessLimit(path: string): number {
   switch (path) {
     case 'models':
+    case FRESH_MODELS_PATH:
     case 'media-models':
     case 'media-models-v2':
       return 8 * 1024 * 1024;

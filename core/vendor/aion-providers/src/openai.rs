@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -24,12 +25,15 @@ impl OpenAIProvider {
     ///
     /// `issuer_root` must be a trusted, validated issuer origin supplied by the
     /// caller. The explicit catalog mode selects the fixed `/v1` endpoint;
-    /// compatibility overrides cannot redirect it. This does not constrain
-    /// gateway retries or the caller's higher-level agent retry policy.
+    /// compatibility overrides cannot redirect it. Set `compat.image_input`
+    /// to `Supported` only for a verified image-input grant on this request.
+    /// All other values reject image blocks, including prior turns.
+    ///
+    /// This does not constrain gateway retries or the caller's agent retry policy.
     /// A gateway may opt into byte-exact stream reattachment. Dropping the stream
     /// receiver cancels even a silent upstream response.
-    /// A lost initial response can repeat upstream computation; consumed streams
-    /// are never replaced with a new model request.
+    /// Neither a lost initial response nor an interrupted event stream triggers
+    /// a replacement inference request.
     pub fn new_managed(
         api_key: &str,
         issuer_root: &str,
@@ -56,10 +60,28 @@ impl OpenAIProvider {
 
         Self { inner }
     }
+
+    /// Revalidate the original managed selection after each backoff and before
+    /// another POST, including corrected requests. The first request remains
+    /// authorized by the caller. The permit is released at the first send poll.
+    /// Only trusted local error classifications may be returned by this hook.
+    #[must_use]
+    pub fn with_managed_retry_guard<F, Fut>(mut self, guard: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Box<dyn Send + Sync>, ProviderError>> + Send + 'static,
+    {
+        self.inner.set_managed_retry_guard(Arc::new(move || Box::pin(guard())));
+        self
+    }
 }
 
 #[async_trait]
 impl LlmProvider for OpenAIProvider {
+    fn is_managed(&self) -> bool {
+        self.inner.is_managed()
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
         self.inner.stream(request).await
     }
@@ -153,8 +175,6 @@ impl StreamState {
 }
 
 pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState, auto_tool_id: bool) -> Vec<LlmEvent> {
-    let mut events = Vec::new();
-
     let json: Value = match serde_json::from_str(data) {
         Ok(v) => v,
         Err(_) => {
@@ -162,20 +182,23 @@ pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState, auto_tool_id:
             if state.managed {
                 state.stream_error = Some(ProviderError::Parse("Malformed managed stream frame".into()));
             }
-            return events;
+            return Vec::new();
         }
     };
-    state.diagnostics.observe_json(&json);
+    parse_sse_value(&json, data.as_bytes(), state, auto_tool_id)
+}
+
+pub(crate) fn parse_sse_value(json: &Value, raw: &[u8], state: &mut StreamState, auto_tool_id: bool) -> Vec<LlmEvent> {
+    let mut events = Vec::new();
+    state.diagnostics.observe_json(json);
 
     // Some gateways deliver terminal errors as a data frame in a 200-status
     // stream (`data: {"error": ...}`). Record the error so the stream
     // processor fails the stream instead of producing an empty outcome.
     if json.get("error").is_some_and(|error| !error.is_null()) {
-        state.stream_error = Some(
-            provider_error_from_json_body(&json, data.as_bytes()).unwrap_or_else(|| {
-                ProviderError::Parse("Provider returned an error payload inside a successful stream".to_string())
-            }),
-        );
+        state.stream_error = Some(provider_error_from_json_body(json, raw).unwrap_or_else(|| {
+            ProviderError::Parse("Provider returned an error payload inside a successful stream".to_string())
+        }));
         return events;
     }
 
@@ -194,6 +217,10 @@ pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState, auto_tool_id:
     let Some(choice) = json["choices"].as_array().and_then(|c| c.first()) else {
         return events;
     };
+    if state.managed && state.pending_done.is_some() {
+        state.stream_error = Some(ProviderError::Parse("Unexpected delta after completion".into()));
+        return events;
+    }
 
     let delta = &choice["delta"];
 
@@ -220,14 +247,28 @@ pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState, auto_tool_id:
     if let Some(tool_calls) = delta["tool_calls"].as_array() {
         for tc in tool_calls {
             let index = tc["index"].as_u64().unwrap_or(0) as usize;
+            // Never grow a vector to an arbitrary upstream-supplied index.
+            if state.managed && (index >= 4096 || (!tc["index"].is_null() && !tc["index"].is_u64())) {
+                state.stream_error = Some(ProviderError::Parse("Invalid managed tool index".into()));
+                return Vec::new();
+            }
+            let managed = state.managed;
             let acc = state.get_or_create_tool(index);
 
             if let Some(id) = tc["id"].as_str() {
+                if managed && !acc.id.is_empty() && acc.id != id {
+                    state.stream_error = Some(ProviderError::Parse("Conflicting managed tool ID".into()));
+                    return Vec::new();
+                }
                 acc.id = id.to_string();
             }
             // Only overwrite when non-empty — some third-party APIs send `"name":""`
             // in every delta chunk which would erase the real name from the first chunk.
             if let Some(name) = tc["function"]["name"].as_str().filter(|n| !n.is_empty()) {
+                if managed && !acc.name.is_empty() && acc.name != name {
+                    state.stream_error = Some(ProviderError::Parse("Conflicting managed tool name".into()));
+                    return Vec::new();
+                }
                 acc.name = name.to_string();
             }
             if let Some(args) = tc["function"]["arguments"].as_str() {
@@ -244,12 +285,16 @@ pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState, auto_tool_id:
     if let Some(finish_reason) = choice["finish_reason"].as_str() {
         // Validate only the completed accumulation: arguments may be fragmented
         // across deltas. Do this before BYOK's ID/default-object normalization.
+        let mut call_ids = std::collections::HashSet::new();
         if state.managed
-            && state.tool_calls.iter().any(|tc| {
-                tc.id.trim().is_empty()
-                    || tc.name.trim().is_empty()
-                    || !serde_json::from_str::<Value>(&tc.arguments).is_ok_and(|input| input.is_object())
-            })
+            && ((finish_reason == "tool_calls" && state.tool_calls.is_empty())
+                || (!state.tool_calls.is_empty() && !matches!(finish_reason, "tool_calls" | "stop"))
+                || state.tool_calls.iter().any(|tc| {
+                    tc.id.trim().is_empty()
+                        || !call_ids.insert(&tc.id)
+                        || tc.name.trim().is_empty()
+                        || !serde_json::from_str::<Value>(&tc.arguments).is_ok_and(|input| input.is_object())
+                }))
         {
             state.stream_error = Some(ProviderError::Parse("Malformed managed tool call".into()));
             return Vec::new();

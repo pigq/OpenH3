@@ -1,11 +1,13 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Button } from '@arco-design/web-react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Outlet } from 'react-router-dom';
 import { SWRConfig, useSWRConfig } from 'swr';
 import type { CloudAccountRequest } from '@/common/types/platform/cloudAccount';
 import type { IProvider, TProviderWithModel } from '@/common/config/storage';
 import { useAionrsModelSelection } from '@/renderer/pages/conversation/platforms/aionrs/useAionrsModelSelection';
+import { ManagedImageNotice } from '@/renderer/components/chat/SendBox/ManagedImageNotice';
 import CloudAccount from '@/renderer/components/settings/SettingsModal/CloudAccount';
 import { fromApiModel } from '@/common/adapter/apiModelMapper';
 const f = vi.hoisted(() => ({ desktop: true, request: vi.fn(), tabs: [] as unknown[], providers: [] as IProvider[] }));
@@ -284,7 +286,7 @@ it('clears a rehydrated official selection using the existing disabled-provider 
   expect(rehydrated.managed_by).toBeUndefined();
   const Current = () => {
     const selection = useAionrsModelSelection({ initialModel: rehydrated, onSelectModel: vi.fn() });
-    return <span data-testid='current-selection'>{selection.current_model?.use_model ?? 'none'}</span>;
+    return <span data-testid='current-selection'>{selection.current_model?.use_model ?? selection.managedBlock}</span>;
   };
   render(
     host(
@@ -293,10 +295,10 @@ it('clears a rehydrated official selection using the existing disabled-provider 
       </MemoryRouter>
     )
   );
-  await waitFor(() => expect(screen.getByTestId('current-selection')).toHaveTextContent('none'));
+  await waitFor(() => expect(screen.getByTestId('current-selection')).toHaveTextContent('login_required'));
 });
 
-it('includes persisted tool-less official models and requires explicit reselection after protocol replacement or withdrawal', async () => {
+it('updates the active official protocol without a model switch and blocks a withdrawn selection', async () => {
   const official = {
     id: 'official',
     name: 'Managed',
@@ -312,29 +314,35 @@ it('includes persisted tool-less official models and requires explicit reselecti
     },
   } as IProvider;
   f.providers = [official];
+  let catalogError: string | undefined;
+  let models: unknown[] = [];
+  let generation = '1';
   f.request.mockImplementation(async (r: CloudAccountRequest) => ({
-    success: true,
+    success: !(r.operation === 'models' && catalogError),
+    code: catalogError,
     data:
-      r.operation === 'capabilities'
-        ? {
-            availability: 'available',
-            registration_enabled: true,
-            password_login_enabled: true,
-            password_reset_enabled: false,
-            email_verification_required: false,
-            anti_bot: 'not_required',
-            password_min_length: 8,
-            password_max_length: 128,
-          }
-        : {
-            state: 'connected',
-            generation: '1',
-            account: { id: '42', username: 'alice', display_name: 'Alice', email: null },
-          },
+      r.operation === 'models'
+        ? { status: 'available', models, quote_semantics: 'x' }
+        : r.operation === 'capabilities'
+          ? {
+              availability: 'available',
+              registration_enabled: true,
+              password_login_enabled: true,
+              password_reset_enabled: false,
+              email_verification_required: false,
+              anti_bot: 'not_required',
+              password_min_length: 8,
+              password_max_length: 128,
+            }
+          : {
+              state: 'connected',
+              generation,
+              account: { id: '42', username: 'alice', display_name: 'Alice', email: null },
+            },
   }));
   const select = vi.fn().mockResolvedValue(true);
   const Current = () => {
-    const { mutate } = useSWRConfig();
+    const { refreshCatalog, reload } = useCloudAccount();
     const selection = useAionrsModelSelection({
       initialModel: fromApiModel({ provider_id: 'official', model: 'plain-text' }),
       onSelectModel: select,
@@ -342,8 +350,11 @@ it('includes persisted tool-less official models and requires explicit reselecti
     return (
       <>
         <span data-testid='selected'>{selection.current_model?.use_model ?? 'none'}</span>
+        <span data-testid='blocked'>{selection.managedBlock}</span>
+        <span data-testid='protocol'>{selection.current_model?.model_settings?.['plain-text']?.openai_api_mode}</span>
         <AionrsModelSelector selection={selection} />
-        <button onClick={() => void mutate('providers')}>refresh persisted providers</button>
+        <Button onClick={() => void refreshCatalog()}>refresh persisted providers</Button>
+        <Button onClick={reload}>restore session</Button>
       </>
     );
   };
@@ -369,10 +380,12 @@ it('includes persisted tool-less official models and requires explicit reselecti
     },
   ];
   fireEvent.click(screen.getByText('refresh persisted providers'));
-  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('none'));
+  await waitFor(() => expect(screen.getByTestId('protocol')).toHaveTextContent('chat_completions'));
+  expect(screen.getByTestId('selected')).toHaveTextContent('plain-text');
   f.providers = [official];
   fireEvent.click(screen.getByText('refresh persisted providers'));
-  expect(screen.getByTestId('selected')).toHaveTextContent('none');
+  await waitFor(() => expect(screen.getByTestId('protocol')).toHaveTextContent('responses'));
+  expect(screen.getByTestId('selected')).toHaveTextContent('plain-text');
   expect(select).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId('aionrs-model-selector'));
   const options = await screen.findAllByText('tools-text');
@@ -381,5 +394,177 @@ it('includes persisted tool-less official models and requires explicit reselecti
   f.providers = [{ ...official, models: ['plain-text'] }];
   fireEvent.click(screen.getByText('refresh persisted providers'));
   await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('none'));
+  await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent('model_unavailable'));
+  const verifyReason = async (reason: string) => {
+    fireEvent.click(screen.getByText('refresh persisted providers'));
+    await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent(reason));
+    expect(screen.getByTestId('selected')).toHaveTextContent('none');
+  };
+  models = [
+    { model_id: 'tools-text', protocol: 'NewProtocol', selection_unavailable_reason: 'unsupported_verification' },
+  ];
+  await verifyReason('protocol_unsupported');
+  models = [
+    { model_id: 'tools-text', protocol: 'Responses', selection_unavailable_reason: 'ambiguous_model_protocol' },
+  ];
+  await verifyReason('model_ambiguous');
+  models = [
+    { model_id: 'tools-text', protocol: 'Responses', selection_unavailable_reason: 'unsupported_verification' },
+  ];
+  await verifyReason('capability_unsupported');
+  catalogError = 'CLOUD_POLICY';
+  await verifyReason('permission_denied');
+  f.providers = [official];
+  catalogError = 'CLOUD_TRANSPORT';
+  await verifyReason('catalog_unavailable');
+  catalogError = undefined;
+  models = [];
+  fireEvent.click(screen.getByText('refresh persisted providers'));
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('tools-text'));
+  expect(screen.getByTestId('blocked')).toBeEmptyDOMElement();
+  catalogError = 'CLOUD_RATE_LIMITED';
+  await verifyReason('rate_limited');
+  catalogError = undefined;
+  generation = '2';
+  fireEvent.click(screen.getByText('restore session'));
+  await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent('permission_denied'));
+  expect(screen.getByTestId('selected')).toHaveTextContent('none');
   expect(select).toHaveBeenCalledTimes(1);
+});
+it('rechecks an expired image grant on attachment, including same-count replacements, and coalesces rapid picks', async () => {
+  let now = 1700000000000;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    let vision = true;
+    const official: IProvider = {
+      id: 'managed',
+      name: 'Managed',
+      platform: 'new-api',
+      base_url: '',
+      api_key: '',
+      managed_by: 'cloud_account',
+      models: ['opaque'],
+    };
+    f.request.mockImplementation(async (r: CloudAccountRequest) => {
+      if (r.operation === 'session')
+        return {
+          success: true,
+          data: {
+            state: 'connected',
+            generation: '1',
+            account: { id: '1', username: 'qa', display_name: 'QA', email: null },
+          },
+        };
+      if (r.operation === 'models') {
+        f.providers = [
+          {
+            ...official,
+            model_settings: {
+              opaque: {
+                openai_api_mode: 'responses',
+                image_input: vision ? 'supported' : 'unsupported',
+              },
+            },
+          },
+        ];
+        return { success: true, data: { status: 'available', quote_semantics: 'x', models: [] } };
+      }
+      return { success: true, data: {} };
+    });
+    const model = { ...official, use_model: 'opaque' };
+    const select = vi.fn();
+    const Current = ({ files }: { files: string[] }) => {
+      const { current_model } = useAionrsModelSelection({ initialModel: model, onSelectModel: select });
+      return (
+        <>
+          <span>{current_model?.use_model}</span>
+          <ManagedImageNotice model={current_model} files={files} />
+        </>
+      );
+    };
+    const catalogs = () => f.request.mock.calls.filter(([r]) => r.operation === 'models');
+    const view = render(host(<Current files={[]} />));
+    await screen.findByText('opaque');
+    expect(catalogs()).toHaveLength(1);
+    now += 30001;
+    vision = false;
+    view.rerender(host(<Current files={['a.jpg']} />));
+    await screen.findByText('conversation.chat.managedTextOnlyImages');
+    expect(catalogs()).toHaveLength(2);
+    view.rerender(host(<Current files={['b.jpg']} />));
+    expect(catalogs()).toHaveLength(2);
+    now += 30001;
+    vision = true;
+    view.rerender(host(<Current files={['c.jpg']} />));
+    await waitFor(() => expect(screen.queryByText('conversation.chat.managedTextOnlyImages')).toBeNull());
+    expect(catalogs()).toHaveLength(3);
+    expect(catalogs().at(-1)).toEqual([{ operation: 'models', input: { fresh: true } }]);
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
+});
+it('recovers a cold managed choice and checks the catalog on conversation reopen without touching BYOK', async () => {
+  let now = 1700000000000;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const select = vi.fn();
+    const official: IProvider = {
+      id: 'managed',
+      managed_by: 'cloud_account',
+      name: 'Managed',
+      platform: 'new-api',
+      base_url: '',
+      api_key: '',
+      models: ['unknown-text'],
+      model_settings: { 'unknown-text': { supports_tools: true, openai_api_mode: 'chat_completions' } },
+    };
+    const own = { ...official, id: 'own', managed_by: undefined };
+    f.providers = [{ ...official, models: [] }, own];
+    f.request.mockImplementation(async (r: CloudAccountRequest) => {
+      if (r.operation === 'models') {
+        f.providers = [official, own];
+        return { success: true, data: { status: 'available', quote_semantics: 'x', models: [] } };
+      }
+      if (r.operation === 'session')
+        return {
+          success: true,
+          data: {
+            state: 'connected',
+            generation: '1',
+            account: { id: '1', username: 'qa', display_name: 'QA', email: null },
+          },
+        };
+      return { success: true, data: {} };
+    });
+    const Current = ({ model }: { model: TProviderWithModel }) => {
+      const { mutate } = useSWRConfig();
+      syncProviders = () => mutate('providers');
+      const selection = useAionrsModelSelection({ initialModel: model, onSelectModel: select });
+      return <span data-testid='selected'>{selection.current_model?.id ?? 'none'}</span>;
+    };
+    const reads = () => f.request.mock.calls.filter(([r]) => r.operation === 'models').length;
+    let syncProviders!: () => Promise<unknown>;
+    const view = render(host(<Current key='cold' model={{ ...official, use_model: 'unknown-text' }} />));
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('managed'));
+    expect(reads()).toBe(1);
+    now += 30001;
+    view.rerender(host(<Current key='own' model={{ ...own, use_model: 'unknown-text' }} />));
+    expect(screen.getByTestId('selected')).toHaveTextContent('own');
+    expect(reads()).toBe(1);
+    f.providers = [{ ...official, models: [] }, own];
+    await act(async () => {
+      await syncProviders();
+    });
+    const model = fromApiModel({ provider_id: 'managed', model: 'unknown-text' });
+    view.rerender(host(<Current key='reopened' model={model} />));
+    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('managed'));
+    view.rerender(host(<Current key='again' model={model} />));
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('managed'));
+    expect(reads()).toBe(2);
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
 });

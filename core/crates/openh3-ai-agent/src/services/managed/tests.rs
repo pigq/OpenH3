@@ -87,6 +87,8 @@ async fn oversized_managed_audio_is_rejected_before_gateway_request() {
 
 #[path = "children_test.rs"]
 mod children_test;
+#[path = "turn_test.rs"]
+mod turn_test;
 
 #[derive(Clone, Default)]
 struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -197,6 +199,30 @@ async fn cancellation_interrupts_shared_provider_credential_resolution() {
 }
 #[async_trait::async_trait]
 impl ManagedCredentialResolver for Resolver {
+    async fn selection(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        previous: Option<OpenAiApiMode>,
+    ) -> Result<ManagedModelSelection, ProviderError> {
+        let mode = previous.unwrap();
+        Ok(ManagedModelSelection {
+            mode,
+            supports_tools: true,
+            supports_images: true,
+            audio_input: true,
+            file_input: true,
+            video_input: mode == OpenAiApiMode::Responses,
+            supports_reasoning_effort: true,
+            context_limit: None,
+            max_output_tokens: None,
+        })
+    }
+    async fn authorize_image(&self, _: &str, _: &str, _: &str) -> Result<bool, ProviderError> {
+        Ok(true)
+    }
+
     async fn supports_tools(&self, _: &str, _: &str, _: &str, _: OpenAiApiMode) -> Result<bool, ProviderError> {
         Ok(true)
     }
@@ -213,10 +239,10 @@ impl ManagedCredentialResolver for Resolver {
     ) -> Result<ManagedCredentials, ProviderError> {
         assert_eq!((owner, provider), ("owner", "original-provider"));
         let index = self.resolutions.fetch_add(1, Ordering::SeqCst);
-        Ok(ManagedCredentials::new(
-            self.endpoint.clone(),
-            format!("synthetic-actor-{index}"),
-        ))
+        Ok(
+            ManagedCredentials::new(self.endpoint.clone(), format!("synthetic-actor-{index}"))
+                .with_supports_images(true),
+        )
     }
     async fn supports_input(
         &self,
@@ -266,7 +292,13 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         let audio = dir.path().join("recording.wav");
         let pdf = dir.path().join("report.pdf");
         let docx = dir.path().join("report.docx");
-        std::fs::write(&image, b"synthetic image bytes").unwrap();
+        std::fs::write(
+            &image,
+            base64::engine::general_purpose::STANDARD
+                .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yhzsAAAAASUVORK5CYII=")
+                .unwrap(),
+        )
+        .unwrap();
         std::fs::write(&audio, b"synthetic audio bytes").unwrap();
         std::fs::write(&pdf, b"synthetic PDF bytes").unwrap();
         std::fs::write(&docx, b"synthetic DOCX bytes").unwrap();
@@ -342,6 +374,8 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         let requests = requests.lock().unwrap();
         let body = &requests[0];
         let serialized = body.to_string();
+        assert!(!serialized.contains("Local attachment excerpts"));
+        assert!(!serialized.contains("synthetic DOCX bytes"));
         assert!(serialized.contains("data:image/png;base64,"), "mode={mode:?}");
         if mode == OpenAiApiMode::Responses {
             assert!(serialized.contains("data:audio/wav;base64,"));
@@ -1405,9 +1439,18 @@ async fn managed_malformed_payloads_fail_before_normalization() {
             let error = result.expect_err("malformed payload must fail before normalization");
             assert_eq!(
                 error.to_string(),
-                "The upstream Agent failed while handling the request",
+                "The account response could not be parsed",
                 "mode={mode:?} defect={defect}"
             );
+            assert_eq!(
+                error.code(),
+                Some(openh3_api_types::AgentErrorCode::UserAgentProtocolParseError)
+            );
+            let diagnostic: Value = serde_json::from_str(error.stream_error().detail.as_deref().unwrap()).unwrap();
+            assert_eq!(diagnostic["reason"], "invalid");
+            assert_eq!(diagnostic["stage"], "streaming");
+            assert_eq!(diagnostic["protocol"], protocol_name(mode));
+            assert!(!format!("{error:?}").contains("partial text"));
             assert_eq!(
                 calls.load(Ordering::SeqCst),
                 1,

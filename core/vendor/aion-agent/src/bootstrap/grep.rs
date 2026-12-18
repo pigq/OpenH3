@@ -212,10 +212,10 @@ fn search(request: SearchRequest, limits: SearchLimits, cancelled: Arc<AtomicBoo
         &request.root
     };
     let mut overrides = OverrideBuilder::new(glob_root);
-    if let Some(glob) = &request.glob {
-        if overrides.add(glob).is_err() {
-            return error("Invalid glob pattern; search was not performed.");
-        }
+    if let Some(glob) = &request.glob
+        && overrides.add(glob).is_err()
+    {
+        return error("Invalid glob pattern; search was not performed.");
     }
     let overrides = match overrides.build() {
         Ok(overrides) => overrides,

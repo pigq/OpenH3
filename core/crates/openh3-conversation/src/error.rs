@@ -170,6 +170,9 @@ impl ConversationError {
 impl From<AgentError> for ConversationError {
     fn from(error: AgentError) -> Self {
         match error {
+            AgentError::Managed(error) => Self::BadGateway {
+                reason: error.to_string(),
+            },
             AgentError::NotFound(reason) => Self::NotFoundReason { reason },
             AgentError::BadRequest(reason) => Self::BadRequest { reason },
             AgentError::Unauthorized(reason) => Self::Unauthorized { reason },

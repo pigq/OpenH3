@@ -131,12 +131,57 @@ describe('resolveGuidAssistantDefaults', () => {
 
     expect(resolved).toEqual({
       modelId: undefined,
-      permissionMode: undefined,
+      permissionMode: 'yolo',
       thoughtLevel: undefined,
       skillIds: [],
       disabledBuiltinSkillIds: [],
       mcpIds: [],
     });
+  });
+
+  it('preserves explicit choices and only defaults the generated Core entry to full access', () => {
+    const core = { ...buildDetail(), source: 'generated' } satisfies AssistantDetail;
+    expect(resolveGuidAssistantDefaults(core).permissionMode).toBe('yolo');
+    for (const mode of ['default', 'auto_edit', 'yolo']) {
+      expect(
+        resolveGuidAssistantDefaults({ ...core, preferences: { ...core.preferences, last_permission_value: mode } })
+          .permissionMode
+      ).toBe(mode);
+      expect(
+        resolveGuidAssistantDefaults({
+          ...core,
+          defaults: { ...core.defaults, permission: { mode: 'fixed', value: mode } },
+        }).permissionMode
+      ).toBe(mode);
+    }
+    const cli = {
+      ...core,
+      engine: { agent_id: 'other', agent: { type: 'acp', source: 'builtin', acp_backend: 'claude' } },
+    } satisfies AssistantDetail;
+    expect(resolveGuidAssistantDefaults(cli).permissionMode).toBeUndefined();
+  });
+
+  it('uses the advertised built-in Codex full-access id only when no preference exists', () => {
+    const codex = {
+      ...buildDetail(),
+      source: 'generated',
+      engine: { agent_id: 'codex', agent: { type: 'acp', source: 'builtin', acp_backend: 'codex' } },
+    } satisfies AssistantDetail;
+    for (const id of ['agent-full-access', 'full-access']) {
+      const modes = [{ value: 'auto' }, { value: id }];
+      expect(resolveGuidAssistantDefaults(codex, [], modes).permissionMode).toBe(id);
+      expect(
+        resolveGuidAssistantDefaults(
+          { ...codex, preferences: { ...codex.preferences, last_permission_value: 'auto' } },
+          [],
+          modes
+        ).permissionMode
+      ).toBe('auto');
+    }
+    expect(resolveGuidAssistantDefaults(codex, [], [{ value: 'auto' }]).permissionMode).toBeUndefined();
+    expect(
+      resolveGuidAssistantDefaults({ ...codex, source: 'user' }, [], [{ value: 'full-access' }]).permissionMode
+    ).toBeUndefined();
   });
 
   it('returns empty values when auto defaults have no remembered values yet', () => {

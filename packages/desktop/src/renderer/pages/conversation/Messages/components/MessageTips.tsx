@@ -3,6 +3,11 @@ import {
   OfficialFailure,
 } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/Failure';
 import { agentErrorDisplayCode } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/agentErrorPresentation';
+import {
+  diagnosticText,
+  MANAGED_ERROR_KEYS,
+  managedDiagnostic,
+} from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
 /**
  * @license
  * Copyright 2025 AionUi (aionui.com)
@@ -10,8 +15,9 @@ import { agentErrorDisplayCode } from '@/renderer/components/settings/SettingsMo
  */
 
 import type { IMessageTips } from '@/common/chat/chatLib';
-import { Button, Collapse, Tag } from '@arco-design/web-react';
-import { Attention, CheckOne, Info } from '@icon-park/react';
+import { Button, Collapse, Message, Tag } from '@arco-design/web-react';
+import { Attention, CheckOne, Copy, Info } from '@icon-park/react';
+import { copyText } from '@/renderer/utils/ui/clipboard';
 import classNames from 'classnames';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -64,6 +70,13 @@ const transientManagedErrorCodes = new Set([
 
 export const isRetryableManagedTip = (message: IMessageTips): boolean => {
   const error = message.content.error;
+  const diagnostic = managedDiagnostic(message);
+  // Retained images require a compatible selection, and invalid attachments
+  // need user edits. Never replay either failure with the original files.
+  if (diagnostic?.reason === 'image_unavailable' || diagnostic?.reason === 'image_invalid') return false;
+  // A timeout or broken stream does not establish that a request was rejected.
+  // Only preflight failures can offer the existing manual resend action.
+  if (diagnostic !== undefined && diagnostic?.stage !== 'catalog' && diagnostic?.stage !== 'binding') return false;
   return (
     message.content.type === 'error' &&
     message.model_source?.kind === 'cloud_account' &&
@@ -108,14 +121,18 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
   // what the Butler diagnoses best.
   const shouldShowButler = type === 'error';
   const shouldShowFeedback = type === 'error' && structuredError?.feedback_recommended !== false;
-  const managedAccount = type === 'error' && message.model_source?.kind === 'cloud_account';
+  const diagnostic = managedDiagnostic(message);
+  const managedAccount =
+    type === 'error' && (message.model_source?.kind === 'cloud_account' || diagnostic !== undefined);
 
   if (type === 'error') {
+    const diagnosis = diagnostic ? MANAGED_ERROR_KEYS[diagnostic.reason] : undefined;
+    const safeDetails = diagnostic ? diagnosticText(diagnostic) : undefined;
     const managedRetryable = isRetryableManagedTip(message);
     const action = managedRetryable ? recoveryAction : undefined;
-    const errorCode = structuredError?.code;
+    const displayErrorCode = agentErrorDisplayCode(message, diagnostic);
+    const errorCode = diagnostic === undefined ? structuredError?.code : displayErrorCode;
     const managedAuthRequired = managedAccount && isManagedAccountAuthRequired(structuredError);
-    const displayErrorCode = agentErrorDisplayCode(message);
     const managedSettingsRequired =
       managedAccount &&
       (errorCode === 'USER_LLM_PROVIDER_CONFIG_ERROR' ||
@@ -124,39 +141,42 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
     const managedNetworkError = managedAccount && errorCode === 'USER_LLM_PROVIDER_NETWORK_ERROR';
     const managedTimeout = managedRetryable && errorCode === 'USER_LLM_PROVIDER_TIMEOUT';
     const ownership = structuredError?.ownership;
-    const title =
-      managedRetryable && !managedTimeout
+    const title = diagnosis
+      ? t(`conversation.agentError.${diagnosis}.title`)
+      : managedRetryable && !managedTimeout
         ? t('conversation.agentError.managedRecovery.title')
         : displayErrorCode
           ? t(`conversation.agentError.codes.${displayErrorCode}.title`, {
               defaultValue: t('conversation.agentError.fallbackTitle'),
             })
           : t('conversation.agentError.fallbackTitle');
-    const body = managedTimeout
-      ? t('conversation.agentError.codes.USER_LLM_PROVIDER_TIMEOUT.body')
-      : managedRetryable
-        ? t(
-            action?.kind === 'resend'
-              ? 'conversation.agentError.managedRecovery.resendBody'
-              : 'conversation.agentError.managedRecovery.body'
-          )
-        : managedAuthRequired
-          ? t('settings.cloudAccount.reauthRequired')
-          : managedSettingsRequired
-            ? t('settings.cloudAccount.managedNotice')
-            : managedNetworkError
-              ? t('conversation.agentError.resolution.retry')
-              : displayErrorCode
-                ? t(
-                    structuredError?.workspacePath
-                      ? `conversation.agentError.codes.${displayErrorCode}.bodyWithPath`
-                      : `conversation.agentError.codes.${displayErrorCode}.body`,
-                    {
-                      workspacePath: structuredError?.workspacePath,
-                      defaultValue: t('conversation.agentError.fallbackBody'),
-                    }
-                  )
-                : t('conversation.agentError.fallbackBody');
+    const body = diagnosis
+      ? t(`conversation.agentError.${diagnosis}.body`)
+      : managedTimeout
+        ? t('conversation.agentError.codes.USER_LLM_PROVIDER_TIMEOUT.body')
+        : managedRetryable
+          ? t(
+              action?.kind === 'resend'
+                ? 'conversation.agentError.managedRecovery.resendBody'
+                : 'conversation.agentError.managedRecovery.body'
+            )
+          : managedAuthRequired
+            ? t('settings.cloudAccount.reauthRequired')
+            : managedSettingsRequired
+              ? t('settings.cloudAccount.managedNotice')
+              : managedNetworkError
+                ? t('conversation.agentError.resolution.retry')
+                : displayErrorCode
+                  ? t(
+                      structuredError?.workspacePath
+                        ? `conversation.agentError.codes.${displayErrorCode}.bodyWithPath`
+                        : `conversation.agentError.codes.${displayErrorCode}.body`,
+                      {
+                        workspacePath: structuredError?.workspacePath,
+                        defaultValue: t('conversation.agentError.fallbackBody'),
+                      }
+                    )
+                  : t('conversation.agentError.fallbackBody');
     const ownershipLabel =
       ownership && !managedAccount
         ? t(`conversation.agentError.ownership.${ownership}`, {
@@ -166,12 +186,15 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
     // Permanent failures have distinct recovery steps (sign-in, model, context,
     // parameters); a generic "needs configuration" chip obscures those steps.
     const retryHint =
-      !managedRetryable && structuredError?.retryable === true ? t('conversation.agentError.retryable') : null;
+      diagnostic === undefined && !managedRetryable && structuredError?.retryable === true
+        ? t('conversation.agentError.retryable')
+        : null;
     const providerConfigurationResolution =
       managedAccount &&
       (structuredError?.resolution?.kind === 'check_provider_credentials' ||
         structuredError?.resolution?.kind === 'check_provider_base_url');
     const resolutionHint =
+      diagnostic === undefined &&
       structuredError?.resolution &&
       !managedRetryable &&
       !managedAuthRequired &&
@@ -183,7 +206,9 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
         : null;
     const detailParts = [
       errorCode ? `${t('conversation.agentError.errorCode')}: ${errorCode}` : '',
-      structuredError?.detail || structuredError?.message || (json ? JSON.stringify(data, null, 2) : content),
+      diagnostic !== undefined
+        ? safeDetails
+        : structuredError?.detail || structuredError?.message || (json ? JSON.stringify(data, null, 2) : content),
     ].filter(Boolean);
     const feedbackTags: Record<string, string> = {};
     if (errorCode) {
@@ -207,7 +232,7 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
           ? { feedback_recommended: structuredError.feedback_recommended }
           : {}),
         ...(structuredError?.resolution ? { resolution: structuredError.resolution } : {}),
-        ...(structuredError?.rawError ? { rawError: structuredError.rawError } : {}),
+        ...(diagnostic === undefined && structuredError?.rawError ? { rawError: structuredError.rawError } : {}),
       },
     };
 
@@ -268,7 +293,25 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
             </div>
           </div>
           {shouldShowButler && (
-            <div className='flex justify-end'>
+            <div className='flex flex-wrap justify-end items-center gap-4px'>
+              {safeDetails && (
+                <Button
+                  type='text'
+                  size='small'
+                  icon={<Copy size={14} />}
+                  onClick={async (event) => {
+                    event.stopPropagation();
+                    try {
+                      await copyText(safeDetails);
+                      Message.success(t('messages.copySuccess'));
+                    } catch {
+                      Message.error(t('messages.copyFailed'));
+                    }
+                  }}
+                >
+                  {t('conversation.agentError.managed.copyDiagnostics')}
+                </Button>
+              )}
               <ButlerDiagnoseButton errorText={[title, body, ...detailParts].filter(Boolean).join('\n')} />
               {shouldShowFeedback && (
                 <FeedbackButton

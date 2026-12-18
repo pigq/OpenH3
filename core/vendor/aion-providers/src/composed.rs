@@ -9,7 +9,7 @@ use aion_types::llm::{LlmEvent, LlmRequest};
 use crate::error::ProviderError;
 use crate::provider::LlmProvider;
 use crate::stream_runner::run_stream;
-use crate::transport::ProviderTransport;
+use crate::transport::{ManagedRetryGuard, ProviderTransport};
 
 #[derive(Clone)]
 pub(crate) struct ComposedProvider {
@@ -22,6 +22,14 @@ impl ComposedProvider {
         Self { transport, compat }
     }
 
+    pub(crate) fn set_managed_retry_guard(&mut self, guard: ManagedRetryGuard) {
+        if self.transport.is_managed()
+            && let ProviderTransport::OpenAi(transport) = &mut self.transport
+        {
+            transport.retry_guard = Some(guard);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn build_request_body(&self, request: &LlmRequest) -> Result<Value, ProviderError> {
         let (body, _) = self.transport.project_body(request, &self.compat)?;
@@ -31,8 +39,12 @@ impl ComposedProvider {
 
 #[async_trait]
 impl LlmProvider for ComposedProvider {
+    fn is_managed(&self) -> bool {
+        self.transport.is_managed()
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
-        let managed = self.transport.is_managed();
+        let managed = self.is_managed();
         let project = || self.transport.project_body(request, &self.compat);
         let projected = if managed {
             // Mature projectors can log upstream tool IDs retained in history.
@@ -56,24 +68,20 @@ impl LlmProvider for ComposedProvider {
         let transport = self.transport.clone();
         let compat = self.compat.clone();
         let model = request.model.clone();
-        let send = move || {
-            let transport = transport.clone();
-            let compat = compat.clone();
-            let body = body.clone();
-            let model = model.clone();
-            async move {
-                let projected_request = transport.build_projected_request(&model, body, &compat, tool_wire_shape)?;
-                transport.send(projected_request).await
-            }
+        let send = move || async move {
+            let projected_request = transport
+                .build_projected_request(&model, body, &compat, tool_wire_shape)
+                .map_err(|error| if managed { error.managed() } else { error })?;
+            transport.send(projected_request).await
         };
 
         let decoder = self.transport.decoder(&self.compat);
         let process = move |response, tx| async move { decoder.process(response, &tx).await };
         let retry_policy = self.transport.retry_policy();
 
-        run_stream(send, process, retry_policy)
-            .await
-            .map_err(|error| if managed { error.managed() } else { error })
+        // Managed transport redacts gateway errors before returning them.
+        // A trusted local retry refusal must retain its account classification.
+        run_stream(send, process, retry_policy).await
     }
 }
 

@@ -4,6 +4,7 @@ import type { CloudAccountRequest, CloudAccountResponse } from '@/common/types/p
 import {
   cloudCheckout,
   cloudSuccessLimit,
+  FRESH_MODELS_PATH,
   readCloudJson,
   safeCloudError,
 } from '@/common/adapter/httpBridge/cloudAccount';
@@ -73,6 +74,11 @@ export function cloudOperation(request: unknown): { method: string; path: string
   const [method, path, keys] = operations[request.operation as keyof typeof operations];
   const input = 'input' in request ? request.input : {};
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  if (request.operation === 'models' && 'fresh' in input) {
+    return Object.keys(input).length === 1 && Object.hasOwn(input, 'fresh') && input.fresh === true
+      ? { method, path: FRESH_MODELS_PATH }
+      : null;
+  }
   if (request.operation.startsWith('topup')) {
     const v = Object.fromEntries(Object.entries(input));
     if (Object.keys(v).some((key) => !(keys as readonly string[]).includes(key))) return null;

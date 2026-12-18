@@ -77,8 +77,8 @@ pub fn should_autocompact(context_tokens: u64, config: &CompactConfig) -> bool {
 /// Execute autocompact: call LLM to summarize the conversation.
 ///
 /// 1. Build a summary prompt and send conversation + prompt to the LLM.
-/// 2. If the prompt is too long, truncate oldest 20% messages and retry
-///    (up to [`MAX_PTL_RETRIES`] times).
+/// 2. Non-managed providers may truncate the oldest 20% of messages and
+///    retry a prompt-too-long rejection (up to [`MAX_PTL_RETRIES`] times).
 /// 3. Parse the `<summary>` from the response.
 /// 4. Return a [`CompactResult`] with boundary marker + summary messages.
 ///
@@ -120,13 +120,19 @@ pub async fn autocompact(
         };
 
         match provider.stream(&request).await {
-            Ok(rx) => match collect_stream_text(rx).await {
+            Ok(rx) => match collect_stream_text(rx, provider.is_managed()).await {
                 Ok((text, _usage)) => break text,
                 Err(e) => {
                     state.record_failure();
                     return Err(e);
                 }
             },
+            Err(error) if provider.is_managed() => {
+                // Shortening an already validated managed history can split
+                // a tool pair and would submit a second paid request.
+                state.record_failure();
+                return Err(CompactError::Provider(error));
+            }
             Err(ProviderError::PromptTooLong(_)) if ptl_attempts < MAX_PTL_RETRIES => {
                 ptl_attempts += 1;
                 // Remove the summary prompt (last msg), truncate, re-add prompt
@@ -165,6 +171,16 @@ pub async fn autocompact(
 
     // Format and build post-compact messages
     let formatted = format_compact_summary(&summary_text);
+    if provider.is_managed()
+        && (formatted.trim().is_empty()
+            || formatted.contains("<analysis>")
+            || formatted.contains("</analysis>")
+            || formatted.contains("<summary>")
+            || formatted.contains("</summary>"))
+    {
+        state.record_failure();
+        return Err(CompactError::EmptyResponse);
+    }
     let summary_content = build_summary_content(&formatted, true);
 
     let metadata = CompactMetadata {
@@ -194,12 +210,21 @@ pub async fn autocompact(
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Collect all text from a streaming LLM response.
-async fn collect_stream_text(mut rx: mpsc::Receiver<LlmEvent>) -> Result<(String, TokenUsage), CompactError> {
+async fn collect_stream_text(
+    mut rx: mpsc::Receiver<LlmEvent>,
+    managed: bool,
+) -> Result<(String, TokenUsage), CompactError> {
     let mut text = String::new();
 
     while let Some(event) = rx.recv().await {
         match event {
             LlmEvent::TextDelta(delta) => text.push_str(&delta),
+            LlmEvent::ToolUse { .. } if managed => return Err(CompactError::EmptyResponse),
+            LlmEvent::Done { stop_reason, .. }
+                if managed && stop_reason != aion_types::message::StopReason::EndTurn =>
+            {
+                return Err(CompactError::EmptyResponse);
+            }
             LlmEvent::Done { usage, .. } => return Ok((text, usage)),
             LlmEvent::Error(e) => return Err(CompactError::StreamError(e)),
             // Ignore thinking deltas and tool calls (shouldn't happen in compact)

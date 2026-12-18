@@ -60,7 +60,7 @@ impl StreamableHttpTransport {
     }
 
     /// Parse response based on content type
-    async fn parse_response(&self, response: reqwest::Response) -> Result<JsonRpcResponse, McpError> {
+    async fn parse_response(&self, response: reqwest::Response, expected: u64) -> Result<JsonRpcResponse, McpError> {
         // Capture session ID from response headers
         if let Some(sid) = response.headers().get("mcp-session-id")
             && let Ok(sid_str) = sid.to_str()
@@ -77,66 +77,76 @@ impl StreamableHttpTransport {
 
         if content_type.contains("text/event-stream") {
             // SSE response: parse events to find the JSON-RPC response
-            self.parse_sse_response(response).await
+            self.parse_sse_response(response, expected).await
         } else {
             // Direct JSON response
             let text = response
                 .text()
                 .await
                 .map_err(|e| McpError::Transport(format!("Read response body failed: {}", e)))?;
-            serde_json::from_str(&text)
-                .map_err(|e| McpError::Transport(format!("Parse JSON response failed: {} — raw: {}", e, text)))
+            serde_json::from_str(&text).map_err(|_| McpError::Transport("Invalid JSON-RPC response".into()))
         }
     }
 
     /// Parse an SSE stream response to extract JSON-RPC response
-    async fn parse_sse_response(&self, response: reqwest::Response) -> Result<JsonRpcResponse, McpError> {
+    async fn parse_sse_response(
+        &self,
+        response: reqwest::Response,
+        expected: u64,
+    ) -> Result<JsonRpcResponse, McpError> {
         use futures::StreamExt;
 
         let mut stream = response.bytes_stream();
-        let mut buffer = String::new();
+        let mut replies = SseReplies::default();
 
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| McpError::Transport(format!("SSE read error: {}", e)))?;
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-            if let Some(rpc_response) = extract_jsonrpc_from_sse_buffer(&buffer) {
+            if let Some(rpc_response) = replies.push(&chunk, expected) {
                 return Ok(rpc_response);
             }
         }
 
-        Err(McpError::Transport("SSE stream ended without JSON-RPC response".into()))
+        replies
+            .push(b"\n\n", expected)
+            .ok_or_else(|| McpError::Transport("SSE stream ended without matching JSON-RPC response".into()))
     }
 }
 
-/// Extract the first complete JSON-RPC response from an accumulated SSE buffer.
-///
-/// Tolerant of both LF (`\n`) and CRLF (`\r\n`) line endings: Node
-/// `@modelcontextprotocol/sdk` servers emit LF, while Python `fastmcp` / MCP
-/// SDK servers (via `sse-starlette`, whose default separator is CRLF) emit
-/// `\r\n\r\n` event terminators. Returns `None` until the buffer holds a
-/// complete event carrying a parseable JSON-RPC response.
-fn extract_jsonrpc_from_sse_buffer(buffer: &str) -> Option<JsonRpcResponse> {
-    // Normalize CRLF to LF so blank-line event boundaries are detectable.
-    let normalized = buffer.replace('\r', "");
+/// Accumulate only the current event. A network chunk can split a UTF-8 character
+/// or contain several notifications before the response to this POST.
+#[derive(Default)]
+struct SseReplies {
+    line: Vec<u8>,
+    data: Vec<u8>,
+}
 
-    for event_block in normalized.split("\n\n") {
-        let mut data_lines = Vec::new();
-        for line in event_block.lines() {
-            if let Some(value) = line.strip_prefix("data:") {
-                data_lines.push(value.trim());
+impl SseReplies {
+    fn push(&mut self, bytes: &[u8], expected: u64) -> Option<JsonRpcResponse> {
+        for chunk in bytes.split_inclusive(|&b| b == b'\n') {
+            self.line.extend_from_slice(chunk);
+            if !self.line.ends_with(b"\n") {
+                continue;
             }
+            let line = &self.line[..self.line.len() - 1];
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() && !self.data.is_empty() {
+                let reply = serde_json::from_slice::<JsonRpcResponse>(&self.data);
+                self.data.clear();
+                if let Ok(response) = reply
+                    && response.id == Some(expected)
+                    && (response.result.is_some() || response.error.is_some())
+                {
+                    self.line.clear();
+                    return Some(response);
+                }
+            } else if let Some(value) = line.strip_prefix(b"data:") {
+                self.data.extend_from_slice(value);
+                self.data.push(b'\n');
+            }
+            self.line.clear();
         }
-
-        let data = data_lines.join("\n");
-        if !data.is_empty()
-            && let Ok(rpc_response) = serde_json::from_str::<JsonRpcResponse>(&data)
-        {
-            return Some(rpc_response);
-        }
+        None
     }
-
-    None
 }
 
 #[async_trait]
@@ -158,7 +168,11 @@ impl McpTransport for StreamableHttpTransport {
             )));
         }
 
-        let rpc_response = self.parse_response(response).await?;
+        let id = req.id.ok_or_else(|| McpError::Transport("Missing request id".into()))?;
+        let rpc_response = self.parse_response(response, id).await?;
+        if rpc_response.id != Some(id) || (rpc_response.error.is_none() && rpc_response.result.is_none()) {
+            return Err(McpError::Transport("Mismatched JSON-RPC response id".into()));
+        }
 
         if let Some(err) = &rpc_response.error {
             return Err(McpError::JsonRpc {

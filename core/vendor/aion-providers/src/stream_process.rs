@@ -14,6 +14,10 @@ use crate::stream_resume::OpenAiStreamBody;
 use crate::stream_runner::StreamOutcome;
 use crate::transport::ManagedResponse;
 
+mod frames;
+mod managed;
+mod responses;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StreamDecoder {
     OpenAiSseLine { auto_tool_id: bool },
@@ -24,17 +28,14 @@ pub(crate) enum StreamDecoder {
 
 impl StreamDecoder {
     pub(crate) async fn process(self, response: reqwest::Response, tx: &mpsc::Sender<LlmEvent>) -> StreamOutcome {
-        let managed = response.extensions().get::<ManagedResponse>().is_some();
-        let outcome = match self {
+        if let Some(&managed) = response.extensions().get::<ManagedResponse>() {
+            return managed::process(self, response, managed.deadline, tx).await;
+        }
+        match self {
             Self::OpenAiSseLine { auto_tool_id } => process_openai_sse_stream(response, tx, auto_tool_id).await,
             Self::OpenAiResponsesSse => process_openai_responses_sse_stream(response, tx).await,
             Self::AnthropicSseBlock => process_anthropic_sse_stream(response, tx).await,
             Self::BedrockAwsEventStream => process_bedrock_aws_event_stream(response, tx).await,
-        };
-        match outcome {
-            StreamOutcome::FailedEmpty(error) if managed => StreamOutcome::FailedEmpty(error.managed()),
-            StreamOutcome::FailedPartial(error) if managed => StreamOutcome::FailedPartial(error.managed()),
-            other => other,
         }
     }
 }
@@ -47,8 +48,6 @@ pub(crate) async fn process_openai_responses_sse_stream(
     let mut state = parser.new_state();
     let mut framer = SseLineFramer::default();
     let mut decoder = Utf8StreamDecoder::default();
-    let managed = response.extensions().get::<ManagedResponse>().is_some();
-    state.managed = managed;
     let mut stream = OpenAiStreamBody::new(response);
     let mut emitted_content = false;
 
@@ -66,8 +65,8 @@ pub(crate) async fn process_openai_responses_sse_stream(
         };
         let text = decoder.push(&chunk);
         for frame in framer.push_text(&text, "[DONE]") {
-            tracing::debug!(target: "aion_providers", event_type = ?if managed { None } else { frame.event.as_deref() }, "OpenAI Responses SSE event received");
-            let events = parse_openai_frame(&parser, &frame, &mut state, managed);
+            tracing::debug!(target: "aion_providers", event_type = ?frame.event.as_deref(), "OpenAI Responses SSE event received");
+            let events = parser.parse_frame(&frame, &mut state);
             for event in events {
                 if matches!(
                     event,
@@ -92,8 +91,8 @@ pub(crate) async fn process_openai_responses_sse_stream(
     // Flush any bytes left over at the true end of the stream.
     let text = decoder.flush();
     for frame in framer.push_text(&text, "[DONE]") {
-        tracing::debug!(target: "aion_providers", event_type = ?if managed { None } else { frame.event.as_deref() }, "OpenAI Responses SSE event received");
-        let events = parse_openai_frame(&parser, &frame, &mut state, managed);
+        tracing::debug!(target: "aion_providers", event_type = ?frame.event.as_deref(), "OpenAI Responses SSE event received");
+        let events = parser.parse_frame(&frame, &mut state);
         for event in events {
             if matches!(
                 event,
@@ -150,17 +149,9 @@ pub(crate) async fn process_openai_sse_stream(
 ) -> StreamOutcome {
     let parser = OpenAiParser { auto_tool_id };
     let mut state = parser.new_state();
-    let managed = response.extensions().get::<ManagedResponse>().is_some();
-    state.managed = managed;
-    // Never retain upstream-selected request IDs in managed diagnostics.
-    let headers = if managed {
-        &reqwest::header::HeaderMap::new()
-    } else {
-        response.headers()
-    };
     state
         .diagnostics_mut()
-        .observe_response(response.status().as_u16(), headers);
+        .observe_response(response.status().as_u16(), response.headers());
     let started_at = Instant::now();
     let mut framer = SseLineFramer::default();
     let mut decoder = Utf8StreamDecoder::default();
@@ -184,7 +175,7 @@ pub(crate) async fn process_openai_sse_stream(
         for frame in framer.push_text(&text, "[DONE]") {
             state.diagnostics_mut().observe_frame(&frame);
             let is_done = frame.kind == FrameKind::Done;
-            let events = parse_openai_frame(&parser, &frame, &mut state, managed);
+            let events = parser.parse_frame(&frame, &mut state);
             for event in events {
                 state.diagnostics_mut().observe_event(&event);
                 if matches!(event, LlmEvent::TextDelta(_) | LlmEvent::ToolUse { .. }) {
@@ -211,7 +202,7 @@ pub(crate) async fn process_openai_sse_stream(
     for frame in framer.push_text(&text, "[DONE]") {
         state.diagnostics_mut().observe_frame(&frame);
         let is_done = frame.kind == FrameKind::Done;
-        let events = parse_openai_frame(&parser, &frame, &mut state, managed);
+        let events = parser.parse_frame(&frame, &mut state);
         for event in events {
             state.diagnostics_mut().observe_event(&event);
             if matches!(event, LlmEvent::TextDelta(_) | LlmEvent::ToolUse { .. }) {
@@ -257,29 +248,6 @@ pub(crate) async fn process_openai_sse_stream(
     let error = ProviderError::Connection("OpenAI stream ended without a terminal event".to_string());
     state.emit_diagnostics(StreamTermination::EofWithoutTerminal, started_at.elapsed());
     failed_stream_outcome(emitted_answer, error)
-}
-
-/// Keep the pinned parsers and their terminal semantics, while preventing their
-/// arbitrary diagnostics and direct Error events from crossing the managed seam.
-fn parse_openai_frame<P: ResponseParser>(
-    parser: &P,
-    frame: &crate::framing::Frame,
-    state: &mut P::State,
-    managed: bool,
-) -> Vec<LlmEvent> {
-    if !managed {
-        return parser.parse_frame(frame, state);
-    }
-    let events = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-        parser.parse_frame(frame, state)
-    });
-    events
-        .into_iter()
-        .map(|event| match event {
-            LlmEvent::Error(_) => LlmEvent::Error("Managed provider response error".into()),
-            other => other,
-        })
-        .collect()
 }
 
 pub(crate) async fn process_anthropic_sse_stream(
@@ -454,5 +422,5 @@ fn parse_aws_event(buffer: &[u8]) -> Option<(Option<Vec<u8>>, usize)> {
 }
 
 #[cfg(test)]
-#[path = "stream_process_test.rs"]
+#[path = "stream_process/tests.rs"]
 mod stream_process_test;

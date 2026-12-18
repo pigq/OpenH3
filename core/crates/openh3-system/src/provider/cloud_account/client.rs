@@ -59,11 +59,13 @@ impl Gateway {
             .endpoint
             .join(&format!("api/openh3/{path}"))
             .map_err(|_| Error::Protocol)?;
-        let mut request = self.client.request(method.clone(), url);
-        if method == Method::GET && path == "models" {
-            // Catalog media fields are opt-in so older desktop releases keep
-            // their text/image schema while newer clients receive all inputs.
-            request = request.header("X-OpenH3-Media-Input", "1");
+        let catalog = method == Method::GET && path == "models";
+        let mut request = self.client.request(method, url);
+        if catalog {
+            // Negotiate media with current gateways and images with older ones.
+            request = request
+                .header("X-OpenH3-Media-Input", "1")
+                .header("X-OpenH3-Image-Input", "1");
         }
         if let Some(body) = body {
             request = request.json(body);

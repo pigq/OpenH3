@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, broadcast};
 use crate::approval::{ApprovalContext, fingerprint};
 use crate::error::AgentError;
 use crate::protocol::events::{AcpPermissionEventData, AgentStreamEvent, ToolCallEventData, ToolCallStatus};
+use crate::services::document::ReadDocument;
 
 #[derive(Clone)]
 struct Pending {
@@ -60,7 +61,9 @@ impl BackendProtocolSink {
     fn scope(&self, tool: &ToolInfo) -> Option<ApprovalScope> {
         let category = |category| Some(ApprovalScope::Category { category });
         match (tool.category, tool.name.as_str()) {
-            (ToolCategory::Info, "Read" | "Glob" | "Grep" | "ViewImage") => category(ApprovalCategory::Read),
+            (ToolCategory::Info, "Read" | ReadDocument::NAME | "Glob" | "Grep" | "ViewImage") => {
+                category(ApprovalCategory::Read)
+            }
             (ToolCategory::Edit, "Write" | "Edit") => category(ApprovalCategory::Edit),
             (ToolCategory::Exec, "ExecCommand") => {
                 let shell = match tool.args.get("shell") {
@@ -155,7 +158,9 @@ impl BackendProtocolSink {
         };
         let known = match (tool.category, tool.name.as_str()) {
             (ToolCategory::Exec, "ExecCommand") => text("cmd").map(|target| ("run", "execute", target)),
-            (ToolCategory::Info, "Read") => text("file_path").map(|target| ("read", "read", target)),
+            (ToolCategory::Info, "Read" | ReadDocument::NAME) => {
+                text("file_path").map(|target| ("read", "read", target))
+            }
             (ToolCategory::Info, "ViewImage") => text("file_path").map(|target| ("image", "read", target)),
             (ToolCategory::Edit, "Write" | "Edit") => text("file_path").map(|target| ("edit", "edit", target)),
             (ToolCategory::Info, "Glob") => text("pattern").map(|target| ("glob", "read", target)),
@@ -235,6 +240,14 @@ impl BackendProtocolSink {
             .collect()
     }
 
+    /// Invalidate cards synchronously, leaving the approval channel open
+    /// until the turn has observed Stop and dropped the engine future.
+    pub(crate) fn cancel_pending(&self) {
+        for row in self.pending.write().unwrap_or_else(|e| e.into_inner()).values_mut() {
+            row.cancelled = true;
+        }
+    }
+
     pub fn clear(&self) {
         let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
         // Once a validated user selection is claimed, it precedes cancellation. Let
@@ -257,6 +270,9 @@ impl BackendProtocolSink {
             let Some(row) = pending.get_mut(call_id) else {
                 return Ok(());
             }; // A retry after successful delivery.
+            if row.cancelled {
+                return Err(AgentError::conflict("Tool request is no longer pending"));
+            }
             let current_request = match data.get("confirmation_id") {
                 Some(id) => id.as_str() == Some(row.card.id.as_str()),
                 None => msg_id.strip_prefix("confirmation:") == Some(row.card.id.as_str()),

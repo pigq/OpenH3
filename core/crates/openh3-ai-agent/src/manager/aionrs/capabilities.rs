@@ -20,6 +20,14 @@ pub(super) struct CapabilityProvider {
 
 #[async_trait]
 impl LlmProvider for CapabilityProvider {
+    fn is_managed(&self) -> bool {
+        self.inner.is_managed()
+    }
+
+    async fn authorize_tool(&self, requires_images: bool) -> Result<(), ProviderError> {
+        self.inner.authorize_tool(requires_images).await
+    }
+
     async fn stream(&self, request: &LlmRequest) -> Result<tokio::sync::mpsc::Receiver<LlmEvent>, ProviderError> {
         if let Ok(mut tools) = self.snapshot.write() {
             *tools = request.tools.clone();
@@ -95,7 +103,7 @@ impl Tool for SessionCapabilities {
                     .then_some((tool, (name == query, name_match, score)))
             })
             .collect();
-        ranked.sort_by(|left, right| right.1.cmp(&left.1));
+        ranked.sort_by_key(|item| std::cmp::Reverse(item.1));
         let matched_count = ranked.len();
         let matches: Vec<Value> = ranked.into_iter()
             .take(80)

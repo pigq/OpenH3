@@ -155,6 +155,9 @@ it('keeps an open login modal through the catalog read and closes after the read
   await waitFor(() => expect(result.current.modal.open).toBe(false));
   expect(result.current.cloud.catalogPending).toBe(false);
   expect(result.current.cloud.catalogRead).toBe(true);
+  expect(f.request.mock.calls.filter(([r]) => r.operation === 'models')).toEqual([
+    [{ operation: 'models', input: { fresh: true } }],
+  ]);
 });
 
 it('waits for a known session and never auto-prompts an unavailable service', async () => {

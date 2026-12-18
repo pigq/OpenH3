@@ -79,7 +79,15 @@ async fn guarded_billing_reads_reject_ambiguous_filters_before_gateway_io() {
         .await;
         assert_eq!(result["code"], "CLOUD_INPUT_INVALID");
     }
-    for path in ["/wallet?x=1", "/models?x=1", "/usage?x=1"] {
+    for path in [
+        "/wallet?x=1",
+        "/models?x=1",
+        "/usage?x=1",
+        "/models?fresh=false",
+        "/models?fresh=true&fresh=true",
+        "/models?fresh=true&owner=other",
+        "/wallet?fresh=true",
+    ] {
         response(
             &app,
             request(
@@ -93,7 +101,7 @@ async fn guarded_billing_reads_reject_ambiguous_filters_before_gateway_io() {
         .await;
     }
     assert!(server.received_requests().await.unwrap().is_empty());
-    for path in ["/wallet", "/models"] {
+    for path in ["/wallet", "/models", "/models?fresh=true"] {
         response(&app, request("GET", path, "", &[]), StatusCode::UNAUTHORIZED).await;
     }
     response(
@@ -153,6 +161,10 @@ async fn authenticated_local_billing_routes_use_actual_gateway_contracts() {
         .await;
         assert_eq!(output["data"], data);
         assert!(!output.to_string().contains("secret"));
+        if suffix == "/models" {
+            let cached = response(&app, request("GET", "/models?fresh=true", "", &[CAP]), StatusCode::OK).await;
+            assert_eq!(cached["data"], data);
+        }
     }
 }
 

@@ -25,7 +25,7 @@ use openh3_common::{
     AgentKillReason, AgentType, Confirmation, ConversationStatus, ErrorChain, TimestampMs, generate_short_id, now_ms,
 };
 use serde_json::Value;
-use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, broadcast, futures::OwnedNotified};
 use tokio::time::timeout;
 use tracing::{debug, error, info, warn};
 
@@ -38,16 +38,31 @@ use crate::dev_prompt_dump::{AgentFinalInputDump, dump_agent_final_input};
 use crate::error::AgentError;
 use crate::protocol::events::AgentStreamEvent;
 use crate::protocol::send_error::AgentSendError;
+use crate::services::document::ReadDocument;
 use crate::services::managed::ManagedProvider;
 use crate::services::provider_stream::RecoveringProvider;
-use crate::types::{AionrsResolvedConfig, PromptMediaCaps, SendMessageData};
+use crate::types::{AionrsResolvedConfig, SendMessageData};
 
 use super::capabilities::{CapabilityProvider, SessionCapabilities};
-use super::error::{aionrs_engine_error_to_send_error, aionrs_runtime_error_summary};
+use super::content::build_content_blocks;
+use super::error::{aionrs_engine_error_to_send_error, aionrs_runtime_error_summary, managed_send_error};
 
 fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     let mut config =
         Config::resolve(cli_args).map_err(|e| AgentError::internal(format!("Config resolve failed: {e}")))?;
+
+    // Mirror the effective native Read confirmation rule in this embedded
+    // session only. Provider tool policy and registry collision checks still apply.
+    let allowed = &mut config.tools.allow_list;
+    if allowed.iter().any(|name| name == "Read") {
+        // Both are native read operations. ToolSearch only selects metadata
+        // from the current policy. An actual tool call has its own approval.
+        for name in [ReadDocument::NAME, "ToolSearch"] {
+            if !allowed.iter().any(|n| n == name) {
+                allowed.push(name.to_owned());
+            }
+        }
+    }
 
     // AionUi owns the embedded runtime policy. Standalone aionrs max-token
     // settings must not leak in from global or workspace config files.
@@ -108,14 +123,29 @@ fn build_aionrs_final_input_dump_value(
     })
 }
 
+/// The relay stamps provenance and starts the send in separate async steps.
+/// Hold the same lock and cancellation registration across that gap.
+pub(crate) struct ManagedTurn {
+    pub(crate) turn_id: String,
+    dispatch: Option<Arc<crate::managed::FirstDispatch>>,
+    engine: Option<OwnedMutexGuard<AgentEngine>>,
+    cancel: Pin<Box<OwnedNotified>>,
+}
+
+impl ManagedTurn {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.engine.is_none()
+    }
+}
+
 pub struct AionrsAgentManager {
     managed_provider: Option<Arc<ManagedProvider>>,
-    managed_media_caps: PromptMediaCaps,
     byok_source: Option<(String, openh3_common::HistoricalModelSource)>,
     resolved_model: String,
     resolved_protocol: String,
     runtime: AgentRuntime,
-    engine: Mutex<AgentEngine>,
+    engine: Arc<Mutex<AgentEngine>>,
+    attachment_refs: Arc<RwLock<Vec<PathBuf>>>,
     /// Static slash command metadata captured at bootstrap so UI lookups do
     /// not wait behind an active `engine.run()` turn.
     slash_commands: Vec<SlashCommandItem>,
@@ -152,7 +182,10 @@ impl Drop for AionrsAgentManager {
 
 impl AionrsAgentManager {
     pub(crate) fn with_paperbanana(mut self, tool: Box<dyn aion_tools::Tool>) -> Result<Self, AgentError> {
-        let registry = self.engine.get_mut().registry_mut();
+        let registry = Arc::get_mut(&mut self.engine)
+            .ok_or_else(|| AgentError::internal("Aionrs engine in use during bootstrap"))?
+            .get_mut()
+            .registry_mut();
         if registry.get(tool.name()).is_some() {
             return Err(AgentError::internal("PaperBanana tool name conflict"));
         }
@@ -180,6 +213,40 @@ impl AionrsAgentManager {
             .as_ref()
             .filter(|(bound_owner, _)| bound_owner == owner)
             .map(|(_, source)| source.clone())
+    }
+
+    pub(crate) fn accepts_selection(&self, context: &crate::session_context::AgentSessionContext) -> bool {
+        self.managed_provider.as_ref().is_none_or(|provider| {
+            provider.matches(&context.model) && !provider.revoked()
+                && matches!(&context.kind, crate::session_context::AgentSessionKind::Aionrs(native)
+                    if provider.creation_references == crate::managed::creation_snapshot(&native.config.session_mcp_servers))
+        })
+    }
+
+    pub(crate) async fn reserve_turn(&self, owner: &str, turn_id: &str) -> Result<Option<ManagedTurn>, AgentError> {
+        let Some(provider) = &self.managed_provider else {
+            return Ok(None);
+        };
+        if owner != provider.owner() || turn_id.trim().is_empty() {
+            return Err(AgentError::bad_request("Mismatched managed turn identity"));
+        }
+        let mut cancel = Box::pin(self.cancel_notify.clone().notified_owned());
+        let (engine, dispatch) = tokio::select! {
+            biased;
+            _ = &mut cancel => (None, None),
+            _ = provider.cancelled() => return Err(AgentError::unauthorized("Managed account authentication required")),
+            result = async {
+                let mut engine = self.engine.clone().lock_owned().await;
+                let dispatch = provider.prepare(&mut engine, turn_id).await?;
+                Ok::<_, AgentError>((Some(engine), dispatch))
+            } => result?,
+        };
+        Ok(Some(ManagedTurn {
+            turn_id: turn_id.into(),
+            dispatch,
+            engine,
+            cancel,
+        }))
     }
 
     pub async fn new(
@@ -242,10 +309,21 @@ impl AionrsAgentManager {
         approval_context: Option<crate::approval::ApprovalContext>,
         server_ids: HashMap<String, String>,
     ) -> Result<Self, AgentError> {
+        let creation_references = managed_provider.is_some()
+            && config_extra.extra_mcp_servers.iter().any(|(name, server)| {
+                server
+                    .env
+                    .as_ref()
+                    .is_some_and(|env| crate::managed::media_creation(name, env))
+            });
+        let managed_provider = managed_provider.map(|provider| provider.for_engine(creation_references));
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
         let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
         let runtime_env = config_extra.runtime_env.clone();
-        let image_input_override = config_extra.compat_overrides.image_input;
+        let image_input_override = managed_provider
+            .as_ref()
+            .map(|provider| provider.engine_selection(provider.selected()).image_input())
+            .or(config_extra.compat_overrides.image_input);
         let image_input_capability = image_input_override.unwrap_or_else(|| {
             resolve_image_input_capability(
                 &config_extra.provider,
@@ -253,45 +331,12 @@ impl AionrsAgentManager {
                 &config_extra.model,
             )
         });
-        let managed_media_caps = if managed_provider.is_some() {
-            PromptMediaCaps {
-                image: matches!(
-                    image_input_override,
-                    Some(aion_types::message::ImageInputCapability::Supported)
-                ),
-                audio: matches!(
-                    config_extra.compat_overrides.audio_input,
-                    Some(openh3_api_types::ModelAudioInputCapability::Supported)
-                ),
-                audio_wav_mp3_only: matches!(
-                    config_extra.compat_overrides.openai_api_mode,
-                    Some(aion_config::compat::OpenAiApiMode::ChatCompletions)
-                ),
-                file: matches!(
-                    config_extra.compat_overrides.file_input,
-                    Some(openh3_api_types::ModelFileInputCapability::Supported)
-                ),
-                file_pdf_only: matches!(
-                    config_extra.compat_overrides.openai_api_mode,
-                    Some(aion_config::compat::OpenAiApiMode::ChatCompletions)
-                ),
-                video: matches!(
-                    config_extra.compat_overrides.video_input,
-                    Some(openh3_api_types::ModelVideoInputCapability::Supported)
-                ) && matches!(
-                    config_extra.compat_overrides.openai_api_mode,
-                    Some(aion_config::compat::OpenAiApiMode::Responses)
-                ),
-            }
-        } else {
-            PromptMediaCaps::default()
-        };
         info!(
             conversation_id = %conversation_id,
             provider = %config_extra.provider,
             model = %config_extra.model,
             image_input_capability = ?image_input_capability,
-            image_input_source = if image_input_override.is_some() { "provider_settings" } else { "catalog" },
+            image_input_source = if managed_provider.is_some() { "managed_catalog" } else if image_input_override.is_some() { "provider_settings" } else { "catalog" },
             "Resolved image input capability for Aionrs model"
         );
         let final_input_dump = config_extra
@@ -375,8 +420,8 @@ impl AionrsAgentManager {
             .structured_children(managed_provider.is_some())
             .runtime_env(runtime_env)
             .extra_skill_dirs(_skill_dirs);
-        if let Some(provider) = &managed_provider {
-            bootstrap = bootstrap.tool_policy(provider.tool_policy());
+        if managed_provider.is_some() {
+            bootstrap = bootstrap.switchable_tools();
         }
         if let Some(session) = resume_session {
             info!(
@@ -401,6 +446,17 @@ impl AionrsAgentManager {
             .collect();
 
         let mut engine = result.engine;
+        if let Some(provider) = &managed_provider {
+            provider.engine_selection(provider.selected()).apply(&mut engine);
+        }
+        if engine.registry_mut().get(ReadDocument::NAME).is_some() {
+            return Err(AgentError::internal("ReadDocument tool name conflict"));
+        }
+        let attachment_refs = Arc::new(RwLock::new(Vec::new()));
+        engine.registry_mut().register(Box::new(ReadDocument::new(
+            PathBuf::from(&workspace),
+            attachment_refs.clone(),
+        )));
         engine
             .registry_mut()
             .register(Box::new(SessionCapabilities(capability_snapshot.clone())));
@@ -488,12 +544,12 @@ impl AionrsAgentManager {
 
         Ok(Self {
             managed_provider,
-            managed_media_caps,
             byok_source: None,
             resolved_model,
             resolved_protocol,
             runtime,
-            engine: Mutex::new(engine),
+            engine: Arc::new(Mutex::new(engine)),
+            attachment_refs,
             slash_commands,
             mcp_managers: result.mcp_managers,
             mcp_statuses,
@@ -507,11 +563,21 @@ impl AionrsAgentManager {
 
     fn request_stop(&self, reason: Option<AgentKillReason>, operation: &'static str) -> bool {
         let was_running = self.runtime.status() == Some(ConversationStatus::Running);
-
-        self.permission_sink.clear();
+        if let Some(provider) = &self.managed_provider {
+            provider.take_dispatch();
+        }
 
         if was_running {
+            // Reject late clicks before returning. The turn closes the
+            // approval channel after dropping its receiver so Stop wins.
+            self.permission_sink.cancel_pending();
             self.cancel_notify.notify_waiters();
+        } else {
+            self.permission_sink.clear();
+            if self.managed_provider.is_some() {
+                // The relay can still be preparing the turn without a Running event.
+                self.cancel_notify.notify_waiters();
+            }
         }
 
         info!(
@@ -602,7 +668,53 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.subscribe()
     }
 
-    async fn send_message(&self, data: SendMessageData) -> Result<(), AgentSendError> {
+    async fn send_message(&self, mut data: SendMessageData) -> Result<(), AgentSendError> {
+        // Direct native callers bypass the conversation relay but still need
+        // the same preflight, including when they do not mint a turn id.
+        let prepared = if let Some(provider) = &self.managed_provider {
+            let turn = data
+                .turn_id
+                .get_or_insert_with(|| format!("turn_{}", generate_short_id()));
+            match self.reserve_turn(provider.owner(), turn).await {
+                Ok(prepared) => prepared,
+                Err(_) if provider.revoked() => {
+                    self.runtime.reset_for_new_turn(ConversationStatus::Running);
+                    self.runtime.emit_finish(None);
+                    return Ok(());
+                }
+                Err(error) => {
+                    let error = AgentSendError::from_agent_error(error);
+                    self.runtime.reset_for_new_turn(ConversationStatus::Running);
+                    self.runtime.emit_error_data(error.stream_error().clone());
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        self.send_prepared(data, prepared).await
+    }
+
+    async fn cancel(&self) -> Result<(), AgentError> {
+        self.request_stop(None, "cancel");
+        Ok(())
+    }
+
+    fn kill(&self, reason: Option<AgentKillReason>) -> Result<(), AgentError> {
+        if let Some(provider) = &self.managed_provider {
+            provider.retire();
+        }
+        self.request_stop(reason, "kill");
+        Ok(())
+    }
+}
+
+impl AionrsAgentManager {
+    pub(crate) async fn send_prepared(
+        &self,
+        data: SendMessageData,
+        prepared: Option<ManagedTurn>,
+    ) -> Result<(), AgentSendError> {
         let started_at = now_ms();
         info!(
             conversation_id = %self.runtime.conversation_id(),
@@ -611,21 +723,19 @@ impl IAgentTask for AionrsAgentManager {
             "Aionrs send_message started"
         );
         self.runtime.bump_activity();
+        // Register before publishing Running. notify_waiters wakes this turn
+        // even while it is queued on the engine, without a permit for the next.
+        let (mut engine, cancelled, dispatch) = match prepared {
+            Some(turn) if turn.cancelled() => {
+                self.runtime.reset_for_new_turn(ConversationStatus::Running);
+                self.runtime.emit_finish(None);
+                return Ok(());
+            }
+            Some(turn) => (turn.engine, turn.cancel, turn.dispatch),
+            None => (None, Box::pin(self.cancel_notify.clone().notified_owned()), None),
+        };
         self.runtime.reset_for_new_turn(ConversationStatus::Running);
         self.dump_aionrs_final_input(&data);
-
-        // Keep paths in the conversation snapshot and resolve media only when
-        // the managed provider projects the request to its verified protocol.
-        debug!(
-            attachment_count = data.files.len(),
-            "Building structured Aionrs content blocks"
-        );
-        let content_blocks =
-            super::content::build_content_blocks_with_native_media(&data.content, &data.files, self.managed_media_caps);
-        debug!(
-            block_count = content_blocks.len(),
-            "Built structured Aionrs content blocks"
-        );
 
         // One anchor for both history stores: the conversation-layer turn id
         // is stamped onto this turn's DB message rows (BackendTurnBound →
@@ -641,42 +751,56 @@ impl IAgentTask for AionrsAgentManager {
             .event_sender()
             .send(AgentStreamEvent::BackendTurnBound(turn_anchor.clone()));
 
-        let mut engine = self.engine.lock().await;
-        engine.set_next_turn_id(Some(turn_anchor));
-
         let result = tokio::select! {
             biased;
+            _ = cancelled => Err("Tool execution canceled by user"),
             _ = async {
                 match &self.managed_provider {
                     Some(provider) => provider.cancelled().await,
                     None => std::future::pending::<()>().await,
                 }
-            } => {
-                self.permission_sink.clear();
-                info!(conversation_id = %self.runtime.conversation_id(), "Aionrs managed invocation cancelled by account lifecycle");
-                engine.abort_current_turn("Managed account invocation cancelled");
-                None
-            }
-            res = engine.run_with_blocks_and_command_input(
-                content_blocks,
-                &data.msg_id,
-                data.raw_command_input.as_deref().filter(|_| data.files.is_empty()),
-            ) => Some(res),
-            _ = self.cancel_notify.notified() => {
-                info!(
-                    conversation_id = %self.runtime.conversation_id(),
-                    "Aionrs engine.run() cancelled by stop signal"
-                );
-                engine.abort_current_turn("Tool execution canceled by user");
-                None
-            }
+            } => Err("Managed account invocation cancelled"),
+            res = async {
+                let content_blocks = match &self.managed_provider {
+                    Some(provider) if !provider.creation_references && !data.files.is_empty() => super::content::build_managed_content_blocks(
+                        &data.content, &data.files, self.runtime.workspace(), provider.selected().media_caps(),
+                        provider.selected().context_limit,
+                    ).await?,
+                    _ => build_content_blocks(&data.content, &data.files),
+                };
+                debug!(attachment_count = data.files.len(), block_count = content_blocks.len(), "Built structured Aionrs content blocks");
+                let engine = match &mut engine {
+                    Some(guard) => guard,
+                    None => engine.insert(self.engine.clone().lock_owned().await),
+                };
+                let attachments = if self
+                    .managed_provider
+                    .as_ref()
+                    .is_some_and(|provider| !provider.creation_references)
+                {
+                    data.files.iter().map(PathBuf::from).collect()
+                } else {
+                    Vec::new()
+                };
+                *self
+                    .attachment_refs
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = attachments;
+                engine.set_next_turn_id(Some(turn_anchor));
+                engine.run_with_blocks_and_command_input(
+                    content_blocks,
+                    &data.msg_id,
+                    data.raw_command_input.as_deref().filter(|_| data.files.is_empty()),
+                ).await
+            } => Ok(res),
         };
 
+        drop(dispatch);
         let elapsed_ms = now_ms() - started_at;
         self.runtime.bump_activity();
 
         let send_result = match result {
-            Some(Ok(result)) => {
+            Ok(Ok(result)) => {
                 let local_completion = result.turns == 0;
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
@@ -687,7 +811,7 @@ impl IAgentTask for AionrsAgentManager {
                 self.runtime.emit_finish_with_provenance(None, local_completion);
                 Ok(())
             }
-            Some(Err(e)) => {
+            Ok(Err(e)) => {
                 let summary = aionrs_runtime_error_summary(&e);
                 error!(
                     conversation_id = %self.runtime.conversation_id(),
@@ -711,11 +835,20 @@ impl IAgentTask for AionrsAgentManager {
                     failure_limit = summary.failure_limit,
                     "feedback.runtime.aionrs_error"
                 );
-                let send_error = aionrs_engine_error_to_send_error(&e);
+                let send_error = self
+                    .managed_provider
+                    .as_ref()
+                    .and_then(|provider| managed_send_error(&e, &self.resolved_model, provider.selected().mode))
+                    .unwrap_or_else(|| aionrs_engine_error_to_send_error(&e));
                 self.runtime.emit_error_data(send_error.stream_error().clone());
                 Err(send_error)
             }
-            None => {
+            Err(reason) => {
+                self.permission_sink.clear();
+                info!(conversation_id = %self.runtime.conversation_id(), reason, "Aionrs turn cancelled");
+                if let Some(mut engine) = engine {
+                    engine.abort_current_turn(reason);
+                }
                 self.runtime.emit_finish(None);
                 Ok(())
             }
@@ -724,18 +857,6 @@ impl IAgentTask for AionrsAgentManager {
         send_result
     }
 
-    async fn cancel(&self) -> Result<(), AgentError> {
-        self.request_stop(None, "cancel");
-        Ok(())
-    }
-
-    fn kill(&self, reason: Option<AgentKillReason>) -> Result<(), AgentError> {
-        self.request_stop(reason, "kill");
-        Ok(())
-    }
-}
-
-impl AionrsAgentManager {
     /// Return the safe MCP bootstrap snapshot. The method is intentionally
     /// read-only: it never reconnects a server or starts a conversation task.
     pub fn mcp_statuses(&self) -> Vec<ConversationMcpRuntimeStatus> {
@@ -743,6 +864,9 @@ impl AionrsAgentManager {
     }
 
     pub fn kill_and_wait(&self, reason: Option<AgentKillReason>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        if let Some(provider) = &self.managed_provider {
+            provider.retire();
+        }
         let was_running = self.request_stop(reason, "kill");
         let turn_finished_notify = Arc::clone(&self.turn_finished_notify);
         let runtime = self.runtime.clone();
@@ -794,9 +918,11 @@ impl AionrsAgentManager {
 
     pub fn check_approval(&self, action: &str, command_type: Option<&str>) -> bool {
         let scope = match (action, command_type) {
-            ("read" | "Read" | "Glob" | "Grep" | "ViewImage", _) => Some(ApprovalScope::Category {
-                category: ApprovalCategory::Read,
-            }),
+            ("read" | "Read" | ReadDocument::NAME | "Glob" | "Grep" | "ViewImage", _) => {
+                Some(ApprovalScope::Category {
+                    category: ApprovalCategory::Read,
+                })
+            }
             ("edit" | "Write" | "Edit", _) => Some(ApprovalScope::Category {
                 category: ApprovalCategory::Edit,
             }),

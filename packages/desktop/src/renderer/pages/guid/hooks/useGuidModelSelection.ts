@@ -41,10 +41,10 @@ export const useGuidModelSelection = (_agentKey: 'aionrs' = 'aionrs'): GuidModel
         (p) =>
           p.enabled !== false &&
           !p.platform?.toLowerCase().includes('gemini-with-google-auth') &&
-          (p.managed_by !== 'cloud_account' || cloud?.session?.state === 'connected') &&
+          (p.managed_by !== 'cloud_account' || (cloud?.session?.state === 'connected' && !cloud.catalogFailed)) &&
           hasAvailableModels(p)
       ),
-    [providers, cloud?.session?.state]
+    [providers, cloud?.session?.state, cloud?.catalogFailed]
   );
   const raw = useRememberedChatModel(owner);
   const remembered = useMemo(() => parseChatModelChoice(raw), [raw]);
@@ -60,12 +60,8 @@ export const useGuidModelSelection = (_agentKey: 'aionrs' = 'aionrs'): GuidModel
       const provider = modelList.find((p) => p.id === choice.providerId);
       if (!provider || !getAvailableModels(provider).includes(choice.modelName)) return;
       if ((provider.managed_by === 'cloud_account') !== (choice.source === 'cloud_account')) return;
-      if (
-        choice.source === 'cloud_account' &&
-        (choice.accountKey !== accountKey ||
-          choice.protocol !== provider.model_settings?.[choice.modelName]?.openai_api_mode)
-      )
-        return;
+      // A saved choice identifies the account, provider and model. Core owns the live protocol.
+      if (choice.source === 'cloud_account' && choice.accountKey !== accountKey) return;
       return { ...provider, use_model: choice.modelName };
     },
     [modelList, accountKey]
@@ -92,12 +88,12 @@ export const useGuidModelSelection = (_agentKey: 'aionrs' = 'aionrs'): GuidModel
 
   useEffect(() => {
     if (!choice || choice === 'unavailable' || resolved || providers === undefined) return;
-    if (choice.source === 'cloud_account' && (!cloud?.session || cloud.catalogPending)) return;
+    if (choice.source === 'cloud_account' && (!cloud?.session || cloud.catalogPending || cloud.catalogFailed)) return;
     // Wait for provider/session hydration; an authoritative withdrawal must not silently
     // select another provider or reactivate a withdrawn billing source on the next chat.
     if (useLocal) setOverride({ owner, choice: 'unavailable', kind: 'manual' });
     else if (owner) rememberChatModel(owner, 'unavailable');
-  }, [choice, cloud?.session, cloud?.catalogPending, resolved, providers, owner, useLocal]);
+  }, [choice, cloud?.session, cloud?.catalogPending, cloud?.catalogFailed, resolved, providers, owner, useLocal]);
 
   const setCurrentModel = useCallback(
     async (model: TProviderWithModel, options?: SelectOptions) => {

@@ -265,7 +265,15 @@ impl IWorkerTaskManager for WorkerTaskManagerImpl {
         self.verify_owner(&user_id, conversation_id).await?;
         if let Some(existing) = self.initialised_managed_task(conversation_id) {
             let changed_owner = existing.user_id != user_id;
+            let changed_selection = matches!(&existing.agent, AgentInstance::Aionrs(manager)
+                if !manager.accepts_selection(&options.context));
+            if !changed_owner && changed_selection && existing.agent.status() == Some(ConversationStatus::Running) {
+                return Err(AgentError::bad_request(
+                    "Managed model selection changed during a running turn",
+                ));
+            }
             if !changed_owner
+                && !changed_selection
                 && (existing.agent.status() == Some(ConversationStatus::Running)
                     || (existing.runtime_capabilities.satisfies(&options.runtime_capabilities)
                         && existing.skills == options.context.skills))

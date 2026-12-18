@@ -14,7 +14,8 @@ const MAX_MANAGED_INITIAL_RETRIES: u32 = 5;
 const MAX_MANAGED_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_MANAGED_RETRY_WAIT: Duration = Duration::from_secs(120);
 
-/// One budget for all failures before a managed response starts streaming.
+/// How long rejected requests may schedule another attempt. This does not
+/// cut off a request already in flight or limit generation after acceptance.
 pub(crate) struct ManagedInitialRetry {
     retries: u32,
     jitter: RandomState,
@@ -52,10 +53,6 @@ impl ManagedInitialRetry {
     pub(crate) fn can_start_retry(&self) -> bool {
         Instant::now() < self.deadline
     }
-
-    pub(crate) fn deadline(&self) -> Instant {
-        self.deadline
-    }
 }
 
 pub(crate) fn managed_retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -76,11 +73,9 @@ pub(crate) fn is_retryable_managed_status(status: u16) -> bool {
 }
 
 pub(crate) fn is_retryable_managed_transport_error(error: &reqwest::Error) -> bool {
-    !is_managed_transport_configuration_error(error)
-        && !error.is_redirect()
-        // reqwest labels bytes_stream() network failures as Decode errors too.
-        // This helper is used only before any response stream reaches consumers.
-        && (error.is_connect() || error.is_timeout() || error.is_request() || error.is_body() || error.is_decode())
+    // Only an actual connect failure precedes submission. Missing headers and
+    // truncated 2xx bodies are ambiguous, even before an SSE event is visible.
+    error.is_connect() && !is_managed_transport_configuration_error(error)
 }
 
 pub(crate) fn is_managed_transport_configuration_error(error: &reqwest::Error) -> bool {

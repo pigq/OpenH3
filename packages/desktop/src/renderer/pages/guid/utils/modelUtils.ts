@@ -5,7 +5,7 @@
  */
 
 import type { IProvider } from '@/common/config/storage';
-import { hasSpecificModelCapability } from '@/renderer/utils/model/modelCapabilities';
+import { hasManagedTextProtocol, hasSpecificModelCapability } from '@/renderer/utils/model/modelCapabilities';
 
 /**
  * Cache for provider available models to avoid repeated computation.
@@ -40,7 +40,7 @@ export const getAvailableModels = (provider: IProvider): string[] => {
     if (!isModelEnabled) continue;
 
     if (provider.managed_by === 'cloud_account') {
-      result.push(modelName);
+      if (hasManagedTextProtocol(provider, modelName)) result.push(modelName);
       continue;
     }
     const functionCalling = hasSpecificModelCapability(provider, modelName, 'function_calling');
