@@ -74,23 +74,39 @@ const AcpChat: React.FC<{
     prepareRuntime: teamPermission?.warmupSession,
   });
 
+  // Message arrivals re-render this component. Keep context consumers in completed turns idle.
+  const conversationValue = React.useMemo(
+    () => ({
+      creationRequest,
+      conversation_id,
+      workspace,
+      type: 'acp' as const,
+      cron_job_id,
+      hideSendBox,
+      loadedSkills,
+      loadedMcpServers,
+      loadedMcpStatuses,
+      assistantId,
+      forkCapability,
+      promptCapability,
+    }),
+    [
+      creationRequest,
+      conversation_id,
+      workspace,
+      cron_job_id,
+      hideSendBox,
+      loadedSkills,
+      loadedMcpServers,
+      loadedMcpStatuses,
+      assistantId,
+      forkCapability,
+      promptCapability,
+    ]
+  );
+
   return (
-    <ConversationProvider
-      value={{
-        creationRequest,
-        conversation_id: conversation_id,
-        workspace,
-        type: 'acp',
-        cron_job_id,
-        hideSendBox,
-        loadedSkills,
-        loadedMcpServers,
-        loadedMcpStatuses,
-        assistantId,
-        forkCapability,
-        promptCapability,
-      }}
-    >
+    <ConversationProvider value={conversationValue}>
       <ConversationArtifactProvider conversation_id={conversation_id}>
         <div className={`${CHAT_SURFACE_CONTAINER_CLASS} flex-1 flex flex-col px-20px min-h-0`}>
           <FlexFullContainer>
