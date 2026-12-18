@@ -337,8 +337,6 @@ async fn managed_chat_and_responses_send_only_verified_native_media_inputs() {
         .unwrap();
         let mut cfg = config(dir.path(), mode);
         cfg.compat_overrides.image_input = Some(aion_types::message::ImageInputCapability::Supported);
-        cfg.compat_overrides.audio_input = Some(openh3_api_types::ModelAudioInputCapability::Supported);
-        cfg.compat_overrides.file_input = Some(openh3_api_types::ModelFileInputCapability::Supported);
         let manager = AionrsAgentManager::new_with_managed_provider(
             "native-media".into(),
             dir.path().to_string_lossy().into(),
@@ -460,8 +458,7 @@ async fn managed_video_is_sent_as_a_client_video_reference_for_responses() {
     )
     .await
     .unwrap();
-    let mut cfg = config(dir.path(), OpenAiApiMode::Responses);
-    cfg.compat_overrides.video_input = Some(openh3_api_types::ModelVideoInputCapability::Supported);
+    let cfg = config(dir.path(), OpenAiApiMode::Responses);
     let manager = AionrsAgentManager::new_with_managed_provider(
         "native-video".into(),
         dir.path().to_string_lossy().into(),
