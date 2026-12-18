@@ -1,5 +1,6 @@
 use super::*;
 mod billing_tests;
+mod catalog_tests;
 mod http;
 mod lifetime_tests;
 mod paperbanana;

@@ -932,7 +932,16 @@ impl StreamRelay {
 
             self.send_system_responses(&processed.system_responses);
             outcome.system_responses = processed.system_responses;
-        } else if let AgentStreamEvent::Error(data) = event {
+        }
+        // A managed stream may fail after emitting text. Keep the answer
+        // fragment and its diagnostic together when the user reopens the chat.
+        if let AgentStreamEvent::Error(data) = event
+            && (text.is_empty()
+                || matches!(
+                    self.adapter.model_source(),
+                    Some(openh3_common::HistoricalModelSource::CloudAccount { .. })
+                ))
+        {
             self.adapter.persist_error_tip(data).await;
         }
 

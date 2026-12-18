@@ -55,26 +55,33 @@ pub(crate) async fn run_stream<Resp, SendFn, SendFut, ProcessFn, ProcessFut>(
 ) -> Result<mpsc::Receiver<LlmEvent>, ProviderError>
 where
     Resp: Send + 'static,
-    SendFn: Fn() -> SendFut + Clone + Send + Sync + 'static,
+    SendFn: FnOnce() -> SendFut + Clone + Send + Sync + 'static,
     SendFut: Future<Output = Result<Resp, ProviderError>> + Send + 'static,
     ProcessFn: Fn(Resp, mpsc::Sender<LlmEvent>) -> ProcessFut + Clone + Send + Sync + 'static,
     ProcessFut: Future<Output = StreamOutcome> + Send + 'static,
 {
-    let send_initial = || {
-        let send = send.clone();
-        async move {
-            if policy.initial_connect {
-                crate::retry::with_initial_connect_retry(send).await
-            } else {
-                send().await
-            }
-        }
-    };
-
-    let response = if policy.initial_http_5xx {
-        crate::retry::with_initial_http_5xx_retry(send_initial).await?
+    // The managed transport owns HTTP retry and byte-level resume. Move the
+    // projected body directly into its sole send instead of cloning and
+    // retaining every attachment for the entire stream.
+    let (response, resend) = if !policy.initial_connect && !policy.initial_http_5xx && !policy.can_resign {
+        (send().await?, None)
     } else {
-        send_initial().await?
+        let send_initial = || async {
+            if policy.initial_connect {
+                crate::retry::with_initial_connect_retry(|| send.clone()()).await
+            } else {
+                send.clone()().await
+            }
+        };
+        let response = if policy.initial_http_5xx {
+            crate::retry::with_initial_http_5xx_retry(send_initial).await?
+        } else {
+            send_initial().await?
+        };
+        (
+            response,
+            (policy.can_resign && policy.max_stream_retries > 0).then_some(send),
+        )
     };
 
     let (tx, rx) = mpsc::channel(64);
@@ -101,10 +108,10 @@ where
                 let _ = tx.send(LlmEvent::Error(err.to_string())).await;
             }
             StreamOutcome::FailedEmpty(err) => {
-                if !err.is_retryable() || !policy.can_resign || policy.max_stream_retries == 0 {
+                let Some(send) = resend.filter(|_| err.is_retryable()) else {
                     let _ = tx.send(LlmEvent::Error(err.to_string())).await;
                     return;
-                }
+                };
 
                 let mut backoff = Duration::from_secs(1);
                 let mut final_err = err;
@@ -119,7 +126,7 @@ where
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(15));
 
-                    let resend = send.clone();
+                    let resend = || send.clone()();
                     let resend_result = if policy.initial_http_5xx {
                         crate::retry::with_initial_http_5xx_retry(resend).await
                     } else {

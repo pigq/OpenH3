@@ -4,17 +4,20 @@ pub use aion_providers::ProviderError;
 use aion_providers::{LlmProvider, openai::OpenAIProvider};
 use aion_types::llm::{LlmEvent, LlmRequest};
 use aion_types::message::{
-    ContentBlock, ImageUrl, Message, Role, StopReason, TokenUsage, extension_to_image_media_type,
+    ContentBlock, ImageInputCapability, ImageUrl, Message, Role, StopReason, TokenUsage, extension_to_image_media_type,
 };
 use aion_types::tool::ToolDef;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) mod diagnostic;
 
 const OPENAI_RESPONSES_ITEM_OWNER: &str = "openai_responses";
 // The account gateway caps a JSON request at 32 MiB. Keep encoded media below
@@ -36,14 +39,36 @@ pub enum ManagedInputCapability {
 pub const MANAGED_KEY_PLACEHOLDER: &str = "openh3-managed-credential-resolver";
 pub(crate) const TOOL_CAPABILITY_ERROR: &str = "Managed model tools changed or this text-only model cannot continue tool history; choose a tools-capable model or start a new conversation";
 
+pub fn tool_capability_error() -> ProviderError {
+    ProviderError::Parse(TOOL_CAPABILITY_ERROR.into())
+}
+
 /// Deliberately neither Debug nor Serialize; scoped to one model request.
 pub struct ManagedCredentials {
     endpoint: String,
     key: String,
+    supports_tools: Option<bool>,
+    supports_images: bool,
 }
 impl ManagedCredentials {
     pub fn new(endpoint: String, key: String) -> Self {
-        Self { endpoint, key }
+        Self {
+            endpoint,
+            key,
+            supports_tools: None,
+            supports_images: false,
+        }
+    }
+
+    /// The final local grant check takes place after any token recovery.
+    pub fn with_supports_tools(mut self, allowed: bool) -> Self {
+        self.supports_tools = Some(allowed);
+        self
+    }
+
+    pub fn with_supports_images(mut self, allowed: bool) -> Self {
+        self.supports_images = allowed;
+        self
     }
 }
 
@@ -60,9 +85,109 @@ pub struct ManagedAccountBinding {
     pub identity: Option<ManagedAccountIdentity>,
 }
 
+/// Only the verified, execution-relevant part of a catalog row. Prices and
+/// display metadata do not alter the running engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ManagedModelSelection {
+    pub mode: OpenAiApiMode,
+    pub supports_tools: bool,
+    pub supports_images: bool,
+    pub audio_input: bool,
+    pub file_input: bool,
+    pub video_input: bool,
+    pub supports_reasoning_effort: bool,
+    pub context_limit: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+}
+
+/// A single local admission, consumed by the first provider call of a user
+/// turn. Like credentials it deliberately has no Debug or Serialize impl.
+pub struct ManagedDispatch {
+    selection: ManagedModelSelection,
+    credentials: ManagedCredentials,
+    permit: Box<dyn Send + Sync>,
+}
+
+impl ManagedDispatch {
+    pub fn new(
+        selection: ManagedModelSelection,
+        credentials: ManagedCredentials,
+        permit: impl Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            selection,
+            credentials,
+            permit: Box::new(permit),
+        }
+    }
+}
+
+/// The prepared turn is the sole strong owner. Even if the host never runs
+/// the engine (local command, setup error or cancellation), dropping the
+/// turn releases the grant and credentials. The provider cannot retain them.
+pub(crate) struct FirstDispatch(Mutex<Option<ManagedDispatch>>);
+
 /// The composition root bridges this port to the account domain.
 #[async_trait::async_trait]
 pub trait ManagedCredentialResolver: Send + Sync {
+    /// Recheck the pinned grant after backoff. Account adapters must hold
+    /// local admission through retry dispatch, without refreshing credentials.
+    async fn authorize_retry(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        selection: ManagedModelSelection,
+    ) -> Result<Box<dyn Send + Sync>, ProviderError> {
+        if self.supports_tools(owner, provider, model, selection.mode).await? != selection.supports_tools {
+            return Err(tool_capability_error());
+        }
+        if selection.supports_images && !self.authorize_image(owner, provider, model).await? {
+            return Err(image_unavailable());
+        }
+        Ok(Box::new(()))
+    }
+    /// True only for an adapter which verifies the persisted provider row
+    /// and the current account grant together during catalog selection.
+    fn authoritative_catalog(&self) -> bool {
+        false
+    }
+
+    /// Perform credential recovery before acquiring the local catalog permit.
+    /// Resolvers without concurrent catalog publication use the pinned path.
+    async fn reserve_dispatch(
+        &self,
+        _owner: &str,
+        _provider: &str,
+        _model: &str,
+        _previous: OpenAiApiMode,
+    ) -> Result<Option<ManagedDispatch>, ProviderError> {
+        Ok(None)
+    }
+
+    /// Called at build and at a new user turn, never by tool continuations.
+    /// Only the account adapter may refresh the catalog or change protocol.
+    async fn selection(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        previous: Option<OpenAiApiMode>,
+    ) -> Result<ManagedModelSelection, ProviderError> {
+        let mode = previous.ok_or_else(|| ProviderError::Parse("Managed model protocol is unverified".into()))?;
+        Ok(ManagedModelSelection {
+            mode,
+            supports_tools: self.supports_tools(owner, provider, model, mode).await?,
+            supports_images: false,
+            audio_input: false,
+            file_input: false,
+            video_input: false,
+            supports_reasoning_effort: mode != OpenAiApiMode::ChatCompletions,
+            context_limit: None,
+            max_output_tokens: None,
+        })
+    }
+
     /// Read the verified capability under the same original grant as resolution.
     async fn supports_tools(
         &self,
@@ -79,6 +204,20 @@ pub trait ManagedCredentialResolver: Send + Sync {
         _mode: OpenAiApiMode,
         _capability: ManagedInputCapability,
     ) -> Result<bool, ProviderError> {
+        Ok(false)
+    }
+    /// Local gate for a tool dispatch, including after an approval wait.
+    async fn authorize_tool(
+        &self,
+        owner: &str,
+        provider: &str,
+        model: &str,
+        mode: OpenAiApiMode,
+    ) -> Result<bool, ProviderError> {
+        self.supports_tools(owner, provider, model, mode).await
+    }
+    /// Recheck local image permission before an image-reading tool runs.
+    async fn authorize_image(&self, _owner: &str, _provider: &str, _model: &str) -> Result<bool, ProviderError> {
         Ok(false)
     }
     async fn subscribe(&self, owner: &str, provider: &str) -> Result<watch::Receiver<bool>, ProviderError>;
@@ -99,16 +238,17 @@ pub trait ManagedCredentialResolver: Send + Sync {
 }
 
 /// Shared by the parent engine and native child agents. Its identity/model is immutable.
-#[derive(Clone)]
 pub struct ManagedProvider {
     resolver: Arc<dyn ManagedCredentialResolver>,
     owner: String,
     provider: String,
     model: String,
-    mode: OpenAiApiMode,
+    selected: watch::Sender<ManagedModelSelection>,
+    dispatch: Mutex<Weak<FirstDispatch>>,
     lifetime: watch::Receiver<bool>,
+    retired: CancellationToken,
     source: Option<openh3_common::HistoricalModelSource>,
-    supports_tools: bool,
+    pub(crate) creation_references: bool,
 }
 impl ManagedProvider {
     pub async fn bind(
@@ -118,9 +258,20 @@ impl ManagedProvider {
         model: String,
         mode: OpenAiApiMode,
     ) -> Result<Arc<Self>, ProviderError> {
+        Self::bind_selected(resolver, owner, provider, model, Some(mode), false).await
+    }
+
+    pub(crate) async fn bind_selected(
+        resolver: Arc<dyn ManagedCredentialResolver>,
+        owner: String,
+        provider: String,
+        model: String,
+        previous: Option<OpenAiApiMode>,
+        creation_references: bool,
+    ) -> Result<Arc<Self>, ProviderError> {
         let binding = resolver.binding(&owner, &provider).await?;
         let lifetime = binding.lifetime;
-        let source = match binding.identity {
+        let identity = match binding.identity {
             Some(identity) => {
                 if identity.owner != owner
                     || identity.provider_id != provider
@@ -130,48 +281,256 @@ impl ManagedProvider {
                 {
                     return Err(cancelled_error());
                 }
-                Some(openh3_common::HistoricalModelSource::CloudAccount {
-                    issuer: identity.issuer,
-                    subject: identity.subject,
-                    provider_id: provider.clone(),
-                    model: model.clone(),
-                    protocol: protocol_name(mode).into(),
-                })
+                Some(identity)
             }
             None => None,
         };
-        if *lifetime.borrow() {
+        let selected = tokio::select! {
+            biased;
+            _ = cancelled(lifetime.clone()) => return Err(cancelled_error()),
+            result = resolver.selection(&owner, &provider, &model, previous) => result?.checked()?,
+        };
+        if *lifetime.borrow() || lifetime.has_changed().is_err() {
             return Err(cancelled_error());
         }
-        let supports_tools = resolver.supports_tools(&owner, &provider, &model, mode).await?;
+        let source = identity.map(|identity| openh3_common::HistoricalModelSource::CloudAccount {
+            issuer: identity.issuer,
+            subject: identity.subject,
+            provider_id: provider.clone(),
+            model: model.clone(),
+            protocol: protocol_name(selected.mode).into(),
+        });
         Ok(Arc::new(Self {
             resolver,
             owner,
             provider,
             model,
-            mode,
+            selected: watch::channel(selected).0,
+            dispatch: Mutex::default(),
             lifetime,
+            retired: CancellationToken::new(),
             source,
-            supports_tools,
+            creation_references,
         }))
     }
-    pub fn tool_policy(&self) -> aion_agent::tool_policy::ToolPolicy {
-        if self.supports_tools {
-            aion_agent::tool_policy::ToolPolicy::Unrestricted
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.owner
+    }
+    pub(crate) fn matches(&self, model: &openh3_common::ProviderWithModel) -> bool {
+        self.provider == model.provider_id && self.model == model.model && model.use_model.is_none()
+    }
+    pub(crate) fn revoked(&self) -> bool {
+        self.retired.is_cancelled() || *self.lifetime.borrow() || self.lifetime.has_changed().is_err()
+    }
+    /// A removed worker may still be referenced by a delayed orchestrator.
+    /// Retire this engine without affecting sibling sessions on the same grant.
+    pub(crate) fn retire(&self) {
+        self.retired.cancel();
+        self.take_dispatch();
+    }
+    pub(crate) fn take_dispatch(&self) -> Option<ManagedDispatch> {
+        let slot = self.dispatch.lock().unwrap_or_else(|e| e.into_inner()).upgrade()?;
+        slot.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+    pub(crate) fn selected(&self) -> ManagedModelSelection {
+        *self.selected.borrow()
+    }
+    /// Engine sessions have independent turn locks, even if a caller supplies
+    /// the same initial binding for a fork. Children share the parent's copy.
+    pub(crate) fn for_engine(&self, creation_references: bool) -> Arc<Self> {
+        Arc::new(Self {
+            resolver: self.resolver.clone(),
+            owner: self.owner.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            selected: watch::channel(self.selected()).0,
+            dispatch: Mutex::default(),
+            lifetime: self.lifetime.clone(),
+            retired: self.retired.child_token(),
+            source: self.source.clone(),
+            creation_references: self.creation_references || creation_references,
+        })
+    }
+
+    /// Keep the original catalog grant for retry checks, but disallow new
+    /// image input throughout an explicit creator session and its children.
+    pub(crate) fn engine_selection(&self, mut selection: ManagedModelSelection) -> ManagedModelSelection {
+        selection.supports_images &= !self.creation_references;
+        selection
+    }
+    pub(crate) async fn prepare(
+        &self,
+        engine: &mut aion_agent::engine::AgentEngine,
+        turn_id: &str,
+    ) -> Result<Option<Arc<FirstDispatch>>, crate::AgentError> {
+        let previous = self.selected();
+        // A host continuation is still part of the same user turn. Only a
+        // new turn can obtain a new selection or reserve the initial call.
+        let continuation = engine.current_turn_id() == Some(turn_id);
+        let admission = if continuation {
+            None
         } else {
-            aion_agent::tool_policy::ToolPolicy::allow_only(std::iter::empty::<String>())
+            self.resolver
+                .reserve_dispatch(&self.owner, &self.provider, &self.model, previous.mode)
+                .await
+                .map_err(|error| diagnostic::binding_error(error, &self.model, Some(previous.mode)))?
+        };
+        let selected = match &admission {
+            Some(dispatch) => Ok(dispatch.selection),
+            None if continuation => Ok(previous),
+            None => {
+                self.resolver
+                    .selection(&self.owner, &self.provider, &self.model, Some(previous.mode))
+                    .await
+            }
+        };
+        let next = selected
+            .and_then(ManagedModelSelection::checked)
+            .map_err(|error| diagnostic::binding_error(error, &self.model, Some(previous.mode)))?;
+        let reject = |error| diagnostic::binding_error(error, &self.model, Some(next.mode));
+        let history = engine
+            .turn_history()
+            .ok_or_else(|| reject(ProviderError::ManagedHistoryIncompatible))?;
+        aion_providers::validate_managed_history(history, next.mode).map_err(reject)?;
+        if !next.supports_tools && has_tool_history(history) {
+            return Err(reject(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into())));
         }
+        let (images, audio, file, video) = request_input_capabilities(history);
+        if (audio && !next.audio_input) || (file && !next.file_input) || (video && !next.media_caps().video) {
+            return Err(reject(ProviderError::ManagedHistoryIncompatible));
+        }
+        if !self.creation_references && !next.supports_images && images {
+            return Err(reject(image_unavailable()));
+        }
+        if self.revoked() {
+            return Err(reject(cancelled_error()));
+        }
+        if previous != next {
+            self.engine_selection(next).apply(engine);
+            self.selected.send_replace(next);
+            tracing::info!(
+                protocol = protocol_name(next.mode),
+                supports_tools = next.supports_tools,
+                "Updated managed model binding before user turn"
+            );
+        }
+        Ok(admission.map(|dispatch| {
+            let slot = Arc::new(FirstDispatch(Mutex::new(Some(dispatch))));
+            *self.dispatch.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&slot);
+            slot
+        }))
     }
     /// No account reads: only facts captured with this binding's lifetime.
     pub fn historical_source(&self, owner: &str) -> Option<openh3_common::HistoricalModelSource> {
-        if owner != self.owner || *self.lifetime.borrow() || self.lifetime.has_changed().is_err() {
+        if owner != self.owner || self.revoked() {
             return None;
         }
-        self.source.clone()
+        let mut source = self.source.clone()?;
+        if let openh3_common::HistoricalModelSource::CloudAccount { protocol, .. } = &mut source {
+            *protocol = protocol_name(self.selected().mode).into();
+        }
+        Some(source)
     }
     pub async fn cancelled(&self) {
-        cancelled(self.lifetime.clone()).await
+        tokio::select! {
+            _ = self.retired.cancelled() => {}
+            _ = cancelled(self.lifetime.clone()) => {}
+        }
     }
+}
+
+impl ManagedModelSelection {
+    pub(crate) fn media_caps(self) -> crate::types::PromptMediaCaps {
+        let chat = self.mode == OpenAiApiMode::ChatCompletions;
+        crate::types::PromptMediaCaps {
+            image: self.supports_images,
+            audio: self.audio_input,
+            file: self.file_input,
+            video: !chat && self.supports_tools && self.video_input,
+            audio_wav_mp3_only: chat,
+            file_pdf_only: chat,
+        }
+    }
+    pub(crate) fn image_input(self) -> ImageInputCapability {
+        if self.supports_images {
+            ImageInputCapability::Supported
+        } else {
+            ImageInputCapability::Unsupported
+        }
+    }
+
+    fn checked(self) -> Result<Self, ProviderError> {
+        // Token arithmetic in the embedded engine uses usize percentages,
+        // while the outbound protocol accepts a u32 budget.
+        if self
+            .context_limit
+            .is_some_and(|n| n == 0 || n > (usize::MAX / 255) as u64)
+            || self.max_output_tokens.is_some_and(|n| {
+                n == 0 || n > u64::from(u32::MAX) || self.context_limit.is_some_and(|context| n > context)
+            })
+        {
+            return Err(ProviderError::Api {
+                status: 400,
+                message: "Managed model capabilities unsupported".into(),
+            });
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn apply(self, engine: &mut aion_agent::engine::AgentEngine) {
+        engine.bind_openai_turn(
+            self.mode,
+            self.supports_tools,
+            self.image_input(),
+            self.context_limit.and_then(|limit| usize::try_from(limit).ok()),
+            self.max_output_tokens.and_then(|limit| u32::try_from(limit).ok()),
+        );
+    }
+}
+
+fn has_tool_history(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }))
+}
+
+fn has_images(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
+fn image_unavailable() -> ProviderError {
+    ProviderError::Api {
+        status: 422,
+        message: "Managed image input unavailable".into(),
+    }
+}
+
+/// The explicit media request owns reference uploads. Automatic account
+/// tools in a normal chat have no creation marker.
+pub(crate) fn media_creation(name: &str, env: &std::collections::HashMap<String, String>) -> bool {
+    matches!(
+        name,
+        "openh3-image-generation" | "aionui-image-generation" | "openh3-video-media" | "aionui-video-media"
+    ) && [
+        "OPENH3_CREATION_KIND",
+        "AIONUI_CREATION_KIND",
+        "OPENH3_CREATION_REQUEST_ID",
+        "AIONUI_CREATION_REQUEST_ID",
+    ]
+    .iter()
+    .any(|key| env.get(*key).is_some_and(|value| !value.trim().is_empty()))
+}
+
+pub(crate) fn creation_snapshot(servers: &[openh3_api_types::SessionMcpServer]) -> bool {
+    servers.iter().any(|server| {
+        matches!(&server.transport, openh3_api_types::SessionMcpTransport::Stdio { env, .. }
+            if media_creation(&server.name, env))
+    })
 }
 
 pub(crate) fn protocol_name(mode: OpenAiApiMode) -> &'static str {
@@ -195,143 +554,226 @@ async fn cancelled(mut lifetime: watch::Receiver<bool>) {
     }
 }
 
-impl ManagedProvider {
-    async fn authorize_request(&self, request: &LlmRequest) -> Result<(), ProviderError> {
+#[async_trait::async_trait]
+impl LlmProvider for ManagedProvider {
+    fn is_managed(&self) -> bool {
+        true
+    }
+
+    async fn authorize_tool(&self, requires_images: bool) -> Result<(), ProviderError> {
+        let selected = self.selected();
+        if self.revoked() {
+            return Err(cancelled_error());
+        }
+        if !selected.supports_tools
+            || !self
+                .resolver
+                .authorize_tool(&self.owner, &self.provider, &self.model, selected.mode)
+                .await?
+        {
+            return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+        }
+        if requires_images
+            && (!self.engine_selection(selected).supports_images
+                || !self
+                    .resolver
+                    .authorize_image(&self.owner, &self.provider, &self.model)
+                    .await?)
+        {
+            return Err(image_unavailable());
+        }
+        if self.revoked() {
+            return Err(cancelled_error());
+        }
+        Ok(())
+    }
+
+    async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
         if request.model != self.model {
             return Err(ProviderError::Parse(
                 "Managed model differs from verified selection".into(),
             ));
         }
-        let supports_tools = tokio::select! {
-            biased;
-            _ = self.cancelled() => return Err(cancelled_error()),
-            result = self.resolver.supports_tools(&self.owner, &self.provider, &self.model, self.mode) => result?,
-        };
-        if supports_tools != self.supports_tools {
-            return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
+        let selection = self.selected();
+        let mode = selection.mode;
+        let supports_tools = selection.supports_tools;
+        let mut request = std::borrow::Cow::Borrowed(request);
+        let (images, audio, file, video) = request_input_capabilities(&request.messages);
+        if self.creation_references && images {
+            for message in &mut request.to_mut().messages {
+                let count = message.content.len();
+                message
+                    .content
+                    .retain(|block| !matches!(block, ContentBlock::Image { .. }));
+                if message.content.len() < count {
+                    message.content.push(ContentBlock::Text {
+                        text: "[Image omitted: the selected model does not support vision.]".into(),
+                    });
+                }
+            }
         }
-        let (needs_image, needs_audio, needs_file, needs_video) = request_input_capabilities(request);
-        for (needed, capability) in [
-            (needs_image, ManagedInputCapability::Image),
-            (needs_audio, ManagedInputCapability::Audio),
-            (needs_file, ManagedInputCapability::File),
-            (needs_video, ManagedInputCapability::Video),
-        ] {
-            if !needed {
-                continue;
+        if !supports_tools && (!request.tools.is_empty() || has_tool_history(&request.messages)) {
+            return Err(tool_capability_error());
+        }
+        let mut video_sources = HashMap::new();
+        let mut initial_media_bytes = 0;
+        if images || audio || file || video {
+            if mode == OpenAiApiMode::Responses && (audio || video) {
+                classify_webm(request.to_mut()).await?;
             }
-            if capability == ManagedInputCapability::Video && self.mode != OpenAiApiMode::Responses {
-                return Err(ProviderError::Api {
-                    status: 400,
-                    message: "Managed provider request failed".into(),
-                });
-            }
-            if capability == ManagedInputCapability::File
-                && self.mode == OpenAiApiMode::ChatCompletions
-                && request_has_non_pdf_file(request)
+            let (image, audio, file, video) = request_input_capabilities(&request.messages);
+            if (video && mode != OpenAiApiMode::Responses)
+                || (file && mode == OpenAiApiMode::ChatCompletions && request_has_non_pdf_file(&request))
             {
-                return Err(ProviderError::Api {
-                    status: 400,
-                    message: "Managed provider request failed".into(),
+                return Err(managed_media_request_error());
+            }
+            let caps = self.engine_selection(selection).media_caps();
+            for (needed, granted, capability) in [
+                (image, caps.image, ManagedInputCapability::Image),
+                (audio, caps.audio, ManagedInputCapability::Audio),
+                (file, caps.file, ManagedInputCapability::File),
+                (video, caps.video, ManagedInputCapability::Video),
+            ] {
+                if !needed {
+                    continue;
+                }
+                let allowed = if self.resolver.authoritative_catalog() {
+                    granted
+                } else {
+                    granted
+                        || self
+                            .resolver
+                            .supports_input(&self.owner, &self.provider, &self.model, mode, capability)
+                            .await?
+                };
+                if !allowed {
+                    if capability == ManagedInputCapability::Image && has_images(&request.messages) {
+                        return Err(image_unavailable());
+                    }
+                    return Err(ProviderError::Api {
+                        status: 403,
+                        message: "Managed provider request failed".into(),
+                    });
+                }
+            }
+            (video_sources, initial_media_bytes) = materialize_managed_media(request.to_mut(), mode).await?;
+            if !video_sources.is_empty() {
+                if !supports_tools {
+                    return Err(tool_capability_error());
+                }
+                request.to_mut().tools.push(ToolDef {
+                    name: "video_read".into(),
+                    description:
+                        "Read the requested time range of an attached video, including selected frames and audio."
+                            .into(),
+                    input_schema: serde_json::json!({"type":"object"}),
+                    deferred: false,
                 });
             }
-            let allowed = tokio::select! {
+        }
+        let (credentials, permit) = if let Some(dispatch) = self.take_dispatch() {
+            if self.revoked() || dispatch.selection != selection {
+                return Err(cancelled_error());
+            }
+            (dispatch.credentials, Some(dispatch.permit))
+        } else {
+            let permitted = tokio::select! {
                 biased;
                 _ = self.cancelled() => return Err(cancelled_error()),
-                result = self.resolver.supports_input(
-                    &self.owner,
-                    &self.provider,
-                    &self.model,
-                    self.mode,
-                    capability,
-                ) => result?,
+                result = self.resolver.supports_tools(&self.owner, &self.provider, &self.model, mode) => result?,
             };
-            if !allowed {
-                return Err(ProviderError::Api {
-                    status: 403,
-                    message: "Managed provider request failed".into(),
-                });
+            if permitted != supports_tools {
+                return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
             }
-        }
-        if !supports_tools
-            && (!request.tools.is_empty()
-                || request.messages.iter().any(|message| {
-                    message.content.iter().any(|block| {
-                        matches!(
-                            block,
-                            aion_types::message::ContentBlock::ToolUse { .. }
-                                | aion_types::message::ContentBlock::ToolResult { .. }
-                        )
-                    })
-                }))
+            let credentials = tokio::select! {
+                biased;
+                _ = self.cancelled() => return Err(cancelled_error()),
+                result = self.resolver.resolve(&self.owner, &self.provider, &self.model, mode) => result?,
+            };
+            let permit = if self.resolver.authoritative_catalog() {
+                Some(
+                    self.resolver
+                        .authorize_retry(&self.owner, &self.provider, &self.model, selection)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            (credentials, permit)
+        };
+        if credentials
+            .supports_tools
+            .is_some_and(|granted| granted != selection.supports_tools)
         {
             return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
         }
-        Ok(())
-    }
-
-    async fn open_stream(
-        &self,
-        request: &LlmRequest,
-    ) -> Result<(OpenAIProvider, mpsc::Receiver<LlmEvent>), ProviderError> {
-        let credentials = tokio::select! {
+        if credentials.supports_images != selection.supports_images {
+            return Err(image_unavailable());
+        }
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.reasoning.supports_effort = Some(selection.supports_reasoning_effort);
+        compat.image_input = Some(self.engine_selection(selection).image_input());
+        let resolver = self.resolver.clone();
+        let owner = self.owner.clone();
+        let provider_id = self.provider.clone();
+        let model = self.model.clone();
+        let lifetime = self.lifetime.clone();
+        let retired = self.retired.clone();
+        let renew = move || {
+            let resolver = resolver.clone();
+            let owner = owner.clone();
+            let provider_id = provider_id.clone();
+            let model = model.clone();
+            let lifetime = lifetime.clone();
+            let retired = retired.clone();
+            async move {
+                if retired.is_cancelled() || *lifetime.borrow() || lifetime.has_changed().is_err() {
+                    return Err(cancelled_error());
+                }
+                let permit = resolver
+                    .authorize_retry(&owner, &provider_id, &model, selection)
+                    .await?;
+                if retired.is_cancelled() || *lifetime.borrow() || lifetime.has_changed().is_err() {
+                    return Err(cancelled_error());
+                }
+                Ok(permit)
+            }
+        };
+        let provider = OpenAIProvider::new_managed(&credentials.key, &credentials.endpoint, mode, compat)?
+            .with_managed_retry_guard(renew.clone());
+        drop(credentials);
+        // Child agents and compaction can supply their own output budgets.
+        if let Some(limit) = selection.max_output_tokens.and_then(|n| u32::try_from(n).ok())
+            && request.max_tokens.is_none_or(|max| max > limit)
+        {
+            request.to_mut().max_tokens = Some(limit);
+        }
+        let upstream = tokio::select! {
             biased;
             _ = self.cancelled() => return Err(cancelled_error()),
-            result = self.resolver.resolve(&self.owner, &self.provider, &self.model, self.mode) => result?,
+            result = start_admitted(&provider, &request, permit) => result?,
         };
-        let provider = OpenAIProvider::new_managed(
-            &credentials.key,
-            &credentials.endpoint,
-            self.mode,
-            ProviderCompat::openai_defaults(),
-        )?;
-        let events = tokio::select! {
-            biased;
-            _ = self.cancelled() => Err(cancelled_error()),
-            result = provider.stream(request) => result,
-        }?;
-        Ok((provider, events))
-    }
-}
-
-#[async_trait::async_trait]
-impl LlmProvider for ManagedProvider {
-    async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
-        let mut request = request.clone();
-        if self.mode == OpenAiApiMode::Responses {
-            classify_webm(&mut request).await?;
-        }
-        self.authorize_request(&request).await?;
-        let (video_sources, initial_media_bytes) = materialize_managed_media(&mut request, self.mode).await?;
-        if !video_sources.is_empty() {
-            if !self.supports_tools {
-                return Err(ProviderError::Parse(TOOL_CAPABILITY_ERROR.into()));
-            }
-            request.tools.push(ToolDef {
-                name: "video_read".into(),
-                description: "Read the requested time range of an attached video, including selected frames and audio."
-                    .into(),
-                input_schema: serde_json::json!({"type":"object"}),
-                deferred: false,
-            });
-        }
-        let (upstream_provider, initial_upstream) = self.open_stream(&request).await?;
         let (tx, rx) = mpsc::channel(64);
         let lifetime = self.lifetime.clone();
-        let provider = self.clone();
+        let retired = self.retired.clone();
+        let replay = (!video_sources.is_empty()).then(|| request.into_owned());
         tokio::spawn(async move {
             let forwarding = forward_managed_stream(
                 provider,
-                upstream_provider,
-                initial_upstream,
-                request,
+                upstream,
+                replay,
                 video_sources,
                 initial_media_bytes,
+                supports_tools,
                 tx.clone(),
+                renew,
             );
             tokio::select! {
                 biased;
-                _ = cancelled(lifetime) => {
+                _ = async { tokio::select! {
+                    _ = cancelled(lifetime) => {}
+                    _ = retired.cancelled() => {}
+                }} => {
                     // The forwarding future (and upstream receiver) is already
                     // dropped. Deliver an error even if buffered text filled the channel.
                     let _ = tx.send(LlmEvent::Error("Managed account invocation cancelled".into())).await;
@@ -344,15 +786,34 @@ impl LlmProvider for ManagedProvider {
     }
 }
 
-async fn forward_managed_stream(
-    provider: ManagedProvider,
+// Keep the local grant through the first poll, never through a network wait.
+async fn start_admitted(
+    provider: &OpenAIProvider,
+    request: &LlmRequest,
+    permit: Option<Box<dyn Send + Sync>>,
+) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+    let send = provider.stream(request);
+    tokio::pin!(send);
+    let started = futures_util::poll!(&mut send);
+    drop(permit);
+    match started {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => send.await,
+    }
+}
+
+async fn forward_managed_stream<F>(
     upstream_provider: OpenAIProvider,
     initial_upstream: mpsc::Receiver<LlmEvent>,
-    mut request: LlmRequest,
+    mut replay: Option<LlmRequest>,
     video_sources: HashMap<String, String>,
     mut media_bytes: usize,
+    supports_tools: bool,
     tx: mpsc::Sender<LlmEvent>,
-) {
+    renew: impl Fn() -> F,
+) where
+    F: std::future::Future<Output = Result<Box<dyn Send + Sync>, ProviderError>>,
+{
     let mut video_rounds = 0;
     let mut total_usage = TokenUsage::default();
     let mut next_upstream = Some(initial_upstream);
@@ -360,12 +821,13 @@ async fn forward_managed_stream(
         let mut upstream = match next_upstream.take() {
             Some(upstream) => upstream,
             None => match async {
-                provider.authorize_request(&request).await?;
-                tokio::select! {
-                    biased;
-                    _ = provider.cancelled() => Err(cancelled_error()),
-                    result = upstream_provider.stream(&request) => result,
-                }
+                let permit = renew().await?;
+                start_admitted(
+                    &upstream_provider,
+                    replay.as_ref().expect("video continuation"),
+                    Some(permit),
+                )
+                .await
             }
             .await
             {
@@ -384,18 +846,29 @@ async fn forward_managed_stream(
         while let Some(event) = upstream.recv().await {
             match event {
                 LlmEvent::Done { stop_reason, usage } => terminal = Some((stop_reason, usage)),
-                LlmEvent::Error(_) => {
-                    let _ = tx.send(LlmEvent::Error("Managed provider stream failed".into())).await;
+                LlmEvent::Error(message) => {
+                    let message = if aion_providers::error::ManagedStreamFailure::parse(&message).is_some() {
+                        message
+                    } else {
+                        "Managed provider stream failed".into()
+                    };
+                    let _ = tx.send(LlmEvent::Error(message)).await;
                     return;
                 }
                 LlmEvent::TextDelta(delta) => {
                     saw_text |= !delta.trim().is_empty();
-                    assistant_content.push(ContentBlock::Text { text: delta.clone() });
+                    if replay.is_some() {
+                        assistant_content.push(ContentBlock::Text { text: delta.clone() });
+                    }
                     if tx.send(LlmEvent::TextDelta(delta)).await.is_err() {
                         return;
                     }
                 }
                 LlmEvent::ToolUse { id, name, input, extra } => {
+                    if !supports_tools {
+                        let _ = tx.send(LlmEvent::Error(TOOL_CAPABILITY_ERROR.into())).await;
+                        return;
+                    }
                     if id.trim().is_empty() || name.trim().is_empty() || !input.is_object() {
                         let _ = tx
                             .send(LlmEvent::Error("Managed provider returned an invalid tool call".into()))
@@ -403,12 +876,14 @@ async fn forward_managed_stream(
                         return;
                     }
                     saw_function = true;
-                    assistant_content.push(ContentBlock::ToolUse {
-                        id: id.clone(),
-                        name: name.clone(),
-                        input: input.clone(),
-                        extra: extra.clone(),
-                    });
+                    if replay.is_some() {
+                        assistant_content.push(ContentBlock::ToolUse {
+                            id: id.clone(),
+                            name: name.clone(),
+                            input: input.clone(),
+                            extra: extra.clone(),
+                        });
+                    }
                     if tx.send(LlmEvent::ToolUse { id, name, input, extra }).await.is_err() {
                         return;
                     }
@@ -432,10 +907,12 @@ async fn forward_managed_stream(
                     provider: item_provider,
                     item,
                 } => {
-                    assistant_content.push(ContentBlock::ProviderItem {
-                        provider: item_provider.clone(),
-                        item: item.clone(),
-                    });
+                    if replay.is_some() {
+                        assistant_content.push(ContentBlock::ProviderItem {
+                            provider: item_provider.clone(),
+                            item: item.clone(),
+                        });
+                    }
                     if tx
                         .send(LlmEvent::ProviderItem {
                             provider: item_provider,
@@ -490,6 +967,14 @@ async fn forward_managed_stream(
                 .await;
             return;
         }
+        // A revocation while the model was replying must also stop local reads.
+        if renew().await.is_err() {
+            let _ = tx
+                .send(LlmEvent::Error("Managed account invocation cancelled".into()))
+                .await;
+            return;
+        }
+        let request = replay.as_mut().expect("attached video has a replay request");
         for call in video_calls {
             let output = match call.get("type").and_then(Value::as_str) {
                 Some("video_metadata_call") => {
@@ -579,8 +1064,8 @@ fn add_usage(mut left: TokenUsage, right: TokenUsage) -> TokenUsage {
     left
 }
 
-fn request_input_capabilities(request: &LlmRequest) -> (bool, bool, bool, bool) {
-    request.messages.iter().flat_map(|message| &message.content).fold(
+fn request_input_capabilities(messages: &[Message]) -> (bool, bool, bool, bool) {
+    messages.iter().flat_map(|message| &message.content).fold(
         (false, false, false, false),
         |(image, audio, file, video), block| match block {
             ContentBlock::Image { .. } => (true, audio, file, video),

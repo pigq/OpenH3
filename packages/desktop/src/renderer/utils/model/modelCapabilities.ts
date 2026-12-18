@@ -9,6 +9,12 @@ import { CAPABILITY_PATTERNS, CAPABILITY_EXCLUSIONS, getBaseModelName } from '@/
 
 export { hasSpecificModelCapability } from '@/common/utils/modelCapabilities';
 
+/** Managed text catalogs must explicitly bind a supported mode, including tool-less models. */
+export const hasManagedTextProtocol = (provider: IProvider, modelName: string): boolean => {
+  const mode = provider.model_settings?.[modelName]?.openai_api_mode;
+  return mode === 'chat_completions' || mode === 'responses';
+};
+
 // 能力判断缓存
 const modelCapabilitiesCache = new Map<string, boolean | undefined>();
 

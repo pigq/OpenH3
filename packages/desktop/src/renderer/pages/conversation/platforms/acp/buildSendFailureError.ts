@@ -60,11 +60,15 @@ const AGENT_ERROR_RETRYABLE: Record<string, boolean> = {
   UNKNOWN_UPSTREAM_ERROR: true,
 };
 
+/** Only fixed agent codes can be displayed alongside redacted diagnostics. */
+export const isKnownAgentErrorCode = (code: unknown): boolean =>
+  typeof code === 'string' && Object.hasOwn(AGENT_ERROR_RETRYABLE, code);
+
 /** Restore metadata for known legacy codes without replacing explicit data. */
 export const classifyAgentErrorCode = (code: string | undefined, message: string): AgentStreamErrorInfo | undefined => {
   if (
     !code ||
-    (!Object.hasOwn(AGENT_ERROR_RETRYABLE, code) &&
+    (!isKnownAgentErrorCode(code) &&
       !code.startsWith('AIONUI_') &&
       !code.startsWith('USER_AGENT_') &&
       !code.startsWith('USER_LLM_PROVIDER_'))
@@ -82,7 +86,7 @@ export const classifyAgentErrorCode = (code: string | undefined, message: string
     code,
     ownership,
     detail: message,
-    ...(Object.hasOwn(AGENT_ERROR_RETRYABLE, code) ? { retryable: AGENT_ERROR_RETRYABLE[code] } : {}),
+    ...(isKnownAgentErrorCode(code) ? { retryable: AGENT_ERROR_RETRYABLE[code] } : {}),
     feedback_recommended: ownership === 'aionui' || ownership === 'unknown_upstream',
   };
 };

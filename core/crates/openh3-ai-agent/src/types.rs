@@ -7,10 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_context::AgentSessionContext;
 use crate::session_context::AgentSessionKind;
-use openh3_api_types::{
-    ModelAudioInputCapability, ModelFileInputCapability, ModelVideoInputCapability, SessionMcpServer,
-    SessionMcpTransport,
-};
+use openh3_api_types::{SessionMcpServer, SessionMcpTransport};
 
 pub(crate) const MANAGED_MEDIA_REFERENCE_OWNER: &str = "openh3_managed_media_reference";
 pub(crate) const MANAGED_IMAGE_REFERENCE_TYPE: &str = "image_reference";
@@ -192,9 +189,6 @@ impl RuntimeCapabilities {
 pub struct AionrsCompatOverrides {
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
     pub(crate) image_input: Option<ImageInputCapability>,
-    pub(crate) audio_input: Option<ModelAudioInputCapability>,
-    pub(crate) file_input: Option<ModelFileInputCapability>,
-    pub(crate) video_input: Option<ModelVideoInputCapability>,
     pub max_tokens_field: Option<String>,
     pub api_path: Option<String>,
 }

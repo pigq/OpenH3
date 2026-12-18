@@ -53,6 +53,16 @@ tokio-util = { version = "0.7", features = ["compat", "codec"] }
 rusqlite.workspace = true
 libc.workspace = true
 fs2.workspace = true
+calamine.workspace = true
+zip.workspace = true
+quick-xml = "0.41"
+lopdf = { version = "0.48", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.56", features = [
+    "Data_Pdf", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr",
+    "Storage_Streams", "Win32_Storage_FileSystem", "Win32_System_WinRT"
+] }
 
 [features]
 # Enables the `AgentInstance::Mock` variant used by downstream test harnesses
@@ -63,6 +73,7 @@ fs2.workspace = true
 test-support = []
 
 [dev-dependencies]
+rust_xlsxwriter.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["full"] }
 tracing-subscriber.workspace = true
@@ -72,6 +83,9 @@ openh3-db.workspace = true
 openh3-process.workspace = true
 uuid.workspace = true
 sqlx.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.56", features = ["Win32_Graphics_Gdi"] }
 
 # Integration tests under `tests/` need the `AgentInstance::Mock` variant.
 # Unlike unit tests (which see `cfg(test)` on the library), integration

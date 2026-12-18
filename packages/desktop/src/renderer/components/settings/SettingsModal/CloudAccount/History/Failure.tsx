@@ -5,12 +5,20 @@ import { useTranslation } from 'react-i18next';
 import type { TMessage } from '@/common/chat/chatLib';
 import { useOptionalCloudAccount } from '../Provider';
 import { isManagedAccountAuthRequired } from './agentErrorPresentation';
+import { managedDiagnostic } from './managedDiagnostic';
 export { isManagedAccountAuthRequired } from './agentErrorPresentation';
 
 export const OfficialFailure: React.FC<{ message: TMessage }> = ({ message }) => {
   if (message.model_source?.kind !== 'cloud_account' || message.type !== 'tips' || message.content.type !== 'error')
     return null;
   if (message.content.error?.code === 'CLOUD_ACCOUNT_INSUFFICIENT_BALANCE') return <RecoveryActions />;
+  const diagnostic = managedDiagnostic(message);
+  if (diagnostic !== undefined) {
+    if (diagnostic?.reason === 'login_required') return <AccountAction signIn />;
+    if (diagnostic && ['catalog_unavailable', 'permission_denied', 'model_unavailable'].includes(diagnostic.reason))
+      return <AccountAction />;
+    return null;
+  }
   if (isManagedAccountAuthRequired(message.content.error)) return <AccountAction signIn />;
   if (
     message.content.error?.code === 'USER_LLM_PROVIDER_AUTH_FAILED' ||

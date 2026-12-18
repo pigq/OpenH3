@@ -124,6 +124,59 @@ pub(super) fn validate_usage(u: &CloudAccountUsageResponse, q: &CloudAccountUsag
     }
     Ok(())
 }
+pub(super) fn valid_model_id(id: &str) -> bool {
+    text(id, 255) && id.trim() == id
+}
+
+fn supported_protocol(protocol: &str) -> bool {
+    matches!(protocol, "ChatCompletions" | "Responses")
+}
+
+/// Accept an exact, unordered set containing text. Never infer a permission
+/// from the model name, an unknown modality, or a duplicate declaration.
+pub(super) fn model_capabilities(model: &CloudAccountModel) -> Result<openh3_db::CloudModelCapabilities> {
+    let mut text = false;
+    let mut caps = openh3_db::CloudModelCapabilities {
+        supports_tools: model.supports_tools,
+        ..Default::default()
+    };
+    for input in &model.input_capabilities {
+        match input.as_str() {
+            "text" if !text => text = true,
+            "image" if !caps.image_input => caps.image_input = true,
+            "audio" if !caps.audio_input => caps.audio_input = true,
+            "file" if !caps.file_input => caps.file_input = true,
+            "video" if !caps.video_input => caps.video_input = true,
+            _ => return Err(Error::ModelCapabilityUnsupported),
+        }
+    }
+    if !text {
+        return Err(Error::ModelCapabilityUnsupported);
+    }
+    // Video is only encodable on Responses. Other verified inputs remain usable.
+    caps.video_input &= model.protocol == "Responses";
+    Ok(caps)
+}
+
+/// Resolve only the selected model. Missing or ambiguous entries cannot
+/// silently switch the user to a different billable model.
+pub(super) fn verified_model<'a>(catalog: &'a CloudAccountModelsResponse, id: &str) -> Result<&'a CloudAccountModel> {
+    if catalog.status != "available" {
+        return Err(Error::CatalogUnavailable);
+    }
+    let entry = catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == id)
+        .ok_or(Error::ModelUnavailable)?;
+    match entry.selection_unavailable_reason.as_deref() {
+        None => Ok(entry),
+        Some("ambiguous_model_protocol") => Err(Error::ModelAmbiguous),
+        Some(_) if !supported_protocol(&entry.protocol) => Err(Error::ModelUnsupported),
+        Some(_) => Err(Error::ModelCapabilityUnsupported),
+    }
+}
+
 pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse> {
     require(
         matches!(c.status.as_str(), "available" | "unavailable")
@@ -135,8 +188,7 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
     let mut models: Vec<CloudAccountModel> = c.models.into_iter().map(Into::into).collect();
     for m in &models {
         require(
-            text(&m.model_id, 255)
-                && m.model_id.trim() == m.model_id
+            valid_model_id(&m.model_id)
                 && text(&m.display_name, 4096)
                 && text(&m.provider, 4096)
                 && text(&m.compatibility_version, 4096)
@@ -215,8 +267,8 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
         m.selection_unavailable_reason = if counts[&m.model_id] > 1 {
             Some("ambiguous_model_protocol")
         } else if m.purpose != "text"
-            || !m.input_capabilities.iter().any(|capability| capability == "text")
-            || !matches!(m.protocol.as_str(), "ChatCompletions" | "Responses")
+            || model_capabilities(m).is_err()
+            || !supported_protocol(&m.protocol)
             || m.context_limit <= 0
             || m.max_output_tokens == 0
             || m.max_output_tokens > m.context_limit as u64

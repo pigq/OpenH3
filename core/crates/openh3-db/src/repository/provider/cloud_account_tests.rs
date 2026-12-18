@@ -27,19 +27,19 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
     })
     .await
     .unwrap();
+    let multimodal = CloudModelCapabilities {
+        supports_tools: true,
+        image_input: true,
+        audio_input: true,
+        file_input: true,
+        video_input: true,
+    };
+    let text_only = CloudModelCapabilities::default();
+    let literal_id = r#"vendor."literal"[0]/model"#;
     let models = vec![
-        CloudAccountModelAdmission {
-            model_id: "actual-id".into(),
-            protocol: "Responses".into(),
-            supports_tools: true,
-            input_capabilities: vec!["text".into(), "image".into(), "audio".into()],
-        },
-        CloudAccountModelAdmission {
-            model_id: "gpt-4o".into(),
-            protocol: "ChatCompletions".into(),
-            supports_tools: false,
-            input_capabilities: vec!["text".into()],
-        },
+        ("actual-id".into(), "Responses".into(), multimodal),
+        ("gpt-4o".into(), "ChatCompletions".into(), text_only),
+        (literal_id.into(), "Responses".into(), multimodal),
     ];
     let input = || SaveCloudCatalog {
         owner: &owner,
@@ -58,9 +58,13 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
     assert_eq!(settings["actual-id"]["supports_tools"], true);
     assert_eq!(settings["actual-id"]["image_input"], "supported");
     assert_eq!(settings["actual-id"]["audio_input"], "supported");
+    assert_eq!(settings["actual-id"]["file_input"], "supported");
+    assert_eq!(settings["actual-id"]["video_input"], "supported");
     assert_eq!(settings["gpt-4o"]["supports_tools"], false);
     assert_eq!(settings["gpt-4o"]["image_input"], "unsupported");
     assert_eq!(settings["gpt-4o"]["audio_input"], "unsupported");
+    assert_eq!(settings["gpt-4o"]["file_input"], "unsupported");
+    assert_eq!(settings["gpt-4o"]["video_input"], "unsupported");
     for wrong in [
         SaveCloudCatalog {
             owner: "other",
@@ -89,18 +93,8 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         ));
     }
     let duplicates = vec![
-        CloudAccountModelAdmission {
-            model_id: "same".into(),
-            protocol: "Responses".into(),
-            supports_tools: true,
-            input_capabilities: vec!["text".into()],
-        },
-        CloudAccountModelAdmission {
-            model_id: "same".into(),
-            protocol: "ChatCompletions".into(),
-            supports_tools: false,
-            input_capabilities: vec!["text".into()],
-        },
+        ("same".into(), "Responses".into(), multimodal),
+        ("same".into(), "ChatCompletions".into(), text_only),
     ];
     assert!(matches!(
         repo.replace_catalog(SaveCloudCatalog {
@@ -111,35 +105,107 @@ async fn catalog_cas_binds_every_identity_and_rejects_duplicate_ids_atomically()
         Err(crate::DbError::Conflict(_))
     ));
     assert_eq!(
-        repo.model_tools(input(), "actual-id", "Responses").await.unwrap(),
-        Some(true)
+        repo.model_capabilities(input(), "actual-id", "Responses")
+            .await
+            .unwrap(),
+        Some(multimodal)
     );
+    assert_eq!(
+        repo.model_capabilities(input(), "gpt-4o", "ChatCompletions")
+            .await
+            .unwrap(),
+        Some(text_only)
+    );
+    assert_eq!(
+        repo.model_capabilities(input(), "actual-id", "ChatCompletions")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        repo.model_capabilities(input(), literal_id, "Responses").await.unwrap(),
+        Some(multimodal)
+    );
+    for ids in [r#"["other"]"#, r#"["actual-id","actual-id"]"#] {
+        sqlx::query("UPDATE providers SET models = ? WHERE id = 'bound'")
+            .bind(ids)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.model_capabilities(input(), "actual-id", "Responses")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    repo.replace_catalog(input()).await.unwrap();
+    let exact = &settings["actual-id"];
+    let duplicate = format!(r#"{{"actual-id":{exact},"actual-id":{exact}}}"#);
+    sqlx::query("UPDATE providers SET model_settings = ? WHERE id = 'bound'")
+        .bind(duplicate)
+        .execute(db.pool())
+        .await
+        .unwrap();
     assert_eq!(
         repo.model_capabilities(input(), "actual-id", "Responses")
             .await
             .unwrap(),
-        Some(CloudAccountModelCapabilities {
-            supports_tools: true,
-            image_input: true,
-            audio_input: true,
-            file_input: false,
-            video_input: false,
-        })
-    );
-    assert_eq!(
-        repo.model_tools(input(), "gpt-4o", "ChatCompletions").await.unwrap(),
-        Some(false)
-    );
-    assert_eq!(
-        repo.model_tools(input(), "actual-id", "ChatCompletions").await.unwrap(),
         None
     );
+    repo.replace_catalog(input()).await.unwrap();
+    let invalid_video = vec![("chat".into(), "ChatCompletions".into(), multimodal)];
+    assert!(matches!(
+        repo.replace_catalog(SaveCloudCatalog {
+            models: &invalid_video,
+            ..input()
+        })
+        .await,
+        Err(crate::DbError::Conflict(_))
+    ));
+    for field in ["image_input", "audio_input", "file_input", "video_input"] {
+        let mut malformed = settings.clone();
+        malformed["gpt-4o"][field] = serde_json::json!("unknown");
+        sqlx::query("UPDATE providers SET model_settings = ? WHERE id = 'bound'")
+            .bind(malformed.to_string())
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.model_capabilities(input(), "gpt-4o", "ChatCompletions")
+                .await
+                .unwrap(),
+            None
+        );
+    }
     repo.disconnect(&owner, "https://issuer.test").await.unwrap();
     assert!(matches!(
         repo.replace_catalog(input()).await,
         Err(crate::DbError::Conflict(_))
     ));
-    assert_eq!(repo.model_tools(input(), "actual-id", "Responses").await.unwrap(), None);
+    assert_eq!(
+        repo.model_capabilities(input(), "actual-id", "Responses")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn checking_an_initialized_generation_is_read_only() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteCloudAccountRepository::new(db.pool().clone());
+    let owner: String = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let issuer = "https://issuer.test";
+    let generation = repo.begin_login(&owner, issuer).await.unwrap();
+    sqlx::query("CREATE TRIGGER reject_insert BEFORE INSERT ON cloud_accounts BEGIN SELECT RAISE(ABORT,'unexpected write'); END")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(repo.ensure_generation(&owner, issuer).await.unwrap(), generation);
 }
 
 #[tokio::test]

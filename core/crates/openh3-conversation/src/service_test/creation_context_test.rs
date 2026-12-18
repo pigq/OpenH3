@@ -439,6 +439,7 @@ async fn creation_context_uses_latest_saved_selection_on_followup() {
         let mut rows = repo.rows.lock().unwrap();
         let row = rows.iter_mut().find(|row| row.id == conv.id).unwrap();
         let mut extra: serde_json::Value = serde_json::from_str(&row.extra).unwrap();
+        assert_eq!(extra["workspace"], conv.extra["workspace"]);
         extra["creation_request"]["id"] = json!("h3-bf16");
         extra["creation_request"]["name"] = json!("H3 BF16");
         row.extra = extra.to_string();

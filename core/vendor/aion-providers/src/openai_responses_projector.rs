@@ -12,24 +12,28 @@ use crate::projector::{ProjectionError, ResolvedToolWireShape, WireProvider, pre
 pub(crate) struct OpenAiResponsesProjector;
 
 impl OpenAiResponsesProjector {
-    pub(crate) fn project(
+    pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
+        Self::project_with_input(request, compat, project_input(&request.messages, compat), false)
+    }
+
+    pub(crate) fn project_with_input(
         request: &LlmRequest,
         compat: &ProviderCompat,
+        input: Vec<Value>,
         managed_account: bool,
     ) -> Result<Value, ProjectionError> {
         let max_tokens = request
             .max_tokens
             .or_else(|| compat.default_max_tokens_for_model(&request.model));
-        let input = project_input(&request.messages, compat);
 
         let mut body = json!({
             "model": request.model,
             "instructions": request.system,
-            "input": input,
             "stream": true,
             "store": false,
             "include": ["reasoning.encrypted_content"]
         });
+        body["input"] = Value::Array(input);
 
         if let Some(max_tokens) = max_tokens {
             body["max_output_tokens"] = json!(max_tokens);
@@ -37,7 +41,7 @@ impl OpenAiResponsesProjector {
 
         let has_video_read = managed_account && request.tools.iter().any(|tool| tool.name == "video_read");
         let mut tool_count = 0;
-        if (!request.tools.is_empty() && compat.emit_tools()) || has_video_read {
+        if !request.tools.is_empty() && compat.emit_tools() {
             let mut tools = project_tools(&request.tools, ResolvedToolWireShape::OpenAiFunction)
                 .into_iter()
                 .filter_map(flatten_function_tool)
@@ -47,7 +51,7 @@ impl OpenAiResponsesProjector {
                 tools.push(json!({"type":"video_read","execution":"client"}));
             }
             tool_count = tools.len();
-            body["tools"] = json!(tools);
+            body["tools"] = Value::Array(tools);
         } else if !request.tools.is_empty() {
             tracing::warn!(
                 target: "aion_providers",
@@ -82,30 +86,37 @@ fn flatten_function_tool(tool: Value) -> Option<Value> {
 }
 
 fn project_input(messages: &[Message], compat: &ProviderCompat) -> Vec<Value> {
-    let tool_use_ids = messages
-        .iter()
-        .flat_map(|message| &message.content)
-        .filter_map(|block| match block {
-            ContentBlock::ToolUse { id, .. } if !id.is_empty() => Some(id.clone()),
-            _ => None,
-        })
-        .collect::<HashSet<_>>();
-    let tool_result_ids = messages
-        .iter()
-        .flat_map(|message| &message.content)
-        .filter_map(|block| match block {
-            ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
-            _ => None,
-        })
-        .collect::<HashSet<_>>();
-
     let mut input = Vec::new();
-    for message in messages {
+    let mut tool_use_ids = HashSet::new();
+    let mut tool_result_ids = HashSet::new();
+    for (index, message) in messages.iter().enumerate() {
         project_provider_items(message, &mut input);
-
         match message.role {
             Role::User | Role::Tool => project_user_message(message, compat, &tool_use_ids, &mut input),
-            Role::Assistant => project_assistant_message(message, compat, &tool_result_ids, &mut input),
+            Role::Assistant => {
+                // Match only this round. A later assistant may legally reuse an ID.
+                tool_use_ids.clear();
+                tool_result_ids.clear();
+                for block in &message.content {
+                    if let ContentBlock::ToolUse { id, name, .. } = block
+                        && !id.is_empty()
+                        && (!compat.sanitize_malformed_tool_calls() || !name.is_empty())
+                    {
+                        tool_use_ids.insert(id.clone());
+                    }
+                }
+                for next in &messages[index + 1..] {
+                    if next.role == Role::Assistant {
+                        break;
+                    }
+                    for block in &next.content {
+                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                            tool_result_ids.insert(tool_use_id.clone());
+                        }
+                    }
+                }
+                project_assistant_message(message, compat, &tool_result_ids, &mut input);
+            }
             Role::System => {}
         }
     }

@@ -703,6 +703,46 @@ mod tests {
     }
 
     #[test]
+    fn reused_tool_ids_keep_both_completed_and_interrupted_results_in_their_own_rounds() {
+        let call = || {
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "reused".into(),
+                    name: "Write".into(),
+                    input: json!({}),
+                    extra: None,
+                }],
+            )
+        };
+        let reply = |value: &str| {
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "reused".into(),
+                    content: value.into(),
+                    is_error: value == "unknown",
+                }],
+            )
+        };
+        let history = [call(), call(), reply("saved"), call(), reply("unknown"), call()];
+        let wire = build_messages(&history, "", &openai_compat());
+        let mut rounds = wire
+            .iter()
+            .filter(|m| m.get("tool_calls").is_some() || m["role"] == "tool");
+        for expected in ["saved", "unknown"] {
+            let calls = rounds.next().unwrap()["tool_calls"].as_array().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["id"], "reused");
+            assert_eq!(rounds.next().unwrap()["content"], expected);
+        }
+        assert!(
+            rounds.next().is_none(),
+            "unmatched call borrowed another round's result"
+        );
+    }
+
+    #[test]
     fn test_dedup_tool_results_enabled() {
         let messages = vec![
             Message::new(

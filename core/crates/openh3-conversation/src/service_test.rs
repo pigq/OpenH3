@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex,
+    Arc, LazyLock, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
@@ -1503,10 +1503,15 @@ fn make_create_req_with_backend(backend: &str) -> CreateConversationRequest {
     .unwrap()
 }
 
-fn ensure_test_workspace_path() -> String {
-    let workspace = std::env::temp_dir().join("openh3-conversation-service-test-project");
-    std::fs::create_dir_all(&workspace).unwrap();
-    workspace.to_string_lossy().to_string()
+// The service persists the agent's workspace and validates it on the next turn.
+// Default agents and creation requests must agree on an existing directory.
+fn ensure_test_workspace_path() -> &'static str {
+    static WORKSPACE: LazyLock<String> = LazyLock::new(|| {
+        let workspace = std::env::temp_dir().join("openh3-conversation-service-test-project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        workspace.to_string_lossy().into_owned()
+    });
+    WORKSPACE.as_str()
 }
 
 fn unique_test_workspace_path(label: &str) -> PathBuf {
@@ -3067,7 +3072,7 @@ struct MockAgent {
     confirmations: Mutex<Vec<Confirmation>>,
     approval_memory: Mutex<std::collections::HashMap<String, bool>>,
     allow_direct_confirm: bool,
-    /// Optional workspace override; falls back to "/tmp/test" when `None`.
+    /// Optional workspace override for tests that resolve a different directory.
     workspace_override: Option<String>,
 }
 
@@ -3178,7 +3183,9 @@ impl IAgentTask for MockAgent {
         &self.conversation_id
     }
     fn workspace(&self) -> &str {
-        self.workspace_override.as_deref().unwrap_or("/tmp/test")
+        self.workspace_override
+            .as_deref()
+            .unwrap_or(ensure_test_workspace_path())
     }
     fn status(&self) -> Option<ConversationStatus> {
         None
@@ -3345,7 +3352,7 @@ impl IAgentTask for BlockingCancelAgent {
     }
 
     fn workspace(&self) -> &str {
-        "/tmp/test"
+        ensure_test_workspace_path()
     }
 
     fn status(&self) -> Option<ConversationStatus> {
@@ -3949,7 +3956,7 @@ impl IAgentTask for ScriptedAgent {
     }
 
     fn workspace(&self) -> &str {
-        "/tmp/test"
+        ensure_test_workspace_path()
     }
 
     fn status(&self) -> Option<ConversationStatus> {
@@ -4093,7 +4100,7 @@ impl IAgentTask for MidturnMockAgent {
         &self.conversation_id
     }
     fn workspace(&self) -> &str {
-        "/tmp/test"
+        ensure_test_workspace_path()
     }
     fn status(&self) -> Option<ConversationStatus> {
         None
@@ -6511,7 +6518,6 @@ async fn restart_task_context_scenario(completed: bool, plan_only: bool, fail_fi
         .unwrap();
     }
     let agent = Arc::new(ScriptedAgent::new(&conv.id, vec![]));
-    std::fs::create_dir_all(agent.workspace()).unwrap();
     task_mgr.insert_agent(&conv.id, AgentInstance::Mock(agent.clone()));
     service.recover_stale_runtime_state_on_startup().await;
     service.recover_stale_runtime_state_on_startup().await;

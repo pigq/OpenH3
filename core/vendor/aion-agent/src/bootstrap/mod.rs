@@ -18,7 +18,6 @@ use aion_tools::file_cache::FileStateCache;
 use aion_tools::glob::GlobTool;
 use aion_tools::read::ReadTool;
 use aion_tools::registry::ToolRegistry;
-use aion_tools::tool_search::ToolSearchTool;
 use aion_tools::view_image::ViewImageTool;
 use aion_tools::write::WriteTool;
 use anyhow::Result;
@@ -35,7 +34,9 @@ use crate::spawn_tool::SpawnTool;
 use crate::spawner::AgentSpawner;
 use crate::tool_policy::ToolPolicy;
 
+pub(crate) mod discovery;
 pub(crate) mod grep;
+pub(crate) mod selection;
 use grep::GrepTool;
 
 /// Result of bootstrapping an agent engine with all features initialized.
@@ -77,6 +78,7 @@ pub struct AgentBootstrap {
     runtime_env: Vec<(String, String)>,
     tool_policy: ToolPolicy,
     structured_children: bool,
+    switchable_tools: bool,
 }
 
 struct BootstrapEnvironment {
@@ -116,6 +118,7 @@ impl AgentBootstrap {
             runtime_env: Vec::new(),
             tool_policy: ToolPolicy::default(),
             structured_children: false,
+            switchable_tools: false,
         }
     }
 
@@ -149,6 +152,13 @@ impl AgentBootstrap {
         self
     }
 
+    /// Prepare a second prompt for hosts whose model can lose or regain
+    /// tool support. The normal tool policy remains the upper bound.
+    pub fn switchable_tools(mut self) -> Self {
+        self.switchable_tools = true;
+        self
+    }
+
     /// Add extra directories to scan for skills.
     pub fn extra_skill_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.extra_skill_dirs = dirs;
@@ -167,19 +177,43 @@ impl AgentBootstrap {
         let environment = self.resolve_environment(workspace)?;
         let mut registry = self.build_builtin_registry(&environment.workspace);
 
-        let builtin_names = registry.tool_names();
+        // Hosts and the rest of bootstrap register these after MCP discovery.
+        let mut builtin_names = registry.tool_names();
+        builtin_names.extend(
+            [
+                "ToolSearch",
+                "Skill",
+                "Spawn",
+                "EnterPlanMode",
+                "ExitPlanMode",
+                "ReadDocument",
+                "openh3_session_capabilities",
+            ]
+            .map(str::to_owned),
+        );
         let mcp = self.connect_mcp(&mut registry, &builtin_names).await;
 
         let skills = self.load_skills(&environment.workspace, mcp.manager.as_deref()).await;
-        let prompt_usage = self.configure_system_prompt(&environment, &skills);
+        let mut cache = SystemPromptCache::new();
+        let (prompt, prompt_usage) = self.system_prompt(&environment, &skills, &self.tool_policy, &mut cache);
+        let text_only = self.switchable_tools.then(|| {
+            self.system_prompt(
+                &environment,
+                &skills,
+                &ToolPolicy::allow_only(Vec::<String>::new()),
+                &mut cache,
+            )
+        });
+        self.config.system_prompt = Some(prompt);
 
         self.register_agent_tools(&mut registry, &provider, &environment.workspace, skills);
         let plan_active_flag = self.register_plan_tools(&mut registry);
-        self.register_tool_search(&mut registry);
+        let discovery = self.register_tool_search(&mut registry);
+        let pinned = selection::media_pins(&self.config.mcp.servers, &mcp.origins);
 
         let has_mcp = mcp.has_mcp();
         let mcp_managers = mcp.managers;
-        let engine = self.into_engine(
+        let mut engine = self.into_engine(
             provider.clone(),
             registry,
             plan_active_flag,
@@ -187,6 +221,11 @@ impl AgentBootstrap {
             prompt_usage,
         );
 
+        engine.set_mcp_origins(&mcp.origins);
+        engine.set_discovery(discovery, pinned);
+        if let Some((prompt, usage)) = text_only {
+            engine.set_text_only_prompt(prompt, usage);
+        }
         Ok(BootstrapResult {
             engine,
             provider,
@@ -287,11 +326,16 @@ impl AgentBootstrap {
         load_all_skills(workspace, &self.extra_skill_dirs, false, mcp_manager).await
     }
 
-    fn configure_system_prompt(&mut self, environment: &BootstrapEnvironment, skills: &[SkillMetadata]) -> PromptUsage {
-        let mut prompt_cache = SystemPromptCache::new();
+    fn system_prompt(
+        &self,
+        environment: &BootstrapEnvironment,
+        skills: &[SkillMetadata],
+        policy: &ToolPolicy,
+        prompt_cache: &mut SystemPromptCache,
+    ) -> (String, PromptUsage) {
         let workspace = self.workspace.to_string_lossy();
         let system_prompt = build_system_prompt_with_shell_and_tool_policy(
-            &mut prompt_cache,
+            prompt_cache,
             self.config.system_prompt.as_deref(),
             &workspace,
             &self.config.model,
@@ -301,7 +345,7 @@ impl AgentBootstrap {
             environment.memory_dir.as_deref(),
             false,
             self.config.compact.toon,
-            &self.tool_policy,
+            policy,
         );
         let memory_prompt = prompt_cache.sections.get("memory").map(String::as_str);
         let skills_prompt = prompt_cache.sections.get("skills").map(String::as_str);
@@ -319,7 +363,7 @@ impl AgentBootstrap {
         };
         let visible_skills = skills
             .iter()
-            .filter(|skill| self.tool_policy.allows("Skill") && !skill.disable_model_invocation)
+            .filter(|skill| policy.allows("Skill") && !skill.disable_model_invocation)
             .map(|skill| skill.name.clone())
             .collect();
         let prompt_usage = PromptUsage::from_sections(
@@ -329,8 +373,7 @@ impl AgentBootstrap {
             memory_files,
             visible_skills,
         );
-        self.config.system_prompt = Some(system_prompt);
-        prompt_usage
+        (system_prompt, prompt_usage)
     }
 
     fn register_agent_tools(
@@ -373,9 +416,10 @@ impl AgentBootstrap {
         plan_active_flag
     }
 
-    fn register_tool_search(&self, registry: &mut ToolRegistry) {
-        let tool_defs_snapshot = registry.to_tool_defs_filtered(|tool| self.tool_policy.allows(tool.name()));
-        registry.register(Box::new(ToolSearchTool::new(tool_defs_snapshot)));
+    fn register_tool_search(&self, registry: &mut ToolRegistry) -> discovery::Discovery {
+        let discovery = discovery::Discovery::default();
+        registry.register(Box::new(discovery.clone()));
+        discovery
     }
 
     fn into_engine(

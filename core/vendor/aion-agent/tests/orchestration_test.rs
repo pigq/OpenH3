@@ -262,7 +262,7 @@ async fn test_post_hook_runs_after_tool() {
     }
 }
 
-/// Results that exceed max_result_size are truncated with a "[truncated N chars]" marker
+/// Results that exceed max_result_size are shortened with a truncation marker.
 #[tokio::test]
 async fn test_tool_result_truncation() {
     // Default max_result_size is 50_000; build a result that exceeds it

@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::confirm::{ConfirmResult, ToolConfirmer};
+use crate::session::{ToolProgress, ToolStep};
 use aion_config::hooks::HookEngine;
 use aion_protocol::events::{OutputType, ProtocolEvent, ToolCategory, ToolInfo, ToolStatus};
 use aion_protocol::writer::ProtocolEmitter;
@@ -37,9 +38,30 @@ pub async fn execute_tool_calls(
     registry: &ToolRegistry,
     tool_calls: &[ContentBlock],
     confirmer: &Arc<Mutex<ToolConfirmer>>,
+    hooks: Option<&mut HookEngine>,
+    compaction_level: aion_compact::CompactLevel,
+    toon_enabled: bool,
+) -> Result<ToolCallOutcome, ExecutionControl> {
+    execute_authorized_calls(
+        registry,
+        tool_calls,
+        confirmer,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_authorized_calls(
+    registry: &ToolRegistry,
+    tool_calls: &[ContentBlock],
+    confirmer: &Arc<Mutex<ToolConfirmer>>,
     mut hooks: Option<&mut HookEngine>,
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
+    authorization: Option<&dyn aion_providers::LlmProvider>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
@@ -59,6 +81,14 @@ pub async fn execute_tool_calls(
                     }
                     None => approved.push(call),
                 }
+            }
+            if !approved.is_empty()
+                && let Some(gate) = authorization
+            {
+                let requires_images = approved.iter().any(|call| needs_images(registry, call));
+                gate.authorize_tool(requires_images)
+                    .await
+                    .map_err(ExecutionControl::Unauthorized)?;
             }
             // Reborrow as shared for concurrent execution.
             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
@@ -80,6 +110,11 @@ pub async fn execute_tool_calls(
                         modifiers.push(None);
                     }
                     None => {
+                        if let Some(gate) = authorization {
+                            gate.authorize_tool(needs_images(registry, call))
+                                .await
+                                .map_err(ExecutionControl::Unauthorized)?;
+                        }
                         // Reborrow as shared for execute_single, then reclaim mut for merge.
                         let block;
                         let modifier;
@@ -109,10 +144,23 @@ pub async fn execute_tool_calls(
     })
 }
 
-/// Signal that the user wants to abort
+fn needs_images(registry: &ToolRegistry, call: &ContentBlock) -> bool {
+    matches!(call, ContentBlock::ToolUse { name, .. } if registry.get(name).is_some_and(|tool| tool.requires_image_input()))
+}
+
+/// Stop dispatch before another tool can start.
 #[derive(Debug)]
 pub enum ExecutionControl {
     Quit,
+    CheckpointFailed,
+    Unauthorized(aion_providers::ProviderError),
+}
+
+impl From<std::io::Error> for ExecutionControl {
+    fn from(error: std::io::Error) -> Self {
+        tracing::error!(target: "aion_agent", kind = ?error.kind(), "Could not save tool progress");
+        Self::CheckpointFailed
+    }
 }
 
 /// Confirm a single tool call. Returns Ok(Some(result)) if denied, Ok(None) if approved, Err if quit.
@@ -148,6 +196,27 @@ async fn execute_single(
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
 ) -> (ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) {
+    execute_and_record(
+        registry,
+        call,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        |result, modifier, blocks| (result, modifier, blocks),
+    )
+    .await
+}
+
+/// Record a returned tool result before yielding to optional post hooks. A
+/// cancellation during those hooks cannot undo the tool's effects.
+async fn execute_and_record<R>(
+    registry: &ToolRegistry,
+    call: &ContentBlock,
+    hooks: Option<&HookEngine>,
+    compaction_level: aion_compact::CompactLevel,
+    toon_enabled: bool,
+    record: impl FnOnce(ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) -> R,
+) -> R {
     let ContentBlock::ToolUse { id, name, input, .. } = call else {
         unreachable!("execute_single called with non-ToolUse block")
     };
@@ -159,7 +228,7 @@ async fn execute_single(
     if let Some(hook_engine) = hooks
         && let Err(e) = hook_engine.run_pre_tool_use(name, input).await
     {
-        return (
+        return record(
             ContentBlock::ToolResult {
                 tool_use_id: id.clone(),
                 content: format!("Blocked by hook: {}", e),
@@ -185,10 +254,22 @@ async fn execute_single(
             } else {
                 execution.follow_up_blocks
             };
-            let error_content = if r.is_error && tool.is_deferred() {
+            let error_content = if r.is_error
+                && name == "ExecCommand"
+                && r.content.contains("PSSecurityException")
+                && r.content.contains("UnauthorizedAccess")
+                && input["cmd"]
+                    .as_str()
+                    .is_some_and(|cmd| cmd.to_ascii_lowercase().contains(".ps1"))
+            {
+                format!(
+                    "PowerShell denied this script. An additional app approval cannot resolve this. Do not repeat the script or change system policy. Use an available dedicated tool for supported document reads.\n{}",
+                    r.content
+                )
+            } else if r.is_error && tool.is_deferred() {
                 maybe_append_deferred_hint(&r.content, tool.input_schema(), input)
             } else {
-                r.content.clone()
+                r.content
             };
             let content = truncate_result(&error_content, max_size);
             let content = aion_compact::compact_output(&content, compaction_level);
@@ -216,18 +297,8 @@ async fn execute_single(
         ),
     };
 
-    // Run post-tool-use hooks
-    if let Some(hook_engine) = hooks {
-        let messages = hook_engine.run_post_tool_use(name, input, &result.content).await;
-        for msg in messages {
-            tracing::info!(target: "aion_agent", hook_message = %msg, "post-tool-use hook output");
-        }
-    }
-
-    let duration_ms = start.elapsed().as_millis() as u64;
-    tracing::info!(target: "aion_agent", duration_ms, success = !result.is_error, "tool execution completed");
-
-    (
+    let post = hooks.filter(|h| h.has_hooks()).map(|h| (h, result.content.clone()));
+    let recorded = record(
         ContentBlock::ToolResult {
             tool_use_id: id.clone(),
             content: result.content,
@@ -235,7 +306,16 @@ async fn execute_single(
         },
         modifier,
         follow_up_blocks,
-    )
+    );
+    if let Some((hook_engine, output)) = post {
+        let messages = hook_engine.run_post_tool_use(name, input, &output).await;
+        if !messages.is_empty() {
+            tracing::debug!(target: "aion_agent", count = messages.len(), "Post-tool hooks returned messages");
+        }
+    }
+    let duration_ms = start.elapsed().as_millis() as u64;
+    tracing::info!(target: "aion_agent", duration_ms, success = !result.is_error, "tool execution completed");
+    recorded
 }
 
 /// Optional host policy evaluated after the engine's mode and capability gates.
@@ -263,18 +343,57 @@ pub async fn execute_tool_calls_with_approval(
     round_id: &str,
     auto_approve: bool,
     allow_list: &[String],
-    mut hooks: Option<&mut HookEngine>,
+    hooks: Option<&mut HookEngine>,
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
-    let mut results = Vec::new();
+    execute_tool_calls_with_progress(
+        registry,
+        tool_calls,
+        approval_manager,
+        policy,
+        writer,
+        msg_id,
+        round_id,
+        auto_approve,
+        allow_list,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        &mut ToolProgress::default(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_tool_calls_with_progress(
+    registry: &ToolRegistry,
+    tool_calls: &[ContentBlock],
+    approval_manager: &Arc<ToolApprovalManager>,
+    policy: Option<&dyn ApprovalLookup>,
+    writer: &Arc<dyn ProtocolEmitter>,
+    msg_id: &str,
+    round_id: &str,
+    auto_approve: bool,
+    allow_list: &[String],
+    mut hooks: Option<&mut HookEngine>,
+    compaction_level: aion_compact::CompactLevel,
+    toon_enabled: bool,
+    progress: &mut ToolProgress,
+    authorization: Option<&dyn aion_providers::LlmProvider>,
+) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut modifiers = Vec::new();
-    let mut follow_up_blocks = Vec::new();
 
     for (index, call) in tool_calls.iter().enumerate() {
         let ContentBlock::ToolUse { id, name, input, .. } = call else {
             continue;
         };
+
+        // Auto-approved tools can complete entirely within one poll. Let
+        // the host's biased select observe Stop before the next approval
+        // decision or dispatch, while that call is still marked unstarted.
+        tokio::task::yield_now().await;
 
         let tool = registry.get(name);
         let category = tool.map(|t| t.category()).unwrap_or(ToolCategory::Exec);
@@ -320,15 +439,18 @@ pub async fn execute_tool_calls_with_approval(
             match answer {
                 Ok(ToolApprovalResult::Approved) => { /* continue to execute */ }
                 Ok(ToolApprovalResult::Denied { reason }) => {
+                    progress.record(ToolStep::Finished(
+                        ContentBlock::ToolResult {
+                            tool_use_id: id.clone(),
+                            content: format!("Tool denied: {reason}"),
+                            is_error: true,
+                        },
+                        Vec::new(),
+                    ))?;
                     let _ = writer.emit(&ProtocolEvent::ToolCancelled {
                         msg_id: msg_id.to_string(),
                         call_id: id.clone(),
-                        reason: reason.clone(),
-                    });
-                    results.push(ContentBlock::ToolResult {
-                        tool_use_id: id.clone(),
-                        content: format!("Tool denied: {reason}"),
-                        is_error: true,
+                        reason,
                     });
                     modifiers.push(None);
                     continue;
@@ -340,25 +462,31 @@ pub async fn execute_tool_calls_with_approval(
             }
         }
 
-        // Emit tool_running
+        if let Some(gate) = authorization {
+            gate.authorize_tool(needs_images(registry, call))
+                .await
+                .map_err(ExecutionControl::Unauthorized)?;
+        }
+        // Only a dispatched call may have had side effects. Approval waits
+        // and calls later in this batch remain explicitly unstarted.
+        progress.record(ToolStep::Started)?;
         let _ = writer.emit(&ProtocolEvent::ToolRunning {
             msg_id: msg_id.to_string(),
             call_id: id.clone(),
             tool_name: name.clone(),
         });
 
-        // Execute the tool (reborrow as shared for execute_single, then reclaim mut for merge).
-        let result;
-        let modifier;
-        let blocks;
-        {
-            let hooks_shared: Option<&HookEngine> = hooks.as_deref();
-            (result, modifier, blocks) =
-                execute_single(registry, call, hooks_shared, compaction_level, toon_enabled).await;
-        }
-
-        // Emit tool_result event
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
+        let modifier = execute_and_record(
+            registry,
+            call,
+            hooks.as_deref(),
+            compaction_level,
+            toon_enabled,
+            |result, modifier, blocks| progress.record(ToolStep::Finished(result, blocks)).map(|()| modifier),
+        )
+        .await?;
+        let result = progress.results.last().expect("recorded tool result");
+        if let ContentBlock::ToolResult { content, is_error, .. } = result {
             let status = if *is_error {
                 ToolStatus::Error
             } else {
@@ -376,19 +504,17 @@ pub async fn execute_tool_calls_with_approval(
         }
 
         // Merge skill hooks after a successful execution.
-        if !block_is_error(&result) {
+        if !block_is_error(result) {
             maybe_merge_skill_hooks(registry, call, hooks.as_deref_mut());
         }
 
-        results.push(result);
         modifiers.push(modifier);
-        follow_up_blocks.extend(blocks);
     }
 
     Ok(ToolCallOutcome {
-        results,
+        results: std::mem::take(&mut progress.results),
         modifiers,
-        follow_up_blocks,
+        follow_up_blocks: std::mem::take(&mut progress.follow_up_blocks),
     })
 }
 
@@ -419,11 +545,8 @@ fn block_is_error(block: &ContentBlock) -> bool {
     matches!(block, ContentBlock::ToolResult { is_error: true, .. })
 }
 
-/// When a deferred tool fails AND the input is missing required fields from
-/// its full schema, append a hint telling the LLM to call ToolSearch first.
-/// If required fields are all present (or the schema has none), the original
-/// error is returned unchanged — the failure is a runtime issue, not a
-/// missing-schema problem.
+/// The registry's deferred flag does not say whether the current request
+/// already includes the full schema. Report only the missing fields.
 fn maybe_append_deferred_hint(original_error: &str, schema: serde_json::Value, input: &serde_json::Value) -> String {
     let missing: Vec<&str> = schema["required"]
         .as_array()
@@ -439,33 +562,21 @@ fn maybe_append_deferred_hint(original_error: &str, schema: serde_json::Value, i
         return original_error.to_string();
     }
 
-    format!(
-        "{}\n\nThis is a deferred tool — its full parameter schema was not loaded. \
-         Call ToolSearch to load the schema, then retry.",
-        original_error
-    )
+    format!("{original_error}\n\nMissing required fields: {}.", missing.join(", "))
 }
 
-fn truncate_result(content: &str, max_chars: usize) -> String {
-    if content.len() <= max_chars {
+fn truncate_result(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
         return content.to_string();
     }
-    let half = max_chars / 2;
-    // Find char boundaries to avoid panicking on multi-byte characters
-    let head_end = content
-        .char_indices()
-        .nth(half)
-        .map(|(i, _)| i)
-        .unwrap_or(content.len());
-    let tail_start = content.char_indices().rev().nth(half - 1).map(|(i, _)| i).unwrap_or(0);
-    let head = &content[..head_end];
-    let tail = &content[tail_start..];
-    format!(
-        "{}\n\n... [truncated {} chars] ...\n\n{}",
-        head,
-        content.len() - max_chars,
-        tail
-    )
+    const MARK: &str = "\n\n... [truncated] ...\n\n";
+    if max_bytes <= MARK.len() {
+        return content[..content.floor_char_boundary(max_bytes)].to_owned();
+    }
+    let available = max_bytes - MARK.len();
+    let head = content.floor_char_boundary(available / 2);
+    let tail = content.ceil_char_boundary(content.len() - (available - head));
+    format!("{}{MARK}{}", &content[..head], &content[tail..])
 }
 
 fn truncate_display(s: &str, max: usize) -> String {

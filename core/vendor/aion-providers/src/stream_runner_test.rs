@@ -16,6 +16,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn managed_admission_moves_the_projection_once_and_releases_it_before_streaming() {
+        let projected = Arc::new(());
+        let observer = Arc::downgrade(&projected);
+        let mut rx = run_stream(
+            move || async move {
+                assert_eq!(Arc::strong_count(&projected), 1);
+                Ok::<_, ProviderError>(())
+            },
+            move |(), tx| async move {
+                tx.send(LlmEvent::TextDelta("ok".into())).await.unwrap();
+                StreamOutcome::Ok
+            },
+            RetryPolicy::managed(),
+        )
+        .await
+        .unwrap();
+        assert!(observer.upgrade().is_none());
+        assert!(matches!(rx.recv().await, Some(LlmEvent::TextDelta(delta)) if delta == "ok"));
+    }
+
+    #[tokio::test]
     async fn test_run_stream_retries_failed_empty_then_emits_success() {
         tokio::time::pause();
 

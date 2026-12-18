@@ -336,7 +336,9 @@ POST top-up operations above. The billing adapter follows gateway commit
 `dacf661fc0bbb78bca4b2b45c3e9e7b51079d938`, specifically
 `model/native_billing_reads.go` and `service/native_model_catalog.go`.
 Requests use the public DTOs and ApiResponse/ErrorResponse; JSON is capped at
-16 KiB, unknown fields and queries are rejected, and every response is no-store.
+16 KiB and every response is no-store. Unknown fields and queries are rejected.
+The one query option for automatic catalog reads is `GET /api/cloud-account/models?fresh=true`.
+The query-free route remains the explicit refresh action.
 Local-auth, cloud-auth, verification, policy, rate-limit and transport failures have
 distinct fixed codes. Rate-limit responses retain Retry-After. Neither transport
 replays cloud operations after a 401. Polling reads do not consume the per-user
@@ -354,12 +356,20 @@ cache rates/modes and all disclosed surcharges. They describe observed rules,
 never a frozen final charge. The supported selection intersection uses exact
 model IDs with one verified protocol per ID; IDs verified for both protocols are
 shown with `ambiguous_model_protocol` and neither variant is admitted. Official
-capabilities use verified text/tools data, with no model-name heuristics. Each
-managed invocation checks its immutable model and protocol against the current
-local admission, including reused engines. The gateway independently rechecks
-every inference. Catalog replacement is serialized per owner and SQL CAS binds
-owner, issuer, generation, subject and provider. Unavailable, malformed or failed
-reads remove local admission without affecting a replacement account or BYOK.
+capabilities come from the verified entry for the selected ID. Name patterns
+do not determine the protocol, input support or tool permissions. The gateway
+independently rechecks every inference. Database updates match the owner,
+issuer, generation, subject and managed provider. Unavailable, malformed or
+failed reads block new admission without affecting a replacement account or BYOK.
+
+Core shares concurrent catalog reads for the same grant across windows. A
+completed observation is fresh for 30 seconds. Login, restoration, focus,
+reconnect, image attachment and turn preparation can request a freshness check.
+The renderer coalesces failures during reconnection and waits from completion
+before checking again. Explicit refreshes still respect `Retry-After`. A cold
+process obtains a verified catalog before sending. If the cached observation
+disagrees with persisted admission, Core can refresh once before dispatch.
+Repeated tool calls use local checks. They never poll the catalog endpoint.
 
 Core, main and the browser cloud HTTP path use finite success-body limits: models 8 MiB, wallet 512 KiB and
 usage 2 MiB, and top-up options/orders 128 KiB; credentials and every error remain capped at 64 KiB. Declared and
@@ -434,13 +444,14 @@ is marked sensitive.
 Verified in `transport.rs`, `retry.rs` and `stream_runner.rs`: managed clients
 disable redirects, reqwest's automatic retries and nested generic retry loops.
 One initial-request budget allows the first attempt plus at most five retries
-for HTTP 408, 429, 5xx and recoverable transport failures before stream consumption.
+for HTTP 408, 429, 5xx and eligible connection failures before submission.
 Canonical JSON errors inside HTTP 200 responses use that same budget. Backoff
 starts at 500 ms, doubles to 8 seconds and adds bounded jitter. Retry-After seconds
 and HTTP dates are honored as minimum delays; a hint exceeding the bounded wait
-policy stops recovery instead of retrying earlier than requested. The initial
-response has a 120-second deadline from the first submission, including retries
-and their backoff. Once a gateway returns `X-OpenH3-Failover: exhausted` with
+policy stops recovery instead of retrying earlier than requested. Retries can
+start for up to 120 seconds from the initial attempt. Each retry rechecks the
+original grant, pinned protocol and current tool and image permissions locally.
+Once a gateway returns `X-OpenH3-Failover: exhausted` with
 429 or 503, the desktop can submit one more time within that same budget. A
 stream that starts continues under its normal lifetime and idle limits.
 Permanent authentication, request, redirect and certificate
@@ -448,9 +459,34 @@ configuration failures do not enter the transient retry loop. Cancellation drops
 both pending I/O and backoff. Failed attempts do not emit terminal conversation
 errors; exhaustion emits the final sanitized classification once.
 
+### Correctable HTTP 400 responses
+
+Only managed, stateless `/v1/responses` requests with `store=false` qualify for
+correction before a stream is exposed. The client inspects the structured
+error code and changes only optional metadata.
+
+| Rejection                                    | Correction                                                                                                                                                                     |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unsupported_parameter` with `param=include` | Omit the projector's exact `["reasoning.encrypted_content"]` include list.                                                                                                     |
+| `invalid_encrypted_content`                  | Remove reasoning items carrying nonempty encrypted content from the projected history.                                                                                         |
+| `native_request_failed`                      | On a tool continuation only, remove opaque reasoning items and optional function-call item IDs and status fields. This fallback is available only before any other correction. |
+
+Each change must remove something present in the request. The first two
+rejections can require two different corrections. A repeated rejection,
+an unknown code or an unchanged body stops this path. All corrected sends
+consume the same retry count and 120-second retry window as transport recovery.
+The original model, user inputs, `call_id` bindings and tool results stay
+intact. The transport never invokes the tools or edits the saved session.
+The client can log a validated `X-Oneapi-Request-Id` and the correction type
+to correlate a rejection with the gateway. A generic gateway error alone
+cannot identify the upstream cause.
+
+### Stream recovery and diagnostics
+
 The consumed SSE stream is never replaced with a new POST, including an empty
-or malformed stream. A lost initial response can repeat upstream computation or
-charging; the client does not claim gateway idempotency or replay completed tools.
+or malformed stream. Lost response headers after submission and truncated
+HTTP 200 JSON bodies have uncertain outcomes. Recovery stops without another
+POST. The client makes no assumption about gateway idempotency or settlement.
 Verified in `stream_resume.rs`: a gateway-provided resume identifier enables up to
 five authenticated GET reattachments to the original SSE byte stream, preserving
 parser state and partial UTF-8/frame bytes. Reattachment never resubmits the POST.
@@ -458,10 +494,12 @@ It requires an explicitly enabled compatible gateway and the original process's
 bounded buffer. A receiver dropped before completion sends DELETE to cancel the
 original request. Completion disarms cancellation. A gateway restart, expired
 buffer, rejected offset or upstream generation failure remains a terminal error.
-They use a 15-second connection timeout and a 120-second per-read idle timeout,
-with no total generation deadline. Non-success response bodies are dropped
-without waiting for EOF, except for the exact native HTTP 402 balance code,
-which has a one-second, 64 KiB inspection bound. The existing bounded 64 KiB
+The managed client has a 15-second connection timeout. One 330-second deadline
+covers the initial submission, backoff, response headers and stream consumption.
+This accommodates the gateway's 300-second processing window. SSE comments
+neither count as output nor extend the deadline. The client inspects eligible HTTP 400
+rejections and the native HTTP 402 balance code for at most one second and
+64 KiB each. It drops other HTTP error bodies. The existing bounded 64 KiB
 success-JSON inspector is retained. Error values retain a status where available
 and fixed categories, removing raw upstream body, URL and parser error text
 before delivery, including fields exposed through Debug. Direct parser Error
@@ -474,8 +512,17 @@ upstream request IDs, and Responses frame event names are omitted. The stream
 runner selects receiver closure while processing a managed response, so dropping
 the receiver closes a silent HTTP stream without waiting for another SSE chunk
 or idle timeout. Dropping the initial request future also cancels pending I/O.
-Chat finish-reason plus clean-EOF completion and Responses terminal/tool/usage
-semantics remain those of the pinned parsers.
+Managed parsing checks terminal events and rejects invalid or incomplete tool
+calls before exposing them for execution. The Responses parser reconciles its
+final text snapshot with streamed deltas, emits only any missing suffix and
+rejects conflicts. When an error follows visible text the client saves both the
+partial answer and its diagnostic card.
+
+The cloud diagnostic copy action uses an allowlisted, versioned record. It
+contains the failure category and phase, observation time, desktop version,
+safe model ID, active protocol, HTTP status and validated gateway request ID
+when available. The copy action excludes raw bodies, prompts, credentials,
+tool arguments, private reasoning, provider routes and channel details.
 
 `tests/managed_openai_test.rs` uses synthetic loopback HTTP/SSE fixtures derived
 from the pinned upstream tests. It checks actual received request counts,
@@ -516,11 +563,18 @@ path does not reinterpret user logout or account replacement as a provider error
 `openh3-app/src/services/managed_account.rs` adapts the AI domain's
 `ManagedCredentialResolver` to `CloudAccountService`; AppServices is the sole
 assembly point. The factory recognizes a managed row before decrypting a BYOK
-key. It requires an enabled model in that row and an explicit persisted
-`ModelSettings.openai_api_mode`. Missing catalog/protocol information fails
-closed. The account service persists the gateway's verified catalog under the
-original grant. Controlled desktop integration selects that real catalog and
-checks the emitted model and protocol. The user's selection is preserved.
+key. The account resolver checks the verified catalog and the enabled provider
+row together. An unavailable model or invalid protocol leaves the history
+readable and stops the turn. There is no fallback to another model.
+
+At the start of a managed turn, `PreparedAgentTurn` holds the engine reservation
+and the verified selection through the history source stamp. The first request
+consumes the permit and releases it before waiting for a network response.
+An idle engine can adopt a new protocol, limits or capabilities for the same
+model without changing the conversation ID, workspace or prior message sources.
+Quote changes do not reconfigure the engine. Later tool calls and approvals
+stay on the pinned protocol. If permission changes, the operation stops safely
+and a later user turn can continue from the persisted checkpoint.
 
 The managed provider is passed separately from `AionrsResolvedConfig`. The
 configuration and in-process `CliArgs` contain a nonsecret resolver placeholder
@@ -536,24 +590,20 @@ provider and `spawn_fork` can override the request model. The managed boundary
 rejects a request whose actual model differs from the bound verified model before
 credential resolution or network I/O. It never substitutes another model.
 
-Verified in pinned `aion-agent/src/engine.rs::consume_stream`, `run_inner`, and
-`turn.rs::TurnOutcome::from_stream`: EOF defaults to EndTurn, while an empty
-final can cause another model request and finalization. The managed wrapper
-forwards parsed text, reasoning, provider items, tools and usage, but holds Done
-until clean provider-channel completion with a protocol terminal. The pinned
-parsers end at Chat `[DONE]` or a Responses terminal; they do not require HTTP EOF
-after those markers. Chat finish_reason without `[DONE]` requires clean HTTP EOF.
-Missing terminals, empty/whitespace/reasoning-only finals,
-invalid tool events and an empty tool terminal become errors before those engine
-paths. A managed-only state flag in the existing vendored `aion-providers/src/openai.rs`
-and `openai_responses.rs` rejects broken JSON frames and completed tool calls with
-missing IDs/names or missing, invalid or non-object argument JSON before tolerant
-BYOK normalization discards that evidence. Fragmented arguments, explicit `{}`
-arguments and valid Responses lifecycle frames retain their existing semantics.
-It does not replace the SSE parser. Valid tool follow-ups, compaction and
-intentional finalization remain separate potentially billed requests; this is
-not a guarantee of one supplier request per user turn. Pinned compaction
-(`aion-agent/src/compact/auto.rs`) retries PromptTooLong with a shortened prompt.
+The managed SSE adapter in `aion-providers/src/stream_process/managed.rs`
+validates the response before reporting completion to the engine. Chat can end
+with `[DONE]` or a finish reason followed by clean EOF. Responses requires a
+valid terminal event. Invalid JSON frames, missing terminals, empty text-only
+replies, reasoning-only replies and incomplete tool calls produce a terminal
+error. Fragmented tool arguments are assembled by call and must form a JSON
+object. An explicit `{}` is a valid argument object. The adapter withholds
+tool calls until it has validated the terminal event, so a trailing error
+cannot trigger a write.
+Valid tool follow-ups, compaction and intentional finalization remain separate
+potentially billed requests. Managed automatic compaction summarizes only
+earlier completed turns, keeps the current turn's image and tool blocks and
+requires a nonempty completed summary. A failed summary stops the turn before
+the next model request. BYOK keeps its original compaction behavior.
 
 The account service's generation-scoped watch subscriptions share a narrow gate
 with local invalidation. The gate covers only local database work and never
@@ -616,6 +666,9 @@ cargo test -p aion-agent --test spawn_test --test bootstrap_test
 cargo test -p openh3-ai-agent --lib manager::aionrs::agent::agent_test
 cargo test -p openh3-ai-agent --test factory_provider_integration
 cargo test -p openh3-app --lib real_account_refresh_logout
+cargo test -p openh3-app --lib services::managed_account::tests:: -- --nocapture
+cargo test -p aion-providers --test managed_history --test managed_openai_test
+cargo test -p aion-providers --test managed_openai_test timing:: -- --ignored
 cargo clippy -p aion-providers -p aion-agent -p openh3-ai-agent -p openh3-system -p openh3-app -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -665,8 +718,8 @@ completeness; an empty page never establishes zero spending or a task total.
 
 Device removal uses the existing purpose-bound proof form and refreshes the
 authoritative list after confirmation. Official catalog rules are display-only
-quotes. Only persisted allowed provider models enter selectors; withdrawal or a
-changed observed protocol requires deliberate selection. Official selection is
+quotes. The selection follows a supported protocol change on the same model
+under the same grant. Withdrawal requires deliberate selection. Official selection is
 separate from BYOK and cannot be restored by assistant defaults. Managed rows
 have account controls instead of generic edit, delete or health actions; the
 direct generic editors also reject them.
@@ -685,14 +738,50 @@ payment and return navigation never resume conversation work.
 ## Verified tool capability
 
 The verified catalog capability is checked under the original grant when binding
-a managed provider and before each model request. Text-only models use the pinned
+a managed provider and before each model request. Models without tools use the pinned
 engine's existing empty allow-list policy, controlling definitions and execution.
 Children inherit it (verified: `core/vendor/aion-agent/src/spawner.rs`). BYOK keeps
 its existing bootstrap policy. An observed capability change fences an existing
-binding before supplier I/O. A text-only model cannot continue saved tool history:
+binding before supplier I/O. A model without tools cannot continue saved tool history.
 Core preserves that history and returns `USER_LLM_PROVIDER_TOOL_CAPABILITY`, asking
 the user to select a tools-capable model or start a new conversation. It never
 silently removes old tool messages or infers other requests' financial outcomes.
+
+### Media input in a managed conversation
+
+The gateway must explicitly advertise both `text` and `image` for the same
+model and accept that protocol's image content. The client accepts the two
+values in either order alongside other verified inputs. The tool permission is independent. A text-only grant
+never uploads pixels from the user's attachment to the inference endpoint.
+The model may request local `ReadDocument` OCR for text if tools are allowed.
+The composer displays the last known limitation and checks the catalog again
+when the user attaches a picture.
+
+Ordinary managed conversations with image permission attach verified PNG,
+JPEG, WebP or GIF input directly. The combined image file limit is 20 MiB per
+message. The native send path only reads resolved attachments submitted with
+that message. It never treats a path written in the prompt as an upload.
+Chat uses `image_url` and Responses uses `input_image`. If a later grant
+removes image permission, ordinary conversation history containing image
+blocks stays intact and the next inference is blocked. Explicit media creation
+sessions keep reference files on the media path and withhold them from chat
+vision, including calls made by child agents.
+
+The account catalog request advertises media input support. Each new turn uses
+the current protocol and grants. Chat Completions accepts WAV, MP3 and PDF
+when enabled. Responses can also handle additional audio and file types and
+request video frames and audio through the client. Attachments submitted
+natively bypass local preview processing. For other supported types, the
+client can send bounded excerpts from the attached files. It never uses a
+file name in the prompt to authorize access. Video continuation calls use
+the original model and recheck its grant before dispatch.
+
+The managed history projection pairs each tool result with its originating
+call within the same assistant round, including parallel calls and out-of-order
+results. It retains errors and excludes private reasoning from user text.
+History that cannot be projected safely fails before inference. The user can
+finish pending work or start a separate conversation without modifying the
+original history.
 
 ## Build and deployment operations
 

@@ -128,6 +128,9 @@ impl CloudAccountService {
         if let Some(sender) = lifetimes.remove(&(owner.into(), row.generation)) {
             sender.send_replace(true);
         }
+        // Only detach the map entry. Never wait for a catalog refresh to
+        // finish during logout. In-flight readers still have their own CAS.
+        self.catalog_flights.lock().await.remove(owner);
         Ok(row)
     }
 }

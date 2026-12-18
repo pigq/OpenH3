@@ -103,6 +103,77 @@
     "untitled": "Adsız sohbet"
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "Tanılama bilgilerini kopyala",
+      "catalog_unavailable": {
+        "title": "Model listesine erişilemiyor",
+        "body": "OpenH3 güncel model listesini doğrulayamadı. Bağlantınızı kontrol edip daha sonra tekrar deneyin."
+      },
+      "model_unavailable": {
+        "title": "Model artık kullanılamıyor",
+        "body": "Bu model artık bulut hesabınızda listelenmiyor. Devam etmek için kullanılabilir bir model seçin."
+      },
+      "permission_denied": {
+        "title": "Erişim reddedildi",
+        "body": "Bulut hesabınız bu modeli kullanamıyor veya bu işlemi gerçekleştiremiyor. Hesap izinlerini kontrol edin."
+      },
+      "login_required": {
+        "title": "Tekrar oturum açın",
+        "body": "Bu görüşmeye devam etmek için OpenH3 bulut hesabınızda tekrar oturum açın."
+      },
+      "model_ambiguous": {
+        "title": "Model kayıtları çakışıyor",
+        "body": "Aynı model için farklı bilgiler var. Sorun devam ederse tanılama bilgilerini kopyalayıp destek ekibine başvurun."
+      },
+      "protocol_unsupported": {
+        "title": "Model protokolü desteklenmiyor",
+        "body": "OpenH3'ün bu sürümü modelin protokolünü kullanamıyor. Uygulama güncellemelerini kontrol edin."
+      },
+      "image_unavailable": {
+        "title": "Görüntü girişi artık kullanılamıyor",
+        "body": "Bu model artık önceki görüntüleri okuyamıyor. Sohbet geçmişiniz korunuyor. Görüntü kabul eden bir model seçin veya yalnızca metin içeren yeni bir sohbet başlatın."
+      },
+      "image_invalid": {
+        "title": "Ekli görüntü kullanılamıyor",
+        "body": "Görüntülerin açıldığını kontrol edin. Okunamayan dosyaları kaldırın veya değiştirin. PNG, JPEG, WebP ya da GIF kullanın. Bu mesajdaki görüntülerin toplam boyutu 20 MiB değerini aşmamalıdır."
+      },
+      "history_incompatible": {
+        "title": "Görüşme geçmişi uyumsuz",
+        "body": "Geçmiş güvenli bir şekilde dönüştürülemedi. Bekleyen araç çağrılarını kontrol edin veya yeni bir görüşme başlatın. Geçmişiniz korunuyor."
+      },
+      "rate_limited": {
+        "title": "Çok fazla istek gönderildi",
+        "body": "Yeni bir mesaj göndermeden önce biraz bekleyin."
+      },
+      "gateway": {
+        "title": "Ağ geçidi geçici olarak kullanılamıyor",
+        "body": "Daha sonra tekrar denemeden önce görüşmede sonuç olup olmadığını kontrol edin."
+      },
+      "interrupted": {
+        "title": "Yanıt yarıda kesildi",
+        "body": "Yanıt tamamlanmadan akış sona erdi. Devam etmeden önce kısmi yanıtı ve araç sonuçlarını kontrol edin."
+      },
+      "cancelled": {
+        "title": "İstek iptal edildi",
+        "body": "Devam etmeden önce tamamlanmış işlemleri kontrol edin."
+      },
+      "timeout": {
+        "title": "İstek zaman aşımına uğradı",
+        "body": "OpenH3 yanıt beklemeyi durdurdu. Yeni bir istek göndermeden önce sonuçları kontrol edin."
+      },
+      "invalid": {
+        "title": "İstek veya yanıt geçersiz",
+        "body": "OpenH3 bu işlemi tamamlayamadı. Sorun tekrarlanırsa tanılama bilgilerini kopyalayıp destek ekibine başvurun."
+      },
+      "network": {
+        "title": "Ağ bağlantısı başarısız",
+        "body": "Devam etmeden önce bağlantınızı ve alınmış sonuçları kontrol edin."
+      },
+      "storage": {
+        "title": "Yerel hesap verilerine erişilemiyor",
+        "body": "OpenH3'ü yeniden başlatın. Sorun devam ederse tanılama bilgilerini kopyalayıp destek ekibine başvurun."
+      }
+    },
     "managedRecovery": {
       "title": "Yanıt tamamlanamadı",
       "body": "Hizmet geçici olarak yoğun. Otomatik yeniden denemelerle yanıt tamamlanamadı.",
@@ -451,6 +522,8 @@
   },
   "chat": {
     "noModelSelected": "Mevcut oturum için model seçilmedi, mesaj gönderilemiyor",
+    "managedTextOnlyImages": "Son katalog kontrolünde yalnızca metin girişi destekleniyordu. Gönderim sırasında da böyleyse model görüntüyü göremez. Yerel OCR ile metin çıkarılabilir.",
+    "managedImageAsFile": "Yalnızca PNG, JPEG, WebP ve GIF doğrudan görüntü olarak gönderilebilir. Diğer görüntü biçimleri için yalnızca dosya yolu eklenir.",
     "sendMessageTo": "{{model}} modeline mesaj gönder",
     "processing": "İşleniyor...",
     "quotaExceededTitle": "Model kotasına ulaşıldı",

@@ -62,14 +62,18 @@ mod tests_set_config {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            alternate_tool_prompt: None,
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -441,14 +445,18 @@ mod tests_phase6 {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            alternate_tool_prompt: None,
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, allow_list.clone()))),
             allow_list,
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: super::CompactState::new(),
@@ -729,14 +737,18 @@ mod tests_compact {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            alternate_tool_prompt: None,
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output,
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config,
             compact_state,
@@ -867,6 +879,375 @@ mod tests_compact {
                 "Tool execution canceled by user".into()
             )
         );
+    }
+
+    mod checkpoints {
+        use super::*;
+        use aion_protocol::events::{ProtocolEvent, ToolCategory};
+        use aion_protocol::writer::ProtocolEmitter;
+        use aion_protocol::{ToolApprovalManager, ToolApprovalResult};
+        use aion_tools::{Tool, ToolExecutionOutput};
+        use aion_types::tool::ToolResult;
+        use serde_json::Value;
+
+        #[derive(Default)]
+        struct Batch {
+            approvals: Arc<ToolApprovalManager>,
+            requests: Mutex<Vec<LlmRequest>>,
+            writes: Mutex<Vec<String>>,
+            blocked: tokio::sync::Notify,
+            first_returned: tokio::sync::Notify,
+            disconnect: bool,
+            finish: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmProvider for Batch {
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                let mut requests = self.requests.lock().unwrap();
+                requests.push(request.clone());
+                let (tx, rx) = mpsc::channel(8);
+                let stop_reason = if requests.len() == 1 {
+                    for id in ["first", "missing", "denied", "second", "busy", "later"] {
+                        tx.try_send(LlmEvent::ToolUse {
+                            id: id.into(),
+                            name: if id == "missing" { "Unavailable" } else { "Write" }.into(),
+                            input: json!({"part":id}),
+                            extra: Some(json!({"signature":id})),
+                        })
+                        .unwrap();
+                    }
+                    StopReason::ToolUse
+                } else {
+                    tx.try_send(LlmEvent::TextDelta("continued".into())).unwrap();
+                    StopReason::EndTurn
+                };
+                tx.try_send(LlmEvent::Done {
+                    stop_reason,
+                    usage: TokenUsage::default(),
+                })
+                .unwrap();
+                Ok(rx)
+            }
+        }
+
+        impl ProtocolEmitter for Batch {
+            fn emit(&self, event: &ProtocolEvent) -> std::io::Result<()> {
+                if let ProtocolEvent::ToolRequest { call_id, .. } = event {
+                    match call_id.as_str() {
+                        "denied" => self.approvals.resolve(
+                            call_id,
+                            ToolApprovalResult::Denied {
+                                reason: "declined".into(),
+                            },
+                        ),
+                        "busy" if self.disconnect => self.approvals.drop_pending(call_id),
+                        _ => self.approvals.resolve(call_id, ToolApprovalResult::Approved),
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        struct Write(Arc<Batch>);
+
+        #[async_trait::async_trait]
+        impl Tool for Write {
+            fn name(&self) -> &str {
+                "Write"
+            }
+            fn category(&self) -> ToolCategory {
+                ToolCategory::Edit
+            }
+            fn description(&self) -> &str {
+                "record one part"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type":"object"})
+            }
+            fn is_concurrency_safe(&self, _: &Value) -> bool {
+                false
+            }
+
+            async fn execute(&self, input: Value) -> ToolResult {
+                let part = input["part"].as_str().unwrap();
+                self.0.writes.lock().unwrap().push(part.into());
+                if part == "busy" && !self.0.finish {
+                    self.0.blocked.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                if part == "first" {
+                    self.0.first_returned.notify_one();
+                }
+                ToolResult {
+                    content: format!("saved {part}"),
+                    is_error: false,
+                }
+            }
+
+            async fn execute_with_follow_up(&self, input: Value) -> ToolExecutionOutput {
+                let image_url = ImageUrl {
+                    url: format!(
+                        "data:image/png;base64,{}",
+                        if input["part"] == "first" { "YQ==" } else { "Yg==" }
+                    ),
+                };
+                ToolExecutionOutput {
+                    result: self.execute(input).await,
+                    follow_up_blocks: vec![ContentBlock::Image { image_url }],
+                }
+            }
+        }
+
+        fn engine(
+            dir: &std::path::Path,
+            batch: &Arc<Batch>,
+            saved: Option<Session>,
+            output: Arc<RecordingOutput>,
+        ) -> super::super::AgentEngine {
+            let mut config = test_config();
+            config.tools.auto_approve = false;
+            config.tools.allow_list.clear();
+            config.session.enabled = true;
+            config.session.directory = dir.display().to_string();
+            config.compat.image_input = Some(ImageInputCapability::Supported);
+            config.hooks = Default::default();
+            let mut tools = ToolRegistry::new();
+            tools.register(Box::new(Write(batch.clone())));
+            let mut engine = if let Some(session) = saved {
+                super::super::AgentEngine::resume_with_provider(
+                    batch.clone(),
+                    config,
+                    tools,
+                    output,
+                    session,
+                    dir.into(),
+                )
+            } else {
+                let mut engine =
+                    super::super::AgentEngine::new_with_provider(batch.clone(), config, tools, output, dir.into());
+                engine.init_session("test", "test", Some("session")).unwrap();
+                engine.set_next_turn_id(Some("anchor".into()));
+                engine
+            };
+            engine.set_approval_manager(batch.approvals.clone());
+            engine.set_protocol_writer(batch.clone());
+            engine
+        }
+
+        async fn interrupt(engine: &mut super::super::AgentEngine, batch: &Batch) {
+            tokio::select! {
+                res = engine.run("do work", "msg") => panic!("expected to block, got {res:?}"),
+                _ = batch.blocked.notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("did not start busy tool"),
+            }
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second", "busy"]);
+        }
+
+        fn check_history(messages: &[Message], busy: &str) {
+            assert!(
+                messages.len() >= 4,
+                "missing results or follow-ups: {} messages",
+                messages.len()
+            );
+            assert!(messages[..4].iter().all(|m| m.turn_id.as_deref() == Some("anchor")));
+            assert_eq!(messages[1].role, Role::Assistant);
+            assert!(
+                matches!(&messages[1].content[3], ContentBlock::ToolUse { id, extra:Some(extra), .. } if id == "second" && extra["signature"] == "second")
+            );
+            assert_eq!(messages[2].role, Role::User);
+            let results = &messages[2].content;
+            assert_eq!(results.len(), 6);
+            for (result, (id, error, expected)) in results.iter().zip([
+                ("first", false, "saved first"),
+                ("missing", true, "not available"),
+                ("denied", true, "Tool denied: declined"),
+                ("second", false, "saved second"),
+                ("busy", true, busy),
+                ("later", true, "not started"),
+            ]) {
+                assert!(
+                    matches!(result, ContentBlock::ToolResult { tool_use_id, content, is_error }
+                    if tool_use_id == id && *is_error == error && content.contains(expected)),
+                    "{id}: {result:?}"
+                );
+            }
+            assert_eq!(messages[3].role, Role::User);
+            assert!(
+                matches!(&messages[3].content[..], [ContentBlock::Image { image_url:first }, ContentBlock::Image { image_url:second }]
+                if first.url.ends_with("YQ==") && second.url.ends_with("Yg=="))
+            );
+        }
+
+        #[tokio::test]
+        async fn stop_signalled_by_a_synchronous_auto_approved_write_prevents_the_next_dispatch() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                finish: true,
+                ..Default::default()
+            });
+            batch.approvals.set_mode(aion_protocol::commands::SessionMode::Yolo);
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            // Match the host's cancellation priority. All tool futures are
+            // immediately ready, and the first write signals Stop inline.
+            tokio::select! {
+                biased;
+                _ = batch.first_returned.notified() => {}
+                result = agent.run("write parts", "msg") => panic!("ran past Stop: {result:?}"),
+            }
+            agent.abort_current_turn("canceled by user");
+            assert_eq!(*batch.writes.lock().unwrap(), ["first"]);
+            assert_eq!(batch.requests.lock().unwrap().len(), 1);
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            assert!(matches!(&saved.messages[2].content[0], ContentBlock::ToolResult {
+                tool_use_id, is_error:false, content
+            } if tool_use_id == "first" && content == "saved first"));
+            for result in &saved.messages[2].content[1..] {
+                assert!(matches!(result, ContentBlock::ToolResult { is_error:true, content, .. }
+                    if content.contains("not started")));
+            }
+            assert_eq!(saved.messages[3].content.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn cancellation_preserves_completed_calls_and_marks_only_in_flight_unknown() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch::default());
+            let output = Arc::new(RecordingOutput::default());
+            let mut agent = engine(dir.path(), &batch, None, output.clone());
+            interrupt(&mut agent, &batch).await;
+            agent.abort_current_turn("canceled by user");
+            agent.abort_current_turn("duplicate abort");
+            check_history(&agent.messages, "outcome unknown");
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            check_history(&saved.messages, "canceled by user");
+            let emitted = output.tool_results.lock().unwrap();
+            assert_eq!(emitted.len(), 6);
+            assert_eq!(
+                emitted[0],
+                ("first".into(), "Write".into(), false, "saved first".into())
+            );
+        }
+
+        #[tokio::test]
+        async fn interrupted_round_reloads_and_continues_without_resubmitting_tools() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch::default());
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            interrupt(&mut agent, &batch).await;
+            drop(agent);
+
+            let sessions = SessionManager::new(dir.path().into(), 10);
+            let saved = sessions.load("session").unwrap();
+            check_history(&saved.messages, "outcome unknown");
+            assert!(saved.context_state.context_usage >= 170, "missing image projection");
+            let mut resumed = engine(dir.path(), &batch, Some(saved), Default::default());
+            assert_eq!(resumed.run("continue", "next").await.unwrap().text, "continued");
+            let requests = batch.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            check_history(&requests[1].messages, "interrupted");
+            assert_eq!(requests[1].messages.len(), 5);
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second", "busy"]);
+            let saved = sessions.load("session").unwrap();
+            assert_eq!(saved.messages.len(), 6);
+            check_history(&saved.messages, "outcome unknown");
+        }
+
+        #[tokio::test]
+        async fn dropping_while_awaiting_a_post_hook_keeps_the_returned_result() {
+            use aion_config::hooks::{HookDef, HookEngine, HooksConfig};
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch::default());
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            agent.hooks = Some(HookEngine::new(
+                HooksConfig {
+                    post_tool_use: vec![HookDef {
+                        name: "post".into(),
+                        tool_match: vec![],
+                        file_match: vec![],
+                        command: "exit 0".into(),
+                        timeout_ms: 1_000,
+                    }],
+                    ..Default::default()
+                },
+                dir.path().into(),
+            ));
+            tokio::select! {
+                res = agent.run("do work", "msg") => panic!("expected to block, got {res:?}"),
+                _ = batch.first_returned.notified() => {}
+            }
+            drop(agent);
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            assert!(matches!(&saved.messages[2].content[0], ContentBlock::ToolResult {
+                tool_use_id, is_error:false, content
+            } if tool_use_id == "first" && content == "saved first"));
+        }
+
+        #[tokio::test]
+        async fn completed_batch_preserves_order_and_retires_its_checkpoint() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                finish: true,
+                ..Default::default()
+            });
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            assert_eq!(agent.run("do work", "msg").await.unwrap().text, "continued");
+            let saved = SessionManager::new(dir.path().into(), 10).load("session").unwrap();
+            assert_eq!(saved.messages.len(), 5);
+            let results = &saved.messages[2].content;
+            assert_eq!(results.len(), 6);
+            assert!(
+                matches!(&results[5], ContentBlock::ToolResult { tool_use_id, is_error:false, content }
+                if tool_use_id == "later" && content == "saved later")
+            );
+            assert_eq!(saved.messages[3].content.len(), 4);
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second", "busy", "later"]);
+            assert_eq!(
+                std::fs::read_dir(dir.path().join("sessions/session")).unwrap().count(),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn cannot_start_writes_if_progress_cannot_be_saved() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                finish: true,
+                ..Default::default()
+            });
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            std::fs::create_dir(dir.path().join("sessions/session/tool-progress.jsonl")).unwrap();
+            assert!(
+                matches!(agent.run("do work", "msg").await, Err(crate::error::AgentError::ApiError(msg)) if msg.contains("save tool progress"))
+            );
+            assert!(batch.writes.lock().unwrap().is_empty());
+            assert!(
+                matches!(&agent.messages[2].content[0], ContentBlock::ToolResult { content, is_error:true, .. } if content.contains("not started"))
+            );
+        }
+
+        #[tokio::test]
+        async fn disconnected_approval_keeps_results_and_marks_waiting_tool_unstarted() {
+            let dir = tempdir().unwrap();
+            let batch = Arc::new(Batch {
+                disconnect: true,
+                ..Default::default()
+            });
+            let mut agent = engine(dir.path(), &batch, None, Default::default());
+            assert!(matches!(
+                agent.run("do work", "msg").await,
+                Err(crate::error::AgentError::UserAborted)
+            ));
+            check_history(&agent.messages, "not started");
+            check_history(
+                &SessionManager::new(dir.path().into(), 10)
+                    .load("session")
+                    .unwrap()
+                    .messages,
+                "not started",
+            );
+            assert_eq!(*batch.writes.lock().unwrap(), ["first", "second"]);
+        }
     }
 
     #[test]
@@ -1259,6 +1640,225 @@ mod tests_compact {
     }
 
     #[tokio::test]
+    async fn managed_compaction_keeps_the_active_turn_and_requires_a_complete_summary() {
+        use aion_types::message::ImageUrl;
+        struct Summary {
+            requests: Mutex<Vec<LlmRequest>>,
+            text: &'static str,
+            stop: StopReason,
+        }
+        #[async_trait::async_trait]
+        impl LlmProvider for Summary {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                self.requests.lock().unwrap().push(request.clone());
+                let (tx, rx) = mpsc::channel(3);
+                tx.send(LlmEvent::TextDelta(self.text.into())).await.unwrap();
+                tx.send(LlmEvent::Done {
+                    stop_reason: self.stop,
+                    usage: Default::default(),
+                })
+                .await
+                .unwrap();
+                Ok(rx)
+            }
+        }
+        for (stop, text, success) in [
+            (StopReason::EndTurn, "<summary>old summary</summary>", true),
+            (StopReason::MaxTokens, "<summary>partial</summary>", false),
+            (StopReason::ToolUse, "a tool was requested", false),
+            (StopReason::EndTurn, "<analysis>private</analysis> ", false),
+            (StopReason::EndTurn, "<summary> </summary>", false),
+        ] {
+            let provider = Arc::new(Summary {
+                requests: Default::default(),
+                text,
+                stop,
+            });
+            let cfg = CompactConfig {
+                context_window: 100_000,
+                autocompact_threshold_pct: Some(50),
+                ..Default::default()
+            };
+            let mut state = CompactState::new();
+            state.last_input_tokens = 60_000;
+            let mut messages = vec![
+                Message::new(Role::User, vec![ContentBlock::Text { text: "earlier".into() }]),
+                Message::new(
+                    Role::User,
+                    vec![
+                        ContentBlock::Text {
+                            text: "new task".into(),
+                        },
+                        ContentBlock::Image {
+                            image_url: ImageUrl {
+                                url: "data:image/png;base64,AA==".into(),
+                            },
+                        },
+                    ],
+                ),
+                tool_use_msg("active-id", "Read"),
+                tool_result_msg("active-id", "active tool result"),
+                Message::new(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: "follow up".into(),
+                    }],
+                ),
+            ];
+            for msg in &mut messages[1..] {
+                msg.turn_id = Some("live".into());
+            }
+            let original = serde_json::to_value(&messages).unwrap();
+            let mut engine = make_compact_engine(cfg, state, messages);
+            engine.current_turn_id = Some("live".into());
+            engine.provider = provider.clone();
+            let result = engine.run_compaction().await;
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].messages.len(),
+                2,
+                "only completed history and the summary instruction belong in compaction"
+            );
+            if success {
+                result.unwrap();
+                assert_eq!(engine.context_state.compact_count, 1);
+                assert_eq!(
+                    serde_json::to_value(&engine.messages[2..]).unwrap().as_array().unwrap(),
+                    &original.as_array().unwrap()[1..]
+                );
+            } else {
+                assert!(matches!(result, Err(super::AgentError::ApiError(_))));
+                assert_eq!(serde_json::to_value(engine.messages).unwrap(), original);
+                assert_eq!(engine.context_state.compact_count, 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_compaction_keeps_the_old_checkpoint_if_summary_still_does_not_fit() {
+        struct LongSummary;
+        #[async_trait::async_trait]
+        impl LlmProvider for LongSummary {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                assert!(
+                    request.system.contains("summarizing conversations"),
+                    "main request must be blocked"
+                );
+                let (tx, rx) = mpsc::channel(2);
+                tx.send(LlmEvent::TextDelta("s".repeat(4000))).await.unwrap();
+                tx.send(LlmEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                    usage: Default::default(),
+                })
+                .await
+                .unwrap();
+                Ok(rx)
+            }
+        }
+        let cfg = CompactConfig {
+            context_window: 1000,
+            emergency_buffer: 10,
+            autocompact_threshold_pct: Some(50),
+            ..Default::default()
+        };
+        let before = Message::new(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "earlier message".into(),
+            }],
+        );
+        let mut engine = make_compact_engine(cfg, CompactState::new(), vec![before]);
+        engine.provider = Arc::new(LongSummary);
+        engine.context_state.replace_with_provider_usage(600);
+        let result = engine.run("active", "current").await;
+        assert!(matches!(result, Err(super::AgentError::ContextTooLong { .. })));
+        assert_eq!(engine.context_state.compact_count, 0);
+        assert_eq!(engine.messages.len(), 2);
+        assert!(matches!(&engine.messages[0].content[0],ContentBlock::Text{text} if text=="earlier message"));
+    }
+
+    #[tokio::test]
+    async fn managed_compaction_never_sends_an_oversized_active_turn() {
+        struct NeverSend;
+        #[async_trait::async_trait]
+        impl LlmProvider for NeverSend {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, _: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                panic!("an oversized active turn cannot be summarized or dispatched")
+            }
+        }
+        let cfg = CompactConfig {
+            context_window: 1000,
+            autocompact_threshold_pct: Some(50),
+            emergency_buffer: 10,
+            ..Default::default()
+        };
+        let mut engine = make_compact_engine(cfg, CompactState::new(), vec![]);
+        engine.provider = Arc::new(NeverSend);
+        let result = engine.run(&"x".repeat(8000), "active").await;
+        assert!(matches!(result, Err(super::AgentError::ContextTooLong { .. })));
+        assert_eq!(engine.messages.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn managed_compaction_does_not_retry_with_shortened_history() {
+        struct Reject {
+            managed: bool,
+            sizes: Mutex<Vec<usize>>,
+        }
+        #[async_trait::async_trait]
+        impl LlmProvider for Reject {
+            fn is_managed(&self) -> bool {
+                self.managed
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                self.sizes.lock().unwrap().push(request.messages.len());
+                Err(ProviderError::PromptTooLong("test context".into()))
+            }
+        }
+        for managed in [false, true] {
+            let provider = Arc::new(Reject {
+                managed,
+                sizes: Default::default(),
+            });
+            let config = CompactConfig {
+                context_window: 100,
+                autocompact_threshold_pct: Some(50),
+                emergency_buffer: 10,
+                ..Default::default()
+            };
+            let mut state = CompactState::new();
+            state.last_input_tokens = 60;
+            let messages = (0..10)
+                .map(|i| Message::new(Role::User, vec![ContentBlock::Text { text: i.to_string() }]))
+                .collect();
+            let mut engine = make_compact_engine(config, state, messages);
+            engine.provider = provider.clone();
+            let result = engine.run_compaction().await;
+            if managed {
+                assert_eq!(*provider.sizes.lock().unwrap(), vec![11]);
+                assert!(matches!(
+                    result,
+                    Err(super::AgentError::Provider(ProviderError::PromptTooLong(_)))
+                ));
+            } else {
+                assert_eq!(*provider.sizes.lock().unwrap(), vec![11, 9, 8]);
+                result.unwrap();
+            }
+            assert_eq!(engine.messages.len(), 10);
+        }
+    }
+
+    #[tokio::test]
     async fn successful_autocompact_updates_persisted_count_and_local_estimate() {
         let config = CompactConfig {
             context_window: 100,
@@ -1486,14 +2086,18 @@ mod tests_plan_mode {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            alternate_tool_prompt: None,
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, allow_list.clone()))),
             allow_list,
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: aion_config::compact::CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -1709,14 +2313,18 @@ mod tests_handle_command {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            alternate_tool_prompt: None,
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: CompactConfig::default(),
             compact_state: CompactState::new(),
@@ -2737,14 +3345,18 @@ mod tests_tool_policy_enforcement {
             max_tool_call_failure_turns: 3,
             tools,
             tool_policy: ToolPolicy::allow_only(["Read"]),
+            alternate_tool_prompt: None,
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
+            tool_progress: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
+            legacy_aliases: Default::default(),
+            catalog: Default::default(),
             protocol_writer: None,
             compact_config: Default::default(),
             compact_state: CompactState::new(),
@@ -2779,6 +3391,232 @@ mod tests_tool_policy_enforcement {
     }
 
     #[test]
+    fn built_in_legacy_aliases_stay_executable_but_only_one_schema_is_advertised() {
+        let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        engine.tool_policy = ToolPolicy::Unrestricted;
+        let mut origins = std::collections::HashMap::new();
+        for (name, server) in [
+            ("aionui_web_search", "openh3-video-media"),
+            ("openh3_web_search", "openh3-video-media"),
+            ("aionui_only", "openh3-video-media"),
+            ("aionui_other", "third-party"),
+            ("openh3_other", "third-party"),
+            ("aionui_split", "openh3-video-media"),
+            ("openh3_split", "third-party"),
+        ] {
+            engine.tools.register(Box::new(CountingTool {
+                name,
+                executions: Arc::new(AtomicUsize::new(0)),
+                requires_image_input: false,
+            }));
+            origins.insert(name.to_owned(), (server.to_owned(), name.to_owned()));
+        }
+        engine.set_mcp_origins(&origins);
+        let request = engine.build_request(TurnKind::Normal);
+        assert!(engine.tools.get("aionui_web_search").is_some());
+        assert!(!request.tools.iter().any(|t| t.name == "aionui_web_search"));
+        for name in [
+            "openh3_web_search",
+            "aionui_other",
+            "openh3_other",
+            "aionui_split",
+            "openh3_split",
+            "aionui_only",
+        ] {
+            assert!(request.tools.iter().any(|t| t.name == name), "{name}");
+        }
+        engine.tool_policy = ToolPolicy::allow_only(["aionui_web_search"]);
+        let legacy = engine.build_request(TurnKind::Normal);
+        assert_eq!(legacy.tools.len(), 1);
+        assert_eq!(legacy.tools[0].name, "aionui_web_search");
+    }
+
+    #[tokio::test]
+    async fn broad_catalog_loads_only_current_task_tools_and_remembers_success_for_similar_tasks() {
+        use aion_types::message::Role;
+        let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        engine.tool_policy = ToolPolicy::Unrestricted;
+        let mut origins = std::collections::HashMap::new();
+        for name in [
+            "ReadDocument",
+            "openh3_web_search",
+            "openh3_web_fetch",
+            "openh3_comfy_resolve_workflow",
+            "openh3_comfy_generate",
+            "openh3_image_generation",
+            "openh3_h3_generate_video",
+            "openh3_comfy_install",
+            "openh3_h3_queue_status",
+            "openh3_comfy_model_guide",
+            "openh3_comfy_profiles",
+            "openh3_video_process",
+            "openh3_video_job_status",
+            "openh3_h3_free_memory",
+            "list_pages",
+            "navigate_page",
+            "take_snapshot",
+            "take_screenshot",
+            "list_console_messages",
+            "evaluate_script",
+            "click",
+            "list_network_requests",
+            "query_supplier",
+            "query_other",
+            "team_read_messages",
+            "team_send_message",
+        ] {
+            engine.tools.register(Box::new(CountingTool {
+                name,
+                executions: Arc::new(AtomicUsize::new(0)),
+                requires_image_input: false,
+            }));
+            if name != "ReadDocument" {
+                let source = if name.starts_with("openh3_") {
+                    "openh3-video-media"
+                } else if name.starts_with("query_") {
+                    "supplier"
+                } else if name.starts_with("team_") {
+                    "openh3-team"
+                } else {
+                    "openh3-browser"
+                };
+                origins.insert(name.to_owned(), (source.to_string(), name.to_owned()));
+            }
+        }
+        engine.set_mcp_origins(&origins);
+        let discovery = crate::bootstrap::discovery::Discovery::default();
+        engine.tools.register(Box::new(discovery.clone()));
+        engine.refresh_local_context_estimate();
+        let unfiltered = engine.context_status().context_usage;
+        engine.set_discovery(discovery.clone(), Default::default());
+        let ask = |e: &mut AgentEngine, text: &str| {
+            e.current_turn_id = Some(format!("t{}", e.messages.len()));
+            let input = vec![ContentBlock::Text { text: text.to_owned() }];
+            e.catalog.begin(&input, &e.messages);
+            e.push_history(Role::User, input);
+            let request = e.build_request(TurnKind::Normal);
+            request.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+        };
+        let chat = ask(&mut engine, "你好，请总结一段话");
+        assert!(chat.contains(&"team_read_messages".into()) && chat.contains(&"team_send_message".into()));
+        assert!(engine.context_status().context_usage < unfiltered);
+        assert!(chat.contains(&"ToolSearch".to_string()));
+        assert!(chat.contains(&"ReadDocument".to_string()));
+        assert!(chat.contains(&"openh3_web_search".to_string()));
+        assert!(chat.len() <= 9, "unrelated schemas still sent: {chat:?}");
+        let image = ask(&mut engine, "帮我生成图片和视频");
+        for name in [
+            "openh3_comfy_resolve_workflow",
+            "openh3_comfy_generate",
+            "openh3_h3_generate_video",
+            "openh3_image_generation",
+        ] {
+            assert!(image.iter().any(|t| t == name), "{name}");
+        }
+        assert!(!image.contains(&"evaluate_script".to_string()));
+        let web = ask(&mut engine, "用浏览器查看网页");
+        assert!(web.contains(&"navigate_page".to_string()));
+        assert!(!web.contains(&"openh3_comfy_install".to_string()));
+        let first = ask(&mut engine, "查看本地可用的模型列表");
+        assert!(!first.contains(&"query_supplier".to_string()));
+        assert!(first.contains(&"team_read_messages".into()));
+        engine.context_state.replace_with_provider_usage(5000);
+        let list = discovery.execute(json!({"query":"*"})).await;
+        assert!(list.content.contains("query_supplier"));
+        assert!(discovery.selected().is_empty());
+        for name in [
+            "query_supplier",
+            "openh3_comfy_profiles",
+            "openh3_comfy_install",
+            "openh3_comfy_model_guide",
+        ] {
+            let input = json!({"query":name});
+            let found = engine.tools.get("ToolSearch").unwrap().execute(input.clone()).await;
+            assert!(!found.is_error && found.content.contains(name));
+            let search = ContentBlock::ToolUse {
+                id: name.into(),
+                name: "ToolSearch".into(),
+                input,
+                extra: None,
+            };
+            engine.push_history(Role::Assistant, vec![search]);
+            engine.push_history(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: name.into(),
+                    content: found.content,
+                    is_error: false,
+                }],
+            );
+        }
+        let loaded = engine.build_request(TurnKind::Normal);
+        let added = crate::context_usage::estimate_tool_definitions_tokens(
+            &loaded
+                .tools
+                .iter()
+                .filter(|t| !first.contains(&t.name))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        // The null provider is fine here. The compaction watermark must be
+        // adjusted even if streaming then fails before providing any usage.
+        let _ = engine.run_turn(TurnKind::Normal).await;
+        assert_eq!(engine.compact_state.last_input_tokens, 5000 + added);
+        let _ = engine.run_turn(TurnKind::Normal).await;
+        assert_eq!(engine.compact_state.last_input_tokens, 5000 + added);
+        assert!(loaded.tools.iter().any(|t| t.name == "query_supplier" && !t.deferred));
+        assert!(!loaded.tools.iter().any(|t| t.name == "query_other"));
+        for name in [
+            "query_supplier",
+            "openh3_comfy_profiles",
+            "openh3_comfy_install",
+            "openh3_comfy_model_guide",
+        ] {
+            let id = format!("call_{name}");
+            let mut call = tool_use(&id, name);
+            if name == "openh3_comfy_profiles"
+                && let ContentBlock::ToolUse { input, .. } = &mut call
+            {
+                *input = json!({"action":"list"});
+            }
+            engine.push_history(Role::Assistant, vec![call]);
+            engine.push_history(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: id,
+                    content: "private-123".into(),
+                    is_error: name == "openh3_comfy_model_guide",
+                }],
+            );
+        }
+        engine.push_history(Role::Assistant, vec![ContentBlock::Text { text: "done".into() }]);
+        assert!(!ask(&mut engine, "请把上述内容翻译为英文").contains(&"openh3_comfy_profiles".into()));
+        let _ = engine.run_turn(TurnKind::Normal).await;
+        assert_eq!(engine.compact_state.last_input_tokens, 5000);
+        let repeated = ask(&mut engine, "查看本地可用的模型列表。");
+        assert!(repeated.contains(&"openh3_comfy_profiles".to_string()));
+        for name in ["query_supplier", "openh3_comfy_install", "openh3_comfy_model_guide"] {
+            assert!(!repeated.iter().any(|t| t == name), "{name}");
+        }
+        assert!(!engine.build_request(TurnKind::Normal).system.contains("private-123"));
+        assert!(ask(&mut engine, "请调用 query_other").contains(&"query_other".to_owned()));
+        engine.catalog.pinned.insert("openh3_comfy_generate".into());
+        assert!(ask(&mut engine, "保持原样，继续").contains(&"openh3_comfy_generate".to_owned()));
+        engine.catalog.pinned.clear();
+        engine.set_tool_policy(ToolPolicy::allow_only(["Read", "query_supplier"]));
+        assert!(ask(&mut engine, "你好").contains(&"query_supplier".into()));
+        engine.set_tool_policy(ToolPolicy::allow_only(["Read", "ToolSearch"]));
+        assert!(!ask(&mut engine, "查看本地可用的模型列表").contains(&"openh3_comfy_profiles".into()));
+        assert!(
+            !discovery
+                .execute(json!({"query":"*"}))
+                .await
+                .content
+                .contains("query_supplier")
+        );
+    }
+
+    #[test]
     fn build_request_only_advertises_image_tool_to_supported_models() {
         let image_executions = Arc::new(AtomicUsize::new(0));
         let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -2796,6 +3634,27 @@ mod tests_tool_policy_enforcement {
         engine.compat.image_input = Some(ImageInputCapability::Supported);
         let vision_request = engine.build_request(TurnKind::Normal);
         assert!(vision_request.tools.iter().any(|tool| tool.name == "ViewImage"));
+    }
+
+    #[tokio::test]
+    async fn unknown_calls_are_not_sent_for_approval_and_give_available_discovery_hint() {
+        let mut engine = make_engine(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let discovery = crate::bootstrap::discovery::Discovery::default();
+        engine.tools.register(Box::new(discovery.clone()));
+        engine.set_discovery(discovery, Default::default());
+        engine.set_tool_policy(ToolPolicy::Unrestricted);
+        let calls = [tool_use("typo", "ReadDocumnt")];
+        let failure = engine.execute_tool_round(&calls, 1).await.unwrap();
+        assert!(
+            matches!(&failure.tool_results[0],ContentBlock::ToolResult{content,is_error:true,..}
+            if content.contains("not available") && content.contains("ToolSearch"))
+        );
+        engine.set_tool_policy(ToolPolicy::allow_only(["Read"]));
+        let denied = engine.execute_tool_round(&calls, 1).await.unwrap();
+        assert!(
+            matches!(&denied.tool_results[0],ContentBlock::ToolResult{content,is_error:true,..}
+            if !content.contains("ToolSearch"))
+        );
     }
 
     #[tokio::test]

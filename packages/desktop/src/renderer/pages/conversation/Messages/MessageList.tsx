@@ -46,7 +46,10 @@ import H3ToolResults, { h3TurnResults, stripH3PlayerMarkup } from './components/
 import CreationInstallResult from '../runtime/Creation/CreationInstallResult';
 import { ComfyInstallationTranscript } from '../runtime/Creation/ComfyInstallationTranscript';
 import { creationTurnResults } from '../runtime/Creation/turnResults';
-import { generatedImagePaths, generatedImagePathsByMessage } from '@/common/chat/document/creation/toolResults';
+import {
+  generatedImagePaths as extractImagePaths,
+  generatedImagePathsByMessage,
+} from '@/common/chat/document/creation/toolResults';
 import ComfyOperationResult, { comfyTurnResults } from '../runtime/Creation/ComfyOperationResult';
 import ComfyGenerationResult, { comfyGenerationTurnResults } from '../runtime/Creation/ComfyGenerationResult';
 import CloudVideoResult, { cloudVideoTurnResults } from '../runtime/Creation/CloudVideoResult';
@@ -353,6 +356,8 @@ const MessageItem: React.FC<{
     prev.message.position === next.message.position &&
     prev.message.type === next.message.type &&
     prev.message.model_source === next.message.model_source &&
+    prev.message.status === next.message.status &&
+    prev.message.created_at === next.message.created_at &&
     prev.highlighted === next.highlighted &&
     prev.rowWidthClass === next.rowWidthClass &&
     prev.showCopyRow === next.showCopyRow &&
@@ -368,6 +373,53 @@ const MessageItem: React.FC<{
         (prev.turnTexts ?? []).every((segment, i) => segment === next.turnTexts?.[i])))
 );
 
+// Only the content of the final assistant row changes during a text/thinking stream.
+// Keep one structural snapshot for grouping, sorting and media extraction. Row rendering
+// and clipboard contents always use the current message, including out-of-order history.
+function createLayoutSelector() {
+  let layout: TMessage[] = [];
+  return (messages: TMessage[]) => {
+    if (messages === layout) return layout;
+    const tail = messages.at(-1);
+    const previous = layout.at(-1);
+    if (
+      tail &&
+      previous &&
+      messages.length === layout.length &&
+      (tail.type === 'text' || tail.type === 'thinking') &&
+      tail.type === previous.type &&
+      tail.position === 'left' &&
+      previous.position === 'left' &&
+      tail.id === previous.id &&
+      tail.msg_id === previous.msg_id &&
+      tail.conversation_id === previous.conversation_id &&
+      tail.created_at === previous.created_at &&
+      tail.hidden === previous.hidden &&
+      tail.backend_turn_id === previous.backend_turn_id &&
+      messages.every((message, i) => i === messages.length - 1 || message === layout[i])
+    )
+      return layout;
+    layout = messages;
+    return layout;
+  };
+}
+
+function collectMedia(items: IProcessedItem[], messages: TMessage[]) {
+  const h3ResultGroups = h3TurnResults(items);
+  return {
+    h3ResultGroups,
+    h3KnownJobs: [...h3ResultGroups.values()].flat(),
+    creationResultGroups: creationTurnResults(items),
+    comfyResultGroups: comfyTurnResults(items),
+    comfyGenerationGroups: comfyGenerationTurnResults(items),
+    cloudVideoGroups: cloudVideoTurnResults(items),
+    generatedImageGroups: creationTurnResults(items, extractImagePaths, { deduplicateAcrossTurns: false }),
+    generatedImages: generatedImagePathsByMessage(messages),
+  };
+}
+
+const previewGroupValue = { inPreviewGroup: true };
+
 const MessageList: React.FC<{
   className?: string;
   emptySlot?: React.ReactNode;
@@ -375,6 +427,8 @@ const MessageList: React.FC<{
   supersededTipIds?: ReadonlySet<string>;
 }> = ({ emptySlot, managedRecovery, supersededTipIds }) => {
   const list = useMessageList();
+  const selectLayout = useMemo(createLayoutSelector, []);
+  const layout = selectLayout(list);
   const isMessageListLoading = useMessageListLoading();
   const pagination = useMessagePaginationState();
   const artifacts = useConversationArtifacts();
@@ -449,8 +503,8 @@ const MessageList: React.FC<{
       result.push(message);
     };
 
-    for (let i = 0, len = list.length; i < len; i++) {
-      const message = list[i];
+    for (let i = 0, len = layout.length; i < len; i++) {
+      const message = layout[i];
       // Skip hidden and available_commands messages
       if (message.hidden || (message.type === 'tips' && supersededTipIds?.has(message.id))) continue;
       // Keep non-actionable cache diagnostics in stored history, not in the user transcript.
@@ -511,41 +565,27 @@ const MessageList: React.FC<{
     return [...result, ...visibleArtifacts].toSorted(
       (a, b) => getProcessedItemCreatedAt(a) - getProcessedItemCreatedAt(b)
     );
-  }, [artifacts, list, supersededTipIds]);
+  }, [artifacts, layout, supersededTipIds]);
 
-  const h3ResultGroups = useMemo(() => h3TurnResults(processedList), [processedList]);
-  const creationResultGroups = useMemo(() => creationTurnResults(processedList), [processedList]);
-  const comfyResultGroups = useMemo(() => comfyTurnResults(processedList), [processedList]);
-  const comfyGenerationGroups = useMemo(() => comfyGenerationTurnResults(processedList), [processedList]);
-  const cloudVideoGroups = useMemo(() => cloudVideoTurnResults(processedList), [processedList]);
-  const generatedImageGroups = useMemo(
-    () => creationTurnResults(processedList, generatedImagePaths, { deduplicateAcrossTurns: false }),
-    [processedList]
-  );
-  const mediaTurns = useMemo(() => {
+  const media = useMemo(() => collectMedia(processedList, layout), [processedList, layout]);
+  const timeline = useMemo(() => {
     const turns: IProcessedItem[][] = [];
+    // Artifacts and out-of-order timestamps can move the streaming row away from the end.
+    const tail = layout.at(-1);
+    let tailTurn = -1;
+    let tailIndex = -1;
     for (const item of processedList) {
       if (!turns.length || ('position' in item && item.position === 'right')) turns.push([]);
-      turns[turns.length - 1].push(item);
+      const turn = turns[turns.length - 1];
+      if (item === tail) {
+        tailTurn = turns.length - 1;
+        tailIndex = turn.length;
+      }
+      turn.push(item);
     }
-    return turns;
-  }, [processedList]);
-  const generatedImages = useMemo(() => generatedImagePathsByMessage(list), [list]);
-  const h3KnownJobs = useMemo(() => [...h3ResultGroups.values()].flat(), [h3ResultGroups]);
-
-  // An AI reply can be split into several messages (thinking / multiple text /
-  // tool blocks). The hover copy + timestamp row should appear once per turn,
-  // after the turn's last text — not under every intermediate text block.
-  // Collect the id of the last AI text in each turn; a turn runs until the next
-  // user (right) message. Tool/file/artifact items don't end a turn and, per the
-  // fallback strategy, the row stays on the turn's last text even when followed
-  // by tool blocks. While the conversation is still streaming, the final turn's
-  // row is withheld (it would otherwise appear then shift down as more text
-  // streams in); earlier, already-finished turns always keep their row.
-  const { copyRowIds: aiCopyRowTextIds, turnTextsById: aiTurnTextsById } = useMemo(
-    () => collectAiCopyRows(processedList as TurnCopyItem[], isProcessing),
-    [processedList, isProcessing]
-  );
+    return { turns, tailTurn, tailIndex };
+  }, [processedList, layout]);
+  const currentTail = list !== layout ? list.at(-1) : undefined;
 
   // The last REAL message in the visible timeline (pseudo entries like
   // file/tool summaries don't count). HEAD-fork backends (claude/ACP) only
@@ -749,6 +789,146 @@ const MessageList: React.FC<{
     scrollToBottom('smooth');
   };
 
+  if (processedList.length === 0 && isMessageListLoading && !installation) {
+    return <MessageListSkeleton rowWidthClass={rowWidthClass} />;
+  }
+
+  if (processedList.length === 0 && emptySlot && !installation) {
+    return <div className='relative flex-1 h-full flex items-center justify-center'>{emptySlot}</div>;
+  }
+
+  return (
+    <div className='relative flex-1 h-full'>
+      {/* Use PreviewGroup to wrap all messages for cross-message image preview */}
+      <Image.PreviewGroup actionsLayout={['zoomIn', 'zoomOut', 'originalSize', 'rotateLeft', 'rotateRight']}>
+        <ImagePreviewContext.Provider value={previewGroupValue}>
+          <div
+            ref={setScrollerRef}
+            data-testid='message-list-scroller'
+            // Break out of the parent's 20px horizontal padding so the scrollbar hugs the
+            // window edge, while re-applying that padding inside to keep message content inset.
+            className='flex-1 h-full overflow-y-auto pb-10px box-border -mx-20px px-20px'
+            style={{ overflowAnchor: 'none' }}
+            onPointerDown={handlePointerDown}
+            onScroll={handleMessageListScroll}
+            onWheel={handleWheel}
+          >
+            <div
+              ref={setContentRef}
+              data-testid='message-list-content'
+              style={{
+                overflowAnchor: 'none',
+                fontFamily: 'var(--chat-font-family, inherit)',
+                fontWeight: 'var(--chat-font-weight, inherit)',
+              }}
+            >
+              <div className='h-10px' />
+              {installation && conversationContext?.conversation_id && (
+                <div className={rowWidthClass + ' min-w-0 px-8px'}>
+                  <ComfyInstallationTranscript
+                    key={installation.requestId}
+                    conversationId={conversationContext.conversation_id}
+                    snapshot={installation}
+                    showRequest={
+                      !list.some(
+                        (item) =>
+                          item.position === 'right' &&
+                          item.type === 'text' &&
+                          (installation.installationInput
+                            ? item.content.content.startsWith(installation.installationInput)
+                            : true)
+                      )
+                    }
+                  />
+                </div>
+              )}
+              {timeline.turns.map((turn, index) => (
+                <MessageTurn
+                  key={`${conversationContext?.conversation_id}:${turn[0].id}`}
+                  items={index === timeline.tailTurn && currentTail ? turn.with(timeline.tailIndex, currentTail) : turn}
+                  installation={Boolean(installation)}
+                  media={media}
+                  isProcessing={isProcessing && index === timeline.turns.length - 1}
+                  highlightedMessageId={highlightedMessageId}
+                  rowWidthClass={rowWidthClass}
+                  lastMessageId={lastMessageId}
+                  forkAnchoredIds={forkAnchoredIds}
+                  managedRecovery={managedRecovery}
+                />
+              ))}
+              <div className='h-20px' />
+            </div>
+          </div>
+        </ImagePreviewContext.Provider>
+      </Image.PreviewGroup>
+
+      {showScrollButton && (
+        <>
+          {/* Gradient mask */}
+          <div className='absolute bottom-0 start-0 end-0 h-100px pointer-events-none' />
+          {/* Scroll button */}
+          <div className='absolute bottom-20px left-50% transform -translate-x-50% z-100'>
+            <div
+              className='flex items-center justify-center w-40px h-40px rd-full bg-base shadow-lg cursor-pointer hover:bg-1 transition-all hover:scale-110 border-1 border-solid border-3'
+              onClick={handleScrollButtonClick}
+              title={t('messages.scrollToBottom')}
+              style={{ lineHeight: 0 }}
+            >
+              <Down theme='filled' size='20' fill={iconColors.secondary} style={{ display: 'block' }} />
+            </div>
+          </div>
+        </>
+      )}
+
+      <SelectionReplyButton messages={list} />
+
+      <MessageAnchorRail />
+    </div>
+  );
+};
+
+type MessageTurnProps = {
+  items: IProcessedItem[];
+  media: ReturnType<typeof collectMedia>;
+  installation: boolean;
+  isProcessing: boolean;
+  highlightedMessageId?: string;
+  rowWidthClass: string;
+  lastMessageId?: string;
+  forkAnchoredIds: ReadonlySet<string>;
+  managedRecovery?: { tipId: string; action: ManagedRecoveryAction };
+};
+
+const MessageTurn = React.memo(function MessageTurn({
+  items,
+  media,
+  installation,
+  isProcessing,
+  highlightedMessageId,
+  rowWidthClass,
+  lastMessageId,
+  forkAnchoredIds,
+  managedRecovery,
+}: MessageTurnProps) {
+  const { t } = useTranslation();
+  const conversationContext = useConversationContextSafe();
+  const creationRequest = conversationContext?.creationRequest;
+  const {
+    h3ResultGroups,
+    h3KnownJobs,
+    creationResultGroups,
+    comfyResultGroups,
+    comfyGenerationGroups,
+    cloudVideoGroups,
+    generatedImageGroups,
+    generatedImages,
+  } = media;
+  // Copy every text segment of this turn together, withholding the active turn's row until it finishes.
+  const { copyRowIds: aiCopyRowTextIds, turnTextsById: aiTurnTextsById } = useMemo(
+    () => collectAiCopyRows(items as TurnCopyItem[], isProcessing),
+    [items, isProcessing]
+  );
+
   const renderItem = (item: IProcessedItem, results?: React.ReactNode) => {
     const highlighted = matchesTargetMessage(item, highlightedMessageId);
     if ('type' in item && item.type === 'artifact') {
@@ -770,6 +950,8 @@ const MessageList: React.FC<{
       );
     }
     if ('type' in item && ['file_summary', 'tool_summary'].includes(item.type)) {
+      const toolCount =
+        creationRequest && item.type === 'tool_summary' ? summarizeToolMessages(item.messages).tools.length : 0;
       return (
         <div
           key={item.id}
@@ -786,10 +968,10 @@ const MessageList: React.FC<{
               <MessageFileChanges diffsChanges={item.diffs} />
             ))}
           {item.type === 'tool_summary' &&
-            (creationRequest && summarizeToolMessages(item.messages).tools.length > 0 ? (
+            (toolCount > 0 ? (
               <CollapsibleNoise
                 label={t('conversation.noiseCollapse.toolSteps', {
-                  count: summarizeToolMessages(item.messages).tools.length,
+                  count: toolCount,
                 })}
                 forceOpen={hasRunningToolMessages(item.messages)}
               >
@@ -802,13 +984,11 @@ const MessageList: React.FC<{
       );
     }
     const original = item as TMessage;
-    const message =
-      original.type === 'text' && original.position === 'left'
-        ? {
-            ...original,
-            content: { ...original.content, content: stripH3PlayerMarkup(original.content.content, h3KnownJobs) },
-          }
-        : original;
+    let message = original;
+    if (original.type === 'text' && original.position === 'left') {
+      const content = stripH3PlayerMarkup(original.content.content, h3KnownJobs);
+      if (content !== original.content.content) message = { ...original, content: { ...original.content, content } };
+    }
     // User messages keep their own copy row; AI text only shows it at the turn end.
     const showCopyRow = message.position !== 'left' || message.type !== 'text' || aiCopyRowTextIds.has(message.id);
     return (
@@ -828,7 +1008,7 @@ const MessageList: React.FC<{
     );
   };
 
-  const renderTurn = (item: IProcessedItem, index: number) => {
+  const renderRow = (item: IProcessedItem, index: number) => {
     const id = item.id;
     const conversationId = conversationContext?.conversation_id;
     const hasMedia =
@@ -876,96 +1056,9 @@ const MessageList: React.FC<{
     );
   };
 
-  if (processedList.length === 0 && isMessageListLoading && !installation) {
-    return <MessageListSkeleton rowWidthClass={rowWidthClass} />;
-  }
-
-  if (processedList.length === 0 && emptySlot && !installation) {
-    return <div className='relative flex-1 h-full flex items-center justify-center'>{emptySlot}</div>;
-  }
-
   return (
-    <div className='relative flex-1 h-full'>
-      {/* Use PreviewGroup to wrap all messages for cross-message image preview */}
-      <Image.PreviewGroup actionsLayout={['zoomIn', 'zoomOut', 'originalSize', 'rotateLeft', 'rotateRight']}>
-        <ImagePreviewContext.Provider value={{ inPreviewGroup: true }}>
-          <div
-            ref={setScrollerRef}
-            data-testid='message-list-scroller'
-            // Break out of the parent's 20px horizontal padding so the scrollbar hugs the
-            // window edge, while re-applying that padding inside to keep message content inset.
-            className='flex-1 h-full overflow-y-auto pb-10px box-border -mx-20px px-20px'
-            style={{ overflowAnchor: 'none' }}
-            onPointerDown={handlePointerDown}
-            onScroll={handleMessageListScroll}
-            onWheel={handleWheel}
-          >
-            <div
-              ref={setContentRef}
-              data-testid='message-list-content'
-              style={{
-                overflowAnchor: 'none',
-                fontFamily: 'var(--chat-font-family, inherit)',
-                fontWeight: 'var(--chat-font-weight, inherit)',
-              }}
-            >
-              <div className='h-10px' />
-              {installation && conversationContext?.conversation_id && (
-                <div className={rowWidthClass + ' min-w-0 px-8px'}>
-                  <ComfyInstallationTranscript
-                    key={installation.requestId}
-                    conversationId={conversationContext.conversation_id}
-                    snapshot={installation}
-                    showRequest={
-                      !list.some(
-                        (item) =>
-                          item.position === 'right' &&
-                          item.type === 'text' &&
-                          (installation.installationInput
-                            ? item.content.content.startsWith(installation.installationInput)
-                            : true)
-                      )
-                    }
-                  />
-                </div>
-              )}
-              {mediaTurns.map((turn) => (
-                <RenderedMediaProvider
-                  key={`${conversationContext?.conversation_id}:${turn[0].id}`}
-                  workspace={conversationContext?.workspace}
-                >
-                  {turn.map(renderTurn)}
-                </RenderedMediaProvider>
-              ))}
-              <div className='h-20px' />
-            </div>
-          </div>
-        </ImagePreviewContext.Provider>
-      </Image.PreviewGroup>
-
-      {showScrollButton && (
-        <>
-          {/* Gradient mask */}
-          <div className='absolute bottom-0 start-0 end-0 h-100px pointer-events-none' />
-          {/* Scroll button */}
-          <div className='absolute bottom-20px left-50% transform -translate-x-50% z-100'>
-            <div
-              className='flex items-center justify-center w-40px h-40px rd-full bg-base shadow-lg cursor-pointer hover:bg-1 transition-all hover:scale-110 border-1 border-solid border-3'
-              onClick={handleScrollButtonClick}
-              title={t('messages.scrollToBottom')}
-              style={{ lineHeight: 0 }}
-            >
-              <Down theme='filled' size='20' fill={iconColors.secondary} style={{ display: 'block' }} />
-            </div>
-          </div>
-        </>
-      )}
-
-      <SelectionReplyButton messages={list} />
-
-      <MessageAnchorRail />
-    </div>
+    <RenderedMediaProvider workspace={conversationContext?.workspace}>{items.map(renderRow)}</RenderedMediaProvider>
   );
-};
+});
 
 export default MessageList;

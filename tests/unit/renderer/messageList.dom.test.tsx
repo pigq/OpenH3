@@ -93,8 +93,9 @@ vi.mock('@/renderer/pages/conversation/runtime/useConversationRuntimeView', () =
   useConversationRuntimeView: () => ({ isProcessing: mockIsProcessing }),
 }));
 
+const artifacts = vi.hoisted(() => []);
 vi.mock('@/renderer/pages/conversation/Messages/artifacts', () => ({
-  useConversationArtifacts: () => [],
+  useConversationArtifacts: () => artifacts,
 }));
 
 vi.mock('@/renderer/pages/conversation/Messages/useAutoScroll', () => ({
@@ -111,18 +112,22 @@ vi.mock('@/renderer/pages/conversation/Messages/useAutoScroll', () => ({
   }),
 }));
 
+const renderText = vi.hoisted(() => vi.fn());
 vi.mock('@/renderer/pages/conversation/Messages/components/MessageText', () => ({
   default: ({
     message,
     showCopyRow,
+    turnTexts,
     generatedImagePaths,
     results,
   }: {
     message: IMessageText;
     showCopyRow?: boolean;
+    turnTexts?: string[];
     generatedImagePaths?: ReadonlyMap<string, string>;
     results?: React.ReactNode;
   }) => {
+    renderText(message.id, turnTexts);
     const renderedMedia = useRenderedMedia();
     return (
       <div
@@ -325,6 +330,7 @@ function ReplaceMessagesButton({ messages }: { messages: TMessage[] }): JSX.Elem
 describe('MessageList', () => {
   afterEach(() => resetH3JobsForTest());
   beforeEach(() => {
+    renderText.mockClear();
     imageRead.mockResolvedValue('data:image/png;base64,fixture');
     h3Get.mockReset();
     h3Events.mockClear();
@@ -340,6 +346,57 @@ describe('MessageList', () => {
       diff: 'diff',
     });
     useTeamPermissionMock.mockReturnValue(null);
+  });
+
+  it('reuses completed turns during streaming and copies the latest text even when timestamps reorder rows', () => {
+    const history = { ...createTextMessage(), id: 'history', created_at: 1 };
+    const prompt = { ...createTextMessage(), id: 'prompt', position: 'right' as const, created_at: 2 };
+    const first = { ...createTextMessage(), id: 'first', created_at: 3, content: { content: 'First' } };
+    const tool = { ...createAcpToolCall(), created_at: 4 };
+    const next = { ...prompt, id: 'next', created_at: 6 };
+    const tail = { ...createTextMessage(), id: 'tail', created_at: 5, content: { content: 'Part' } };
+    const write = createToolGroup([
+      {
+        call_id: 'write-1',
+        description: 'Write file',
+        name: 'WriteFile',
+        render_output_as_markdown: false,
+        result_display: { file_diff: 'diff --git a/file.ts b/file.ts\n-old\n+new', file_name: 'file.ts' },
+        status: 'Success',
+      },
+    ]);
+    const prefix = [history, write, prompt, first, tool, next];
+    const complete = { ...tail, content: { content: 'Part two' } };
+    render(
+      <Wrapper messages={[...prefix, tail]}>
+        <MessageList />
+        <ReplaceMessagesButton messages={[...prefix, complete]} />
+      </Wrapper>
+    );
+    renderText.mockClear();
+    fireEvent.click(screen.getByText('replace messages'));
+    expect(screen.getByTestId('msgtext-tail')).toHaveTextContent('Part two');
+    expect(renderText.mock.calls).toEqual([['tail', ['First', 'Part two']]]);
+    expect(parseDiffMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes a changed earlier tool and visibility while the last reply keeps the same id', () => {
+    const reply = { ...createTextMessage(), created_at: 3 };
+    const running = createAcpToolCall({ status: 'in_progress' });
+    const completed = createAcpToolCall({
+      content: [{ type: 'diff', path: '/workspace/file.ts', old_text: 'old', new_text: 'new' }],
+    });
+    render(
+      <Wrapper messages={[running, reply]}>
+        <MessageList />
+        <ReplaceMessagesButton messages={[completed, { ...reply, hidden: true }]} />
+      </Wrapper>
+    );
+    expect(screen.getByTestId('tool-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('msgtext-message-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('replace messages'));
+    expect(screen.getByTestId('acp-tool-call')).toBeInTheDocument();
+    expect(screen.queryByTestId('msgtext-message-1')).toBeNull();
   });
 
   it('provides the image path reported by the generation tool only to replies in that turn', () => {

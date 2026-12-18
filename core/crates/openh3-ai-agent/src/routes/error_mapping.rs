@@ -13,6 +13,7 @@ pub(crate) fn agent_error_to_api_error(err: AgentError) -> ApiError {
         AgentError::NotFound(message) => ApiError::NotFound(message),
         AgentError::Conflict(message) => ApiError::Conflict(message),
         AgentError::BadGateway(message) => ApiError::BadGateway(message),
+        AgentError::Managed(error) => ApiError::BadGateway(error.to_string()),
         AgentError::Timeout(message) => ApiError::Timeout(message),
         AgentError::RateLimited => ApiError::RateLimited,
         AgentError::ConversationArchived(message) => ApiError::ConversationArchived(message),

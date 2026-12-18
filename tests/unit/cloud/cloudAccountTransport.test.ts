@@ -20,6 +20,47 @@ afterEach(() => {
 });
 
 describe('native account transport', () => {
+  it.each([
+    ['desktop', 'automatic'],
+    ['browser', 'automatic'],
+    ['desktop', 'manual'],
+    ['browser', 'manual'],
+  ])('uses a bounded %s GET with the expected query for %s text catalog reads', async (transport, trigger) => {
+    const data = {
+      status: 'available',
+      models: [{ model_id: 'catalog-entry', evidence: 'x'.repeat(70000) }],
+      quote_semantics: 'observed_rules_not_frozen_final_charge',
+    };
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ success: true, data }));
+    const client = createCloudAccountClient(() => 33001, 'cap', fetcher);
+    vi.stubGlobal('fetch', fetcher);
+    vi.stubGlobal('document', { cookie: '' });
+    const desktop = transport === 'desktop';
+    const automatic = trigger === 'automatic';
+    vi.stubGlobal('window', {
+      location: { protocol: 'https:', host: 'web.example' },
+      ...(desktop ? { electronAPI: { cloudAccount: client } } : {}),
+    });
+    const result = await requestCloudAccount(
+      automatic ? { operation: 'models', input: { fresh: true } } : { operation: 'models' }
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      (desktop ? 'http://127.0.0.1:33001' : '') + '/api/cloud-account/models' + (automatic ? '?fresh=true' : ''),
+      expect.objectContaining({ method: 'GET', body: undefined, redirect: 'error' })
+    );
+    expect(result).toEqual({ success: true, data });
+  });
+  it('accepts only the exact freshness flag on the text catalog IPC operation', () => {
+    expect(cloudOperation({ operation: 'models', input: { fresh: true } })).toEqual({
+      method: 'GET',
+      path: 'models?fresh=true',
+    });
+    for (const input of [{ fresh: 'true' }, { fresh: false }, { fresh: true, owner: 'other' }, { url: '/models' }])
+      expect(cloudOperation({ operation: 'models', input })).toBeNull();
+    for (const operation of ['wallet', 'mediaModels', 'mediaModelsV2'])
+      expect(cloudOperation({ operation, input: { fresh: true } })).toBeNull();
+  });
   it('keeps validated v2 display prices through the desktop bridge and strips private price extensions', async () => {
     const model = { model_id: 'priced', display_name: 'Priced', kind: 'image', modes: ['text_to_image'] };
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
@@ -125,6 +166,9 @@ describe('native account transport', () => {
       model_settings: { 'gpt-4o': { supports_tools: false }, 'plain-id': { supports_tools: true } },
     } as unknown as IProvider;
     expect(hasSpecificModelCapability(official, 'gpt-4o', 'vision')).toBe(false);
+    const imageModel = { ...official, model_settings: { 'plain-id': { image_input: 'supported' as const } } };
+    expect(hasSpecificModelCapability(imageModel, 'plain-id', 'vision')).toBe(true);
+    expect(hasSpecificModelCapability(imageModel, 'unverified', 'vision')).toBe(false);
     expect(hasSpecificModelCapability(official, 'gpt-4o', 'function_calling')).toBe(false);
     expect(hasSpecificModelCapability(official, 'plain-id', 'function_calling')).toBe(true);
     expect(hasSpecificModelCapability(official, 'unverified', 'text')).toBe(false);

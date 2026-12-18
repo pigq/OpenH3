@@ -7,9 +7,8 @@ use aion_config::compat::OpenAiApiMode;
 use aion_config::config::{McpServerConfig, TransportType};
 use aion_types::message::ImageInputCapability;
 use openh3_api_types::{
-    AionrsBuildExtra, ForkSpec, ModelAudioInputCapability, ModelFileInputCapability, ModelImageInputCapability,
-    ModelOpenAiApiMode, ModelSettings, ModelVideoInputCapability, SessionMcpServer, SessionMcpTransport,
-    TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
+    AionrsBuildExtra, ForkSpec, ModelImageInputCapability, ModelOpenAiApiMode, ModelSettings, SessionMcpServer,
+    SessionMcpTransport, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
 };
 use openh3_common::ProviderWithModel;
 use openh3_db::IMcpServerRepository;
@@ -46,47 +45,22 @@ fn merge_skill_index_into_system_prompt(system_prompt: Option<String>, index: &s
     }
 }
 
-fn managed_binding_error(error: crate::managed::ProviderError) -> AgentError {
-    use crate::managed::ProviderError;
-
-    let error = match error {
-        ProviderError::Api { status, message } => {
-            // Only exact adapter-owned classifications may describe account state.
-            let message = match (status, message.as_str()) {
-                (400, "Managed account request invalid") => "Managed account request invalid",
-                (401, "Managed account authentication required") => "Managed account authentication required",
-                (403, "Managed model selection unavailable") => "Managed model selection unavailable",
-                (409, "Managed account binding changed") => "Managed account binding changed",
-                (500, "Managed account storage unavailable") => "Managed account storage unavailable",
-                (503, "Managed account gateway temporarily unavailable") => {
-                    "Managed account gateway temporarily unavailable"
-                }
-                _ => "Managed account request failed",
-            };
-            ProviderError::Api {
-                status,
-                message: message.into(),
-            }
-        }
-        ProviderError::Connection(message) if message == "Managed account invocation cancelled" => ProviderError::Api {
-            status: 409,
-            message: "Managed account binding changed".into(),
-        },
-        ProviderError::Connection(_) | ProviderError::Http(_) => ProviderError::Api {
-            status: 503,
-            message: "Managed account gateway temporarily unavailable".into(),
-        },
-        ProviderError::RateLimited { retry_after_ms, .. } => ProviderError::RateLimited {
-            retry_after_ms,
-            body: None,
-        },
-        ProviderError::Parse(_) => ProviderError::Parse("Managed account response invalid".into()),
-        ProviderError::PromptTooLong(_) => {
-            ProviderError::PromptTooLong("Managed request exceeds provider limit".into())
-        }
-        ProviderError::ManagedInsufficientBalance => ProviderError::ManagedInsufficientBalance,
-    };
-    AgentError::bad_gateway(error.to_string())
+fn provider_session(
+    session_directory: &Path,
+    workspace: &str,
+    conversation_id: &str,
+    fork: Option<&ForkSpec>,
+    managed: bool,
+) -> Result<Option<Session>, AgentError> {
+    let mut session = resolve_build_session(session_directory, workspace, conversation_id, fork)?;
+    // Managed projections must see the untouched checkpoint. Only legacy
+    // custom providers continue to repair incomplete historical calls.
+    if let Some(session) = &mut session
+        && !managed
+    {
+        sanitize_session_messages(&mut session.messages);
+    }
+    Ok(session)
 }
 
 pub(super) async fn build(
@@ -108,6 +82,9 @@ pub(super) async fn build(
         _ => None,
     };
     let mut overrides = build_context.config;
+    // Preserve the reference-only contract even if the media server fails
+    // to resolve locally and is omitted from the final MCP configuration.
+    let creation_references = crate::managed::creation_snapshot(&overrides.session_mcp_servers);
     let resolved_skills = overrides.skills.clone();
 
     // Merge preset assistant rules into system_prompt (used as custom_prompt
@@ -201,7 +178,7 @@ pub(super) async fn build(
     }
 
     let provider_id = &model.provider_id;
-    let row = deps
+    let mut row = deps
         .provider_repo
         .find_by_id(&ctx.user_id, provider_id)
         .await
@@ -223,43 +200,74 @@ pub(super) async fn build(
         .unwrap_or(&model.model)
         .to_owned();
 
-    let model_overrides = resolve_model_compat_overrides(&model_id, &row.model_settings)?;
+    // An old managed settings document is only a hint. The resolver can
+    // replace it from the verified account catalog before admission.
+    let mut model_overrides = if managed {
+        resolve_model_compat_overrides(&model_id, &row.model_settings).unwrap_or_default()
+    } else {
+        resolve_model_compat_overrides(&model_id, &row.model_settings)?
+    };
     let managed_provider = if managed {
-        let models: Vec<String> =
-            serde_json::from_str(&row.models).map_err(|_| AgentError::bad_request("Invalid managed model catalog"))?;
-        let enabled: HashMap<String, bool> = row
-            .model_enabled
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|_| AgentError::bad_request("Invalid managed model permissions"))?
-            .unwrap_or_default();
-        if row.managed_by.as_deref() != Some("cloud_account")
-            || model.use_model.is_some()
-            || !row.enabled
-            || !models.contains(&model_id)
-            || enabled.get(&model_id) == Some(&false)
-        {
+        if row.managed_by.as_deref() != Some("cloud_account") || model.use_model.is_some() || !row.enabled {
             return Err(AgentError::bad_request("Managed model selection is unavailable"));
         }
-        let mode = model_overrides
-            .openai_api_mode
-            .ok_or_else(|| AgentError::bad_request("Managed model protocol is unverified"))?;
         let resolver = deps
             .managed_credentials
             .clone()
             .ok_or_else(|| AgentError::bad_request("Managed account resolver unavailable"))?;
-        Some(
-            crate::services::managed::ManagedProvider::bind(
-                resolver,
-                ctx.user_id.clone(),
-                provider_id.clone(),
-                model_id.clone(),
-                mode,
-            )
-            .await
-            .map_err(managed_binding_error)?,
+        let previous = model_overrides.openai_api_mode;
+        let authoritative = resolver.authoritative_catalog();
+        let provider = crate::managed::ManagedProvider::bind_selected(
+            resolver,
+            ctx.user_id.clone(),
+            provider_id.clone(),
+            model_id.clone(),
+            previous,
+            creation_references,
         )
+        .await
+        .map_err(|error| match error {
+            crate::managed::ProviderError::Parse(ref message) if message == "Managed model protocol is unverified" => {
+                AgentError::bad_request("Managed model protocol is unverified")
+            }
+            _ => crate::managed::diagnostic::binding_error(error, &model_id, previous),
+        })?;
+        if authoritative {
+            // The verified account observation already includes persisted
+            // admission. A second DB read could observe a newer publication
+            // and reject a valid change. The turn reservation rechecks both.
+            model_overrides.openai_api_mode = Some(provider.selected().mode);
+        } else {
+            // Older adapters do not attest to admission of the stored row.
+            row = deps
+                .provider_repo
+                .find_by_id(&ctx.user_id, provider_id)
+                .await
+                .map_err(|_| AgentError::internal("Failed to check managed provider config"))?
+                .ok_or_else(|| AgentError::bad_request("Managed model selection is unavailable"))?;
+            let models: Vec<String> = serde_json::from_str(&row.models)
+                .map_err(|_| AgentError::bad_request("Invalid managed model catalog"))?;
+            let enabled: HashMap<String, bool> = row
+                .model_enabled
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| AgentError::bad_request("Invalid managed model permissions"))?
+                .unwrap_or_default();
+            if row.managed_by.as_deref() != Some("cloud_account")
+                || !row.enabled
+                || !models.contains(&model_id)
+                || enabled.get(&model_id) == Some(&false)
+                || provider.revoked()
+            {
+                return Err(AgentError::bad_request("Managed model selection is unavailable"));
+            }
+            model_overrides = resolve_model_compat_overrides(&model_id, &row.model_settings)?;
+            if model_overrides.openai_api_mode != Some(provider.selected().mode) {
+                return Err(AgentError::bad_request("Managed model protocol is unverified"));
+            }
+        }
+        Some(provider)
     } else {
         None
     };
@@ -274,9 +282,6 @@ pub(super) async fn build(
             Some("http://127.0.0.1:1".into()),
             AionrsCompatOverrides {
                 openai_api_mode: model_overrides.openai_api_mode,
-                audio_input: model_overrides.audio_input,
-                file_input: model_overrides.file_input,
-                video_input: model_overrides.video_input,
                 ..Default::default()
             },
         )
@@ -291,7 +296,6 @@ pub(super) async fn build(
         )
     };
     compat_overrides.image_input = model_overrides.image_input;
-    compat_overrides.audio_input = if managed { model_overrides.audio_input } else { None };
 
     if provider == "openai" {
         info!(
@@ -314,11 +318,12 @@ pub(super) async fn build(
 
     let session_directory = deps.data_dir.join("aionrs-sessions");
 
-    let resume_session = resolve_build_session(
+    let resume_session = provider_session(
         &session_directory,
         &ctx.workspace,
         &ctx.conversation_id,
         overrides.fork.as_ref(),
+        managed,
     )?;
 
     let source_owner = ctx.user_id.clone();
@@ -405,7 +410,7 @@ pub(super) async fn build(
             // Another builder won the create race. Reload the persisted state
             // and construct a resumed engine so the successful retry retains
             // the same session id and future turns remain durable.
-            let persisted = resolve_build_session(&config.session_directory, &workspace, &conversation_id, None)?
+            let persisted = provider_session(&config.session_directory, &workspace, &conversation_id, None, managed)?
                 .ok_or_else(|| AgentError::internal("Aionrs session disappeared after a create race"))?;
             AionrsAgentManager::new_with_approvals(
                 conversation_id,
@@ -440,11 +445,8 @@ pub(super) async fn build(
 /// legacy in-workspace layout) → a fork materialized from `extra.fork` (first
 /// open of a forked conversation) → none (fresh session).
 ///
-/// Loaded histories are sanitized: orphaned assistant tool-calls left behind
-/// when the user pressed Stop mid-stream are dropped, because strict
-/// providers (Ollama-style, some OpenAI-compatible proxies) reject replayed
-/// assistants with `tool_calls != null` and `content == null` when no
-/// matching tool_result follows. See ELECTRON-1HV / ELECTRON-1J6.
+/// Leave recovered calls and results intact until the host selects its
+/// provider-specific validation policy.
 fn resolve_build_session(
     session_directory: &Path,
     workspace: &str,
@@ -453,13 +455,11 @@ fn resolve_build_session(
 ) -> Result<Option<Session>, AgentError> {
     let session_mgr = SessionManager::new(session_directory.to_path_buf(), 100);
     match session_mgr.load(conversation_id) {
-        Ok(mut session) => {
-            let dropped = sanitize_session_messages(&mut session.messages);
+        Ok(session) => {
             info!(
                 conversation_id = %conversation_id,
                 session_id = %session.id,
                 message_count = session.messages.len(),
-                sanitized_dropped = dropped,
                 "Loaded existing aionrs session for resume"
             );
             return Ok(Some(session));
@@ -479,13 +479,11 @@ fn resolve_build_session(
     let legacy_dir = Path::new(workspace).join(".aionrs/sessions");
     let legacy_mgr = SessionManager::new(legacy_dir.clone(), 100);
     match legacy_mgr.load(conversation_id) {
-        Ok(mut session) => {
-            let dropped = sanitize_session_messages(&mut session.messages);
+        Ok(session) => {
             info!(
                 conversation_id = %conversation_id,
                 session_id = %session.id,
                 message_count = session.messages.len(),
-                sanitized_dropped = dropped,
                 "Loaded legacy aionrs session from workspace"
             );
             return Ok(Some(session));
@@ -532,7 +530,7 @@ fn resolve_build_session(
             Some(anchor) => ForkBoundary::AtTurn(anchor),
             None => ForkBoundary::Head,
         };
-        let mut session = session_mgr
+        let session = session_mgr
             .fork_from(&parent, Some(conversation_id), boundary)
             .map_err(|error| {
                 warn!(
@@ -544,13 +542,11 @@ fn resolve_build_session(
                 );
                 AgentError::bad_request(format!("Cannot fork the parent session: {error}"))
             })?;
-        let dropped = sanitize_session_messages(&mut session.messages);
         info!(
             conversation_id = %conversation_id,
             parent_session_id = %fork.parent_session_id,
             last_turn_id = fork.last_turn_id.as_deref().unwrap_or("HEAD"),
             message_count = session.messages.len(),
-            sanitized_dropped = dropped,
             "Materialized aionrs fork session from parent"
         );
         return Ok(Some(session));
@@ -796,9 +792,6 @@ fn rewrite_openai_api_url(url: &str, mode: OpenAiApiMode) -> Option<String> {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ModelCompatOverrides {
     pub(crate) image_input: Option<ImageInputCapability>,
-    pub(crate) audio_input: Option<ModelAudioInputCapability>,
-    pub(crate) file_input: Option<ModelFileInputCapability>,
-    pub(crate) video_input: Option<ModelVideoInputCapability>,
     pub(crate) openai_api_mode: Option<OpenAiApiMode>,
 }
 
@@ -818,9 +811,6 @@ pub(crate) fn resolve_model_compat_overrides(
             ModelImageInputCapability::Supported => ImageInputCapability::Supported,
             ModelImageInputCapability::Unsupported => ImageInputCapability::Unsupported,
         }),
-        audio_input: settings.audio_input,
-        file_input: settings.file_input,
-        video_input: settings.video_input,
         openai_api_mode: settings.openai_api_mode.map(|value| match value {
             ModelOpenAiApiMode::ChatCompletions => OpenAiApiMode::ChatCompletions,
             ModelOpenAiApiMode::Responses => OpenAiApiMode::Responses,

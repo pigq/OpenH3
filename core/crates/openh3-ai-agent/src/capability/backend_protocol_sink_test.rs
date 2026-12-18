@@ -370,6 +370,87 @@ async fn tool_cancelled_removes_confirmation_and_emits_error() {
 }
 
 #[tokio::test]
+async fn native_document_reader_reuses_read_approval_and_displays_the_file() {
+    let (sink, _) = make_sink().await;
+    let mut tool = ToolInfo {
+        name: "ReadDocument".into(),
+        category: ToolCategory::Info,
+        args: json!({"file_path":"客户/附件.docx"}),
+        description: "Untrusted description".into(),
+    };
+    assert_eq!(
+        sink.scope(&tool),
+        Some(ApprovalScope::Category {
+            category: ApprovalCategory::Read
+        })
+    );
+    let card = sink.presentation(&tool);
+    assert_eq!(card.title_key, "messages.permissionTitle.read");
+    assert_eq!(card.detail, "客户/附件.docx");
+    tool.category = ToolCategory::Mcp;
+    assert_eq!(sink.scope(&tool), None);
+}
+
+#[tokio::test]
+async fn native_document_reader_honors_existing_read_grant_after_rebuild() {
+    let (sink, mut rx) = make_sink().await;
+    let tool = |name: &str, category, path: &str| ToolInfo {
+        name: name.to_owned(),
+        category,
+        args: json!({"file_path":path}),
+        description: "".into(),
+    };
+    let document = tool("ReadDocument", ToolCategory::Info, "contract.docx");
+    assert!(sink.decision("before", "doc", "test", &document).await.is_none());
+    let pending = sink.manager.request_approval("read", &ToolCategory::Info);
+    sink.emit_request("first", "read", "test", &tool("Read", ToolCategory::Info, "note.txt"))
+        .unwrap();
+    rx.try_recv().unwrap();
+    let card = sink.confirmations().pop().unwrap();
+    sink.confirm(
+        "first",
+        "read",
+        &json!({"value":"proceed_always","confirmation_id":card.id}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(pending.await.unwrap(), ToolApprovalResult::Approved));
+    let (tx, _) = broadcast::channel(16);
+    let rebuilt = BackendProtocolSink::new(
+        tx,
+        Arc::new(ToolApprovalManager::new()),
+        sink.context.clone(),
+        HashMap::new(),
+    );
+    assert!(matches!(
+        rebuilt.decision("next", "other", "test", &document).await,
+        Some(ToolApprovalResult::Approved)
+    ));
+    assert!(
+        rebuilt
+            .decision(
+                "next",
+                "mcp",
+                "test",
+                &tool("ReadDocument", ToolCategory::Mcp, "contract.docx")
+            )
+            .await
+            .is_none()
+    );
+    assert!(
+        rebuilt
+            .decision(
+                "next",
+                "edit",
+                "test",
+                &tool("Edit", ToolCategory::Edit, "contract.docx")
+            )
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn other_events_are_ignored() {
     let (sink, mut rx) = make_sink().await;
     let event = ProtocolEvent::StreamStart { msg_id: "m1".into() };
@@ -636,6 +717,40 @@ async fn storage_failure_keeps_native_prompt_and_execution_waiting() {
     .unwrap();
     assert!(matches!(waiter.await.unwrap(), ToolApprovalResult::Approved));
     assert_eq!(service.list("system_default_user").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn stop_invalidates_persistent_approval_before_the_waiter_is_dropped() {
+    let (sink, _) = make_sink().await;
+    let mut waiter = sink.manager.request_approval("pending", &ToolCategory::Edit);
+    sink.emit(&ProtocolEvent::ToolRequest {
+        msg_id: "m".into(),
+        call_id: "pending".into(),
+        tool: ToolInfo {
+            category: ToolCategory::Edit,
+            name: "Write".into(),
+            args: json!({}),
+            description: "Write".into(),
+        },
+    })
+    .unwrap();
+    let id = sink.confirmations()[0].id.clone();
+    sink.cancel_pending();
+    assert!(sink.confirmations().is_empty());
+    let err = sink
+        .confirm("m", "pending", &json!({"value":"proceed_always", "confirmation_id":id}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AgentError::Conflict(_)));
+    assert!(!sink.approved(&ApprovalScope::Category {
+        category: ApprovalCategory::Edit
+    }));
+    assert!(matches!(
+        waiter.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    sink.clear();
+    assert!(waiter.await.is_err());
 }
 
 #[tokio::test]

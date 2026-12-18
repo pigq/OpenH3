@@ -6,6 +6,7 @@ const f = vi.hoisted(() => ({
   providers: [] as IProvider[],
   scope: 'a:1',
   connected: true,
+  catalogFailed: false,
   refreshCatalog: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -15,6 +16,7 @@ vi.mock('@/renderer/hooks/agent/useModelProviderList', () => ({ useProvidersQuer
 vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/Provider', () => ({
   useOptionalCloudAccount: () => ({
     scope: f.scope,
+    catalogFailed: f.catalogFailed,
     session: { state: f.connected ? 'connected' : 'disconnected' },
     refreshCatalog: f.refreshCatalog,
   }),
@@ -47,6 +49,7 @@ beforeEach(() => {
   f.providers = [official, byok];
   f.connected = true;
   f.scope = 'a:1';
+  f.catalogFailed = false;
 });
 afterEach(cleanup);
 it('offers a unique tool-less official model through the actual Guid selector and keeps disabled rows out', async () => {
@@ -107,7 +110,7 @@ it('fences disabled official and same-account generation changes without mutatin
   rerender();
   expect(result.current.current_model?.use_model).toBe('own-model');
 });
-it('requires reselection when the same official model changes actual protocol', async () => {
+it('follows a verified protocol change in either direction for the same official model and grant', async () => {
   const { result, rerender } = renderHook(() => useGuidModelSelection());
   await act(() => result.current.setCurrentModel({ ...official, use_model: 'plain' }));
   f.providers = [
@@ -115,9 +118,32 @@ it('requires reselection when the same official model changes actual protocol', 
     byok,
   ];
   rerender();
-  expect(result.current.current_model).toBeUndefined();
+  expect(result.current.current_model).toMatchObject({
+    id: 'official',
+    use_model: 'plain',
+    model_settings: { plain: { openai_api_mode: 'chat_completions' } },
+  });
   f.providers = [official, byok];
   rerender();
+  expect(result.current.current_model).toMatchObject({
+    id: 'official',
+    use_model: 'plain',
+    model_settings: { plain: { openai_api_mode: 'responses' } },
+  });
+});
+it('blocks a failed directory without losing the choice, then waits for verified admission', async () => {
+  const { result, rerender } = renderHook(() => useGuidModelSelection());
+  await act(() => result.current.setCurrentModel({ ...official, use_model: 'plain' }));
+  f.catalogFailed = true;
+  rerender();
+  expect(result.current.current_model).toBeUndefined();
+  expect(result.current.modelList.map((p) => p.id)).toEqual(['byok']);
+  f.catalogFailed = false;
+  rerender();
+  expect(result.current.current_model?.id).toBe('official');
+  f.providers = [{ ...official, model_settings: {} }, byok];
+  rerender();
+  expect(result.current.modelList.map((p) => p.id)).toEqual(['byok']);
   expect(result.current.current_model).toBeUndefined();
 });
 it('rejects automatic assistant defaults for official models and keeps withdrawal blocked until a user chooses', async () => {

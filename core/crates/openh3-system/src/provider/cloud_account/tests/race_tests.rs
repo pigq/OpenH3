@@ -42,20 +42,12 @@ impl ICloudAccountRepository for RepositoryBarrier {
         self.pause(CATALOG).await;
         self.inner.replace_catalog(p).await
     }
-    async fn model_tools(
-        &self,
-        p: openh3_db::SaveCloudCatalog<'_>,
-        model: &str,
-        protocol: &str,
-    ) -> std::result::Result<Option<bool>, DbError> {
-        self.inner.model_tools(p, model, protocol).await
-    }
     async fn model_capabilities(
         &self,
         p: openh3_db::SaveCloudCatalog<'_>,
         model: &str,
         protocol: &str,
-    ) -> std::result::Result<Option<openh3_db::CloudAccountModelCapabilities>, DbError> {
+    ) -> std::result::Result<Option<openh3_db::CloudModelCapabilities>, DbError> {
         self.inner.model_capabilities(p, model, protocol).await
     }
     async fn load(&self, owner: &str, issuer: &str) -> std::result::Result<Option<CloudAccountRow>, DbError> {
@@ -100,6 +92,63 @@ impl ICloudAccountRepository for RepositoryBarrier {
     async fn save_active(&self, p: SaveCloudAccount<'_>) -> std::result::Result<(), DbError> {
         self.inner.save_active(p).await
     }
+}
+
+#[tokio::test]
+async fn delayed_pending_catalog_read_cannot_evict_a_verified_replacement() {
+    let server = MockServer::start().await;
+    let (_db, repo, svc, owner) = fixture_with_barrier(server.uri(), 0).await;
+    for (route, value) in [
+        ("capabilities", capabilities()),
+        ("login", pending()),
+        ("revoke", json!({"state":"revoked"})),
+    ] {
+        Mock::given(path(format!("/api/openh3/{route}")))
+            .respond_with(ok(value))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/api/openh3/activate"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        svc.login(&owner, login()).await.unwrap_err(),
+        CloudAccountError::Transport
+    );
+    repo.armed.store(LOAD_SNAPSHOT, Ordering::SeqCst);
+    let pending_read = tokio::spawn({
+        let svc = svc.clone();
+        let owner = owner.clone();
+        async move { svc.fresh_models(&owner).await }
+    });
+    repo.wait().await;
+    svc.logout(&owner).await.unwrap();
+    Mock::given(path("/api/openh3/activate"))
+        .respond_with(ok(active()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    svc.login(&owner, login()).await.unwrap();
+    let replacement = svc.read(&owner).await.unwrap().unwrap();
+    Mock::given(path("/api/openh3/models"))
+        .respond_with(ok(super::billing_tests::catalog(vec![super::billing_tests::model(
+            "chat",
+            "Responses",
+        )])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    svc.fresh_models(&owner).await.unwrap();
+    repo.release.notify_one();
+    assert_eq!(pending_read.await.unwrap().unwrap_err(), CloudAccountError::Conflict);
+    assert_eq!(
+        svc.authorize_pinned_model(&owner, &replacement.provider_id, "chat", "Responses")
+            .await,
+        Ok(true),
+    );
 }
 
 #[tokio::test]
@@ -270,6 +319,15 @@ async fn failed_durable_invalidation_keeps_the_original_lifetime_cancelled() {
     svc.login(&owner, login()).await.unwrap();
     let stored = svc.read(&owner).await.unwrap().unwrap();
     let provider = stored.provider_id.clone();
+    Mock::given(path("/api/openh3/models"))
+        .respond_with(ok(super::billing_tests::catalog(vec![super::billing_tests::model(
+            "chat",
+            "ChatCompletions",
+        )])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    svc.models(&owner).await.unwrap();
     let mut lifetime = svc.inference_lifetime(&owner, &provider).await.unwrap();
     repo.armed.store(INVALIDATE_STORAGE, Ordering::SeqCst);
     let caller = tokio::spawn({
@@ -298,6 +356,11 @@ async fn failed_durable_invalidation_keeps_the_original_lifetime_cancelled() {
     assert!(
         *svc.inference_lifetime(&owner, &provider).await.unwrap().borrow(),
         "failed persistence must not admit the old grant again"
+    );
+    assert_eq!(svc.fresh_models(&owner).await, Err(CloudAccountError::Authentication));
+    assert_eq!(
+        svc.authorize_current_tools(&owner, &provider, "chat").await,
+        Err(CloudAccountError::Authentication)
     );
 }
 

@@ -4931,7 +4931,7 @@ pub(crate) fn agent_error_top_level_code(error: &AgentError) -> &'static str {
         AgentError::Forbidden(_) => "FORBIDDEN",
         AgentError::NotFound(_) => "NOT_FOUND",
         AgentError::Conflict(_) => "CONFLICT",
-        AgentError::BadGateway(_) | AgentError::Acp(_) => "BAD_GATEWAY",
+        AgentError::BadGateway(_) | AgentError::Acp(_) | AgentError::Managed(_) => "BAD_GATEWAY",
         AgentError::Timeout(_) => "TIMEOUT",
         AgentError::RateLimited => "RATE_LIMITED",
         AgentError::ConversationArchived(_) => "CONVERSATION_ARCHIVED",

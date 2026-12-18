@@ -476,6 +476,33 @@ mod tests {
     }
 
     #[test]
+    fn managed_attachment_validation_handles_padding_across_buffer_boundaries() {
+        let full = "AAAA".repeat(1024);
+        assert!(valid_base64(&full));
+        assert!(valid_base64(&format!("{full}AA==")));
+        assert!(!valid_base64(&format!("{full}A")));
+        assert!(!valid_base64(&format!("{}AA==AAAA", &full[4..])));
+    }
+
+    #[test]
+    fn managed_chat_omits_vendor_thinking_during_compaction() {
+        let compat = ProviderCompat::openai_defaults();
+        for thinking in [
+            ThinkingConfig::Disabled,
+            ThinkingConfig::Enabled { budget_tokens: 1024 },
+        ] {
+            let mut request = test_request(vec![], Some(thinking));
+            request.reasoning_effort = Some("high".into());
+            let (managed, _) = project_managed(&request, &compat).unwrap();
+            assert!(managed.get("thinking").is_none());
+            assert_eq!(managed["reasoning_effort"], "high");
+            assert!(managed.get("messages").is_some());
+            let custom = OpenAiProjector::project(&request, &compat).unwrap();
+            assert!(custom.get("thinking").is_some());
+        }
+    }
+
+    #[test]
     fn test_openai_projector_emits_enabled_thinking_when_requested() {
         let request = test_request(vec![], Some(ThinkingConfig::Enabled { budget_tokens: 16_000 }));
 

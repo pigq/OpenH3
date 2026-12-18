@@ -30,6 +30,10 @@ pub struct ContextState {
     /// Best-known token occupancy for the next provider request.
     #[serde(default)]
     pub context_usage: u64,
+    /// Last projected schema contribution, used only for changes to a dynamic
+    /// tool set. Older sessions take the next request as their baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_tokens: Option<u64>,
     /// Whether `context_usage` is provider-reported or locally projected.
     #[serde(default)]
     pub source: ContextUsageSource,
@@ -45,6 +49,23 @@ pub struct ContextState {
 }
 
 impl ContextState {
+    pub(crate) fn update_tool_estimate(&mut self, next: u64) {
+        if let Some(previous) = self.tool_tokens.replace(next)
+            && previous != next
+        {
+            // Preserve the provider's history measurement. Never remove more
+            // than the measured total when an estimate overstates the schema.
+            let total = if next > previous {
+                self.context_usage.saturating_add(next - previous)
+            } else if self.context_usage >= previous {
+                self.context_usage - (previous - next)
+            } else {
+                self.context_usage
+            };
+            self.replace_with_local_estimate(total);
+        }
+    }
+
     pub(crate) fn replace_with_provider_usage(&mut self, context_usage: u64) {
         self.context_usage = context_usage;
         self.source = ContextUsageSource::ProviderExact;
@@ -86,6 +107,7 @@ impl Default for ContextState {
         Self {
             schema_version: CONTEXT_STATE_SCHEMA_VERSION,
             context_usage: 0,
+            tool_tokens: None,
             source: ContextUsageSource::LocalProjected,
             compact_count: 0,
             microcompact_count: 0,

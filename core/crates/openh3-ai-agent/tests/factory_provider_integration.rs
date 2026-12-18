@@ -383,66 +383,110 @@ async fn managed_factory_preserves_binding_failure_classification_without_resolv
     let dir = tempfile::tempdir().unwrap();
     let payload = "synthetic-secret-token https://private.invalid/account";
     for fail_binding in [true, false] {
+        use openh3_api_types::AgentErrorCode::*;
         let mut cases = vec![
             (
                 ProviderError::Connection(payload.into()),
-                "API error 503: Managed account gateway temporarily unavailable".to_owned(),
+                UserLlmProviderNetworkError,
+                "network",
             ),
             (
                 ProviderError::Parse(payload.into()),
-                "SSE parse error: Managed account response invalid".to_owned(),
+                UserLlmProviderConfigError,
+                "invalid",
             ),
             (
                 ProviderError::Connection("Managed account invocation cancelled".into()),
-                "API error 409: Managed account binding changed".to_owned(),
+                UserLlmProviderAuthFailed,
+                "cancelled",
             ),
             (
                 ProviderError::PromptTooLong(payload.into()),
-                "Prompt too long: Managed request exceeds provider limit".to_owned(),
+                UserLlmProviderContextTooLarge,
+                "context_limit",
             ),
             (
                 ProviderError::RateLimited {
                     retry_after_ms: 7001,
                     body: Some(payload.into()),
                 },
-                "Rate limited, retry after 7001ms".to_owned(),
+                UserLlmProviderRateLimited,
+                "rate_limited",
             ),
             (
                 ProviderError::ManagedInsufficientBalance,
-                "Cloud account balance is insufficient".to_owned(),
+                CloudAccountInsufficientBalance,
+                "balance",
+            ),
+            (
+                ProviderError::ManagedHistoryIncompatible,
+                UserLlmProviderInvalidRequest,
+                "history_incompatible",
             ),
         ];
-        for (status, message) in [
-            (401, "Managed account authentication required"),
-            (403, "Managed model selection unavailable"),
-            (409, "Managed account binding changed"),
-            (500, "Managed account storage unavailable"),
-            (503, "Managed account gateway temporarily unavailable"),
-            (400, "Managed account request invalid"),
+        for (status, message, code, reason) in [
+            (
+                401,
+                "Managed account authentication required",
+                UserLlmProviderAuthFailed,
+                "login_required",
+            ),
+            (
+                403,
+                "Managed model selection unavailable",
+                UserLlmProviderModelNotFound,
+                "model_unavailable",
+            ),
+            (
+                409,
+                "Managed account binding changed",
+                UserLlmProviderAuthFailed,
+                "login_required",
+            ),
+            (
+                500,
+                "Managed account storage unavailable",
+                AionuiInternalError,
+                "storage",
+            ),
+            (
+                503,
+                "Managed account gateway temporarily unavailable",
+                UserLlmProviderGatewayError,
+                "gateway",
+            ),
+            (
+                400,
+                "Managed account request invalid",
+                UserLlmProviderInvalidRequest,
+                "invalid",
+            ),
         ] {
             cases.push((
                 ProviderError::Api {
                     status,
                     message: message.into(),
                 },
-                format!("API error {status}: {message}"),
+                code,
+                reason,
             ));
+        }
+        for status in [400, 401, 403, 409, 500, 502, 503] {
+            let (code, reason) = match status {
+                401 | 403 => (UserLlmProviderPermissionDenied, "permission_denied"),
+                500.. => (UserLlmProviderGatewayError, "gateway"),
+                _ => (UserLlmProviderInvalidRequest, "invalid"),
+            };
             cases.push((
                 ProviderError::Api {
                     status,
                     message: payload.into(),
                 },
-                format!("API error {status}: Managed account request failed"),
+                code,
+                reason,
             ));
         }
-        cases.push((
-            ProviderError::Api {
-                status: 502,
-                message: payload.into(),
-            },
-            "API error 502: Managed account request failed".into(),
-        ));
-        for (source, expected) in cases {
+        for (source, expected, reason) in cases {
             let resolver = Arc::new(FailingAccountResolver {
                 error: std::sync::Mutex::new(Some(source)),
                 fail_binding,
@@ -462,11 +506,18 @@ async fn managed_factory_preserves_binding_failure_classification_without_resolv
             .await
             .err()
             .expect("a failed binding must fail factory creation");
-            assert!(
-                matches!(&error, AgentError::BadGateway(message) if message == &expected),
-                "{error:?}"
-            );
-            assert!(!format!("{error:?}").contains(payload));
+            let AgentError::Managed(send_error) = &error else {
+                panic!("{error:?}")
+            };
+            assert_eq!(send_error.code(), Some(expected));
+            let diagnostic: serde_json::Value =
+                serde_json::from_str(send_error.stream_error().detail.as_deref().unwrap()).unwrap();
+            assert_eq!(diagnostic["reason"], reason);
+            assert_eq!(diagnostic["model"], "gpt-5.4");
+            assert_eq!(diagnostic["protocol"], "chat_completions");
+            for forbidden in ["synthetic-secret-token", "private.invalid", "Bearer"] {
+                assert!(!format!("{error:?}").contains(forbidden));
+            }
         }
     }
 }
@@ -634,6 +685,185 @@ async fn paperbanana_tool_reaches_managed_model_and_returns_quote_only_in_bound_
     assert!(calls[1]["messages"].to_string().contains("paper-quote-result"));
     assert!(!calls[2]["tools"].to_string().contains("openh3_paperbanana"));
     server.abort();
+}
+
+#[tokio::test]
+async fn managed_dispatch_cold_factory_crosses_a_concurrent_catalog_change() {
+    use aion_config::compat::OpenAiApiMode;
+    use openh3_ai_agent::managed::{
+        ManagedCredentialResolver, ManagedCredentials, ManagedModelSelection, ProviderError,
+    };
+    struct RefreshAfterSelection {
+        pool: sqlx::SqlitePool,
+        lifetime: tokio::sync::watch::Sender<bool>,
+    }
+    #[async_trait::async_trait]
+    impl ManagedCredentialResolver for RefreshAfterSelection {
+        fn authoritative_catalog(&self) -> bool {
+            true
+        }
+        async fn subscribe(&self, _: &str, _: &str) -> Result<tokio::sync::watch::Receiver<bool>, ProviderError> {
+            Ok(self.lifetime.subscribe())
+        }
+        async fn selection(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<OpenAiApiMode>,
+        ) -> Result<ManagedModelSelection, ProviderError> {
+            let stored: String = sqlx::query_scalar("SELECT model_settings FROM providers WHERE id='managed-factory'")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            // The first verified observation is Chat. A different window has
+            // just committed Responses by the time the factory resumes.
+            sqlx::query("UPDATE providers SET model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"responses\"}}' WHERE id='managed-factory'")
+                .execute(&self.pool).await.unwrap();
+            let mode = if stored.contains("responses") {
+                OpenAiApiMode::Responses
+            } else {
+                OpenAiApiMode::ChatCompletions
+            };
+            Ok(ManagedModelSelection {
+                mode,
+                supports_tools: true,
+                supports_images: false,
+                audio_input: false,
+                file_input: false,
+                video_input: false,
+                supports_reasoning_effort: true,
+                context_limit: None,
+                max_output_tokens: None,
+            })
+        }
+        async fn supports_tools(&self, _: &str, _: &str, _: &str, _: OpenAiApiMode) -> Result<bool, ProviderError> {
+            Ok(true)
+        }
+        async fn resolve(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: OpenAiApiMode,
+        ) -> Result<ManagedCredentials, ProviderError> {
+            panic!("creating a native worker must not dispatch inference")
+        }
+    }
+    let (repo, registry, sessions, db) = setup().await;
+    insert_test_provider(&*repo, "managed-factory", "new-api").await;
+    sqlx::query("UPDATE providers SET managed_by='cloud_account',model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"chat_completions\"}}' WHERE id='managed-factory'")
+        .execute(db.pool()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let resolver = Arc::new(RefreshAfterSelection {
+        pool: db.pool().clone(),
+        lifetime: tokio::sync::watch::channel(false).0,
+    });
+    let factory = make_factory_in_dir(repo, registry, sessions, Some(resolver), dir.path().into(), None);
+    let agent = factory(make_aionrs_options(
+        "factory-race",
+        dir.path().to_str().unwrap(),
+        ProviderWithModel {
+            provider_id: "managed-factory".into(),
+            model: "gpt-5.4".into(),
+            use_model: None,
+        },
+        Default::default(),
+    ))
+    .await
+    .unwrap();
+    let prepared = agent.prepare_turn(TEST_USER_ID, "first").await.unwrap();
+    assert_eq!(agent.conversation_id(), "factory-race");
+    drop(prepared);
+}
+
+#[tokio::test]
+async fn managed_warm_worker_rejects_a_stale_model_selection_and_preserves_unsafe_legacy_history() {
+    use aion_agent::session::SessionManager;
+    use aion_config::compat::OpenAiApiMode;
+    use aion_types::message::{ContentBlock, Message, Role};
+    use openh3_ai_agent::{AgentError, IWorkerTaskManager, WorkerTaskManagerImpl};
+    let (repo, registry, sessions, db) = setup().await;
+    insert_test_provider(&*repo, "managed-factory", "new-api").await;
+    sqlx::query("UPDATE providers SET managed_by='cloud_account',model_settings='{\"gpt-5.4\":{\"openai_api_mode\":\"responses\"}}' WHERE id='managed-factory'")
+        .execute(db.pool()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let native = SessionManager::new(dir.path().join("aionrs-sessions"), 100);
+    let mut session = native
+        .create("openai", "gpt-5.4", dir.path().to_str().unwrap(), Some("old"))
+        .unwrap();
+    session.messages.push(Message::new(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "legacy-id".into(),
+            name: "Write".into(),
+            input: serde_json::json!({}),
+            extra: None,
+        }],
+    ));
+    native.save(&session).unwrap();
+    let factory = make_factory_in_dir(
+        repo,
+        registry,
+        sessions,
+        Some(Arc::new(AccountResolver {
+            mode: OpenAiApiMode::Responses,
+            lifetime: tokio::sync::watch::channel(false).0,
+            endpoint: "http://127.0.0.1:1".into(),
+        })),
+        dir.path().to_path_buf(),
+        None,
+    );
+    let worker = WorkerTaskManagerImpl::new(factory);
+    let mut options = make_aionrs_options(
+        "old",
+        dir.path().to_str().unwrap(),
+        ProviderWithModel {
+            provider_id: "managed-factory".into(),
+            model: "gpt-5.4".into(),
+            use_model: None,
+        },
+        Default::default(),
+    );
+    let agent = worker.get_or_build_task("old", options.clone()).await.unwrap();
+    let rejection = agent.prepare_turn(TEST_USER_ID, "next").await.err().unwrap();
+    let AgentError::Managed(rejection) = rejection else {
+        panic!("incorrect rejection: {rejection:?}")
+    };
+    assert_eq!(
+        rejection.code(),
+        Some(openh3_api_types::AgentErrorCode::UserLlmProviderInvalidRequest)
+    );
+    assert!(
+        rejection
+            .stream_error()
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("history_incompatible")
+    );
+    let preserved = native.load("old").unwrap();
+    assert_eq!(preserved.messages.len(), 1);
+    assert!(matches!(&preserved.messages[0].content[0], ContentBlock::ToolUse {id, ..} if id=="legacy-id"));
+
+    // Neither a forged model redirect nor a missing replacement provider may
+    // silently dispatch with the previously cached engine.
+    options.context.model.use_model = Some("gpt-5.4".into());
+    let error = worker.get_or_build_task("old", options.clone()).await.err().unwrap();
+    assert!(error.to_string().contains("selection is unavailable"));
+    assert!(
+        agent.historical_source(TEST_USER_ID).is_none(),
+        "a retired task must not bind a late send"
+    );
+    assert!(matches!(
+        agent.prepare_turn(TEST_USER_ID, "late").await,
+        Err(AgentError::Unauthorized(_))
+    ));
+    options.context.model.use_model = None;
+    let _ = worker.get_or_build_task("old", options.clone()).await.unwrap();
+    options.context.model.provider_id = "missing-provider".into();
+    let error = worker.get_or_build_task("old", options).await.err().unwrap();
+    assert!(error.to_string().contains("not found"));
 }
 
 #[tokio::test]

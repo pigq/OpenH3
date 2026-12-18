@@ -14,6 +14,8 @@ use serde_json::json;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
 
+type GrantLifetimes = Arc<Mutex<HashMap<(String, i64), tokio::sync::watch::Sender<bool>>>>;
+
 /// Construct only in AppServices; this domain has no HTTP/renderer dependency.
 pub struct CloudAccountService {
     pub(super) repo: Arc<dyn ICloudAccountRepository>,
@@ -22,10 +24,11 @@ pub struct CloudAccountService {
     enabled: bool,
     pub(super) flows: Mutex<HashMap<String, LocalFlow>>,
     pub(super) flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    pub(super) catalog_flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    pub(super) catalog_flights: Mutex<HashMap<String, billing::CatalogFlight>>,
+    catalog_sequence: std::sync::atomic::AtomicU64,
     media_transfers: tokio::sync::Semaphore,
     ceremonies: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    pub(super) lifetimes: Arc<Mutex<HashMap<(String, i64), tokio::sync::watch::Sender<bool>>>>,
+    pub(super) lifetimes: GrantLifetimes,
 }
 
 /// Core inference handoff only. Intentionally neither Debug nor serializable.
@@ -70,6 +73,7 @@ impl CloudAccountService {
             flows: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
             catalog_flights: Mutex::new(HashMap::new()),
+            catalog_sequence: std::sync::atomic::AtomicU64::new(0),
             media_transfers: tokio::sync::Semaphore::new(2),
             ceremonies: Mutex::new(HashMap::new()),
             lifetimes: Arc::new(Mutex::new(HashMap::new())),

@@ -5,6 +5,8 @@ use crate::protocol::error::AcpError;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AgentError {
+    #[error("{0}")]
+    Managed(crate::protocol::send_error::AgentSendError),
     #[error("Bad request: {0}")]
     BadRequest(String),
     #[error("Unauthorized: {0}")]
@@ -74,6 +76,7 @@ impl AgentError {
 
     pub(crate) fn public_message(&self) -> String {
         match self {
+            Self::Managed(error) => error.to_string(),
             Self::BadRequest(message)
             | Self::Unauthorized(message)
             | Self::Forbidden(message)

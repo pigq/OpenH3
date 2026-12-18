@@ -37,6 +37,10 @@ pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState) -> Vec<LlmEve
         }
         Err(_) => return Vec::new(),
     };
+    parse_sse_value(&json, state)
+}
+
+pub(crate) fn parse_sse_value(json: &Value, state: &mut StreamState) -> Vec<LlmEvent> {
     let event_type = json.get("type").and_then(Value::as_str).unwrap_or_default();
 
     match event_type {
@@ -56,10 +60,10 @@ pub(crate) fn parse_sse_chunk(data: &str, state: &mut StreamState) -> Vec<LlmEve
             .get("item")
             .map(|item| events_for_output_item(item, state))
             .unwrap_or_default(),
-        "response.completed" => complete_response(&json, state),
-        "response.incomplete" => incomplete_response(&json, state),
-        "response.failed" => failed_response(&json, state),
-        "error" => error_event(&json, state),
+        "response.completed" => complete_response(json, state),
+        "response.incomplete" => incomplete_response(json, state),
+        "response.failed" => failed_response(json, state),
+        "error" => error_event(json, state),
         _ => Vec::new(),
     }
 }

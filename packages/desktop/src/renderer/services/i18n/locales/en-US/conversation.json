@@ -120,6 +120,77 @@
     }
   },
   "agentError": {
+    "managed": {
+      "copyDiagnostics": "Copy diagnostics",
+      "catalog_unavailable": {
+        "title": "Model list unavailable",
+        "body": "OpenH3 couldn’t verify the latest model list. Check your connection and try again later."
+      },
+      "model_unavailable": {
+        "title": "Model no longer available",
+        "body": "This model is no longer listed for your account. Choose an available model to continue."
+      },
+      "permission_denied": {
+        "title": "Access denied",
+        "body": "Your cloud account can’t use this model or action. Check your account permissions."
+      },
+      "login_required": {
+        "title": "Sign in again",
+        "body": "Sign in to your OpenH3 cloud account to continue this conversation."
+      },
+      "model_ambiguous": {
+        "title": "Conflicting model entries",
+        "body": "The model list contains conflicting entries. If the problem persists, copy the diagnostics and contact support."
+      },
+      "protocol_unsupported": {
+        "title": "Unsupported model protocol",
+        "body": "This version of OpenH3 can’t use the model’s protocol. Check for an app update."
+      },
+      "image_unavailable": {
+        "title": "Image input no longer available",
+        "body": "This model can no longer read earlier images. Your conversation history is preserved. Choose a model that accepts images or start a new text-only chat."
+      },
+      "image_invalid": {
+        "title": "Image attachment unavailable",
+        "body": "Check that each image opens. Remove or replace any unreadable files. Use PNG, JPEG, WebP or GIF and keep all images in this message within 20 MiB in total."
+      },
+      "history_incompatible": {
+        "title": "Conversation history is incompatible",
+        "body": "OpenH3 couldn’t safely convert this history. Review pending tool calls or start a new conversation. Your history is preserved."
+      },
+      "rate_limited": {
+        "title": "Too many requests",
+        "body": "Wait before sending another message."
+      },
+      "gateway": {
+        "title": "Gateway temporarily unavailable",
+        "body": "Check for any results in this conversation before trying again later."
+      },
+      "interrupted": {
+        "title": "Reply interrupted",
+        "body": "The stream ended before the reply was complete. Check the partial reply and tool results before continuing."
+      },
+      "cancelled": {
+        "title": "Request cancelled",
+        "body": "Review any completed actions before continuing."
+      },
+      "timeout": {
+        "title": "Request timed out",
+        "body": "OpenH3 stopped waiting for a reply. Check for results before sending another request."
+      },
+      "invalid": {
+        "title": "Invalid request or response",
+        "body": "OpenH3 couldn’t process this exchange. If it happens again, copy the diagnostics and contact support."
+      },
+      "network": {
+        "title": "Network connection failed",
+        "body": "Check your connection and any results already received before continuing."
+      },
+      "storage": {
+        "title": "Local account data unavailable",
+        "body": "Restart OpenH3. If the problem persists, copy the diagnostics and contact support."
+      }
+    },
     "managedRecovery": {
       "title": "Could not finish the reply",
       "body": "The service is temporarily busy. Automatic retries did not complete the reply.",
@@ -466,6 +537,8 @@
   },
   "chat": {
     "noModelSelected": "No model selected for current session, cannot send message",
+    "managedTextOnlyImages": "The last catalog check showed text-only input. If that still applies when you send, the model can’t see the image. Local OCR can extract text.",
+    "managedImageAsFile": "Only PNG, JPEG, WebP and GIF can be sent directly as images. Other image formats are attached as file paths.",
     "sendMessageTo": "Send message to {{model}}",
     "processing": "Processing...",
     "quotaExceededTitle": "Model quota reached",
