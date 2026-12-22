@@ -7,7 +7,7 @@
   "currentVersion": "Versión actual: {{version}}",
   "availableTitle": "Actualización disponible",
   "noReleaseNotes": "No se proporcionaron notas de versión.",
-  "downloadingTitle": "Descargando actualización...",
+  "downloadingTitle": "Descargando actualización",
   "downloadButton": "Descargar ahora",
   "downloadAndInstall": "Descargar e instalar",
   "manualInstall": "Instalación manual",
@@ -22,7 +22,7 @@
   "readyToInstallDesc": "La actualización se ha descargado. Haz clic en el botón para reiniciar e instalar.",
   "installNow": "Instalar y reiniciar",
   "restartNow": "Reiniciar ahora",
-  "installWarning": "No vuelvas a abrir la aplicación durante la instalación. Se reiniciará automáticamente.",
+  "installWarning": "OpenH3 se cerrará brevemente y volverá a abrirse automáticamente.",
   "autoUpdateMode": "Modo de actualización automática",
   "showInFolder": "Mostrar en carpeta",
   "openFile": "Abrir archivo",
@@ -59,8 +59,8 @@
   "releaseLog": "Registro de versiones",
   "cancel": "Cancelar",
   "minimize": "Minimizar",
-  "restoreUpdateNotification": "Restaurar progreso de actualización",
-  "preparingInstall": "Preparing...",
+  "restoreUpdateNotification": "Ver progreso de la actualización",
+  "preparingInstall": "Preparando actualización",
   "migration": {
     "capsule": "Una carta a nuestros usuarios",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "Descargando {{percent}}%",
   "sidebarRestart": "Reiniciar y actualizar",
   "sidebarRetry": "Reintentar actualización",
-  "openInstaller": "Instalación manual (alternativa)",
+  "openInstaller": "Abrir instalador",
   "confirmInstall": "Confirmar instalación",
   "confirmInstallDescription": "La aplicación se cerrará para instalar la actualización. Las tareas en curso pueden interrumpirse. Termine su trabajo antes de continuar.",
-  "sidebarWaitingForIdle": "Actualización descargada. Se reiniciará al finalizar todas las tareas"
+  "sidebarWaitingForIdle": "La instalación comenzará cuando terminen todas las tareas."
 }

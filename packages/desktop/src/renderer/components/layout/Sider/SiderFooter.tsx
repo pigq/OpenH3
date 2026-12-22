@@ -10,10 +10,11 @@ import {
   subscribeSidebarUpdateState,
   requestSidebarUpdateAction,
 } from '@/renderer/components/settings/updateReadyState';
+import { hasDownloadProgress } from '@/renderer/components/settings/updateNotificationState';
 import { isElectronDesktop } from '@/renderer/utils/platform';
 import { useTranslation } from 'react-i18next';
 import { Button, Tooltip } from '@arco-design/web-react';
-import { ArrowCircleLeft, CloseOne, Download } from '@icon-park/react';
+import { ArrowCircleLeft, Attention, CheckOne, CloseOne, Download, Refresh } from '@icon-park/react';
 import classNames from 'classnames';
 import { iconColors } from '@renderer/styles/colors';
 import type { SiderTooltipProps } from '@renderer/utils/ui/siderTooltip';
@@ -54,7 +55,9 @@ const SiderFooter: React.FC<SiderFooterProps> = ({
     Boolean(update.autoUpdateInfo?.version || update.updateInfo?.version);
   const updateLabel =
     update?.status === 'downloading'
-      ? t('update.sidebarDownloading', { percent: update.progress.percent })
+      ? hasDownloadProgress(update.progress)
+        ? t('update.sidebarDownloading', { percent: update.progress.percent })
+        : t('update.downloadingTitle')
       : update?.status === 'downloaded'
         ? t(update.downloadPath ? 'update.openInstaller' : 'update.restartNow')
         : update?.status === 'preparing-install'
@@ -62,6 +65,15 @@ const SiderFooter: React.FC<SiderFooterProps> = ({
           : update?.status === 'error'
             ? t('update.sidebarRetry')
             : t('update.sidebarAvailable');
+
+  const UpdateIcon =
+    update?.status === 'error'
+      ? Attention
+      : update?.status === 'downloaded'
+        ? CheckOne
+        : update?.status === 'preparing-install'
+          ? Refresh
+          : Download;
 
   const settingsIcon = (
     <ArrowCircleLeft
@@ -139,7 +151,7 @@ const SiderFooter: React.FC<SiderFooterProps> = ({
               )}
               icon={
                 <span aria-hidden='true' className='relative inline-flex'>
-                  <Download size='16' strokeWidth={3} fill='currentColor' />
+                  <UpdateIcon size='17' strokeWidth={3} fill='currentColor' />
                   {update.status === 'available' && <span aria-hidden='true' className={styles.updateDot} />}
                 </span>
               }

@@ -1,0 +1,358 @@
+/**
+ * @license
+ * Copyright 2026 AionUi (aionui.com)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.card,
+.mini:global(.arco-btn),
+.about {
+  color: var(--text-primary);
+  background: var(--bg-base);
+  border: 1px solid var(--border-base);
+  box-sizing: border-box;
+}
+
+.card,
+.mini:global(.arco-btn) {
+  z-index: 1000;
+  box-shadow: var(--shadow-lg);
+  animation: update-in 160ms ease-out;
+}
+
+.card {
+  width: min(376px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  --tone: var(--primary);
+}
+
+.header[data-status='downloaded'],
+.header[data-status='success'],
+.header[data-status='upToDate'] {
+  --tone: var(--success);
+}
+
+.header[data-status='error'] {
+  --tone: var(--danger);
+}
+
+.header[data-status='installer-last-failure'] {
+  --tone: var(--warning);
+}
+
+.icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  border-radius: 50%;
+}
+
+.icon > span,
+.versions > span {
+  display: flex;
+}
+
+.header[data-status='preparing-install'] .icon > span,
+.header[data-status='checking'] .icon > span {
+  animation: rotate 1.35s linear infinite;
+}
+
+.heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.title {
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.versions {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.target {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.controls {
+  display: flex;
+  gap: 4px;
+}
+
+.card :global(.arco-btn),
+.about :global(.arco-btn) {
+  border-radius: 9px;
+}
+
+.card .controls :global(.arco-btn),
+.card .dismiss:global(.arco-btn) {
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+  padding: 0;
+  border-radius: 50%;
+}
+
+.card .logLink:global(.arco-btn) {
+  max-width: 38%;
+  text-align: end;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.actions :global(.arco-btn),
+.about :global(.arco-btn),
+.card .logLink:global(.arco-btn) {
+  white-space: normal;
+  height: auto;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.actions :global(.arco-btn),
+.about :global(.arco-btn) {
+  font-size: 13px;
+  padding: 6px 15px;
+  min-height: 33px;
+  font-weight: 500;
+}
+
+.actions :global(.arco-btn-secondary) {
+  background-color: var(--bg-1);
+  color: var(--text-secondary);
+}
+
+.actions :global(.arco-btn-secondary):hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.card :global(.arco-btn):focus-visible,
+.about :global(.arco-btn):focus-visible,
+.mini:global(.arco-btn):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.guidance,
+.description,
+.notes {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.guidance,
+.description {
+  margin-top: 13px;
+}
+
+.guidance > div + div {
+  margin-top: 3px;
+}
+
+.download {
+  margin-top: 16px;
+}
+
+.track {
+  height: 6px;
+  background: var(--bg-2);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 180ms ease-out;
+}
+
+.track:not([aria-valuenow]) .fill {
+  width: 40%;
+  margin-inline-end: auto;
+  animation: measuring 1.25s ease-in-out alternate infinite;
+}
+
+.figures {
+  margin-top: 9px;
+  display: flex;
+  gap: 4px 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.speed:not(:first-child) {
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border-base);
+}
+
+.percent {
+  margin-inline-start: auto;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mini:global(.arco-btn.arco-btn-shape-circle) {
+  position: fixed;
+  inset-inline-end: 24px;
+  bottom: 24px;
+  padding: 0;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini:global(.arco-btn):hover {
+  background: var(--bg-base);
+  box-shadow: var(--shadow-xl);
+}
+
+.mini[data-mini-status='downloaded']:global(.arco-btn) {
+  color: var(--success);
+}
+
+.mini[data-mini-status='error']:global(.arco-btn) {
+  color: var(--danger);
+}
+
+.mini:global(.arco-btn) > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ring {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.releaseModal:global(.arco-modal) {
+  max-width: calc(100vw - 40px);
+  border-radius: 16px;
+}
+
+.notes {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.about {
+  border-radius: 14px;
+  width: min(100%, 376px);
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+
+.about > :global(.arco-btn) {
+  width: 100%;
+  min-height: 36px;
+}
+
+.about > [role='status'] {
+  margin-bottom: 15px;
+}
+
+.preference {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.track:not([aria-valuenow]) {
+  direction: ltr;
+}
+
+@keyframes update-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes measuring {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(150%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .mini:global(.arco-btn),
+  .header[data-status] .icon > span,
+  .track:not([aria-valuenow]) .fill {
+    animation: none;
+  }
+  .fill {
+    transition: none;
+  }
+  .track:not([aria-valuenow]) .fill {
+    width: 100%;
+    background: repeating-linear-gradient(125deg, var(--primary) 0 4px, transparent 4px 8px);
+  }
+}

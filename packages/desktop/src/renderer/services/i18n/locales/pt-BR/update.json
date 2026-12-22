@@ -7,7 +7,7 @@
   "currentVersion": "Versão atual: {{version}}",
   "availableTitle": "Atualização disponível",
   "noReleaseNotes": "Nenhuma nota de lançamento fornecida.",
-  "downloadingTitle": "Baixando atualização...",
+  "downloadingTitle": "Baixando atualização",
   "downloadButton": "Baixar agora",
   "downloadAndInstall": "Baixar e Instalar",
   "manualInstall": "Instalar manualmente",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "A atualização foi baixada. Clique no botão abaixo para reiniciar e instalar a atualização.",
   "installNow": "Instalar e reiniciar",
   "restartNow": "Reiniciar agora",
-  "preparingInstall": "Preparando...",
-  "installWarning": "Não reabra o aplicativo durante a instalação. Ele reiniciará automaticamente.",
+  "preparingInstall": "Preparando atualização",
+  "installWarning": "O OpenH3 será fechado por um momento e reaberto automaticamente.",
   "autoUpdateMode": "Modo de atualização automática",
   "showInFolder": "Mostrar na pasta",
   "openFile": "Abrir arquivo",
@@ -60,7 +60,7 @@
   "releaseLog": "Registro de versões",
   "cancel": "Cancelar",
   "minimize": "Minimizar",
-  "restoreUpdateNotification": "Restaurar progresso da atualização",
+  "restoreUpdateNotification": "Ver progresso da atualização",
   "migration": {
     "capsule": "Uma carta aos nossos usuários",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "Baixando {{percent}}%",
   "sidebarRestart": "Reiniciar e atualizar",
   "sidebarRetry": "Tentar novamente",
-  "openInstaller": "Instalação manual (alternativa)",
+  "openInstaller": "Abrir instalador",
   "confirmInstall": "Confirmar instalação",
   "confirmInstallDescription": "O aplicativo será fechado para instalar a atualização. As tarefas em andamento podem ser interrompidas. Conclua seu trabalho antes de continuar.",
-  "sidebarWaitingForIdle": "Atualização baixada. Reinício automático após concluir todas as tarefas"
+  "sidebarWaitingForIdle": "A instalação começará quando todas as tarefas terminarem."
 }

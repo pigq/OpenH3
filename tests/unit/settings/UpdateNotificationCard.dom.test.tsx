@@ -596,6 +596,66 @@ describe('UpdateNotificationCard', () => {
     expect(screen.queryByText('update.downloadButton')).not.toBeInTheDocument();
   });
 
+  it('switches from indeterminate to measured progress without inventing a total, speed or percentage', async () => {
+    render(<UpdateNotificationCard />);
+    await act(async () => {
+      mocks.autoStatusHandler?.({
+        status: 'downloading',
+        version: '3.1.9',
+        progress: { bytesPerSecond: 0, percent: 0, transferred: 0, total: 0 },
+      });
+    });
+    const meter = screen.getByRole('progressbar', { name: 'update.downloadingTitle' });
+    expect(meter).not.toHaveAttribute('aria-valuenow');
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+    expect(screen.queryByText('0 B/s')).not.toBeInTheDocument();
+    expect(screen.queryByText('update.availableTitle')).not.toBeInTheDocument();
+
+    await act(async () => {
+      mocks.autoStatusHandler?.({
+        status: 'downloading',
+        progress: { bytesPerSecond: 524288, percent: 0, transferred: 1048576, total: 0 },
+      });
+    });
+    expect(screen.getByText('1 MB')).toBeInTheDocument();
+    expect(screen.getByText('512 KB/s')).toBeInTheDocument();
+    expect(meter).not.toHaveAttribute('aria-valuenow');
+    fireEvent.click(screen.getByRole('button', { name: 'update.minimize' }));
+    expect(screen.getByTestId('update-notification-mini-progress')).not.toHaveTextContent('0%');
+    fireEvent.click(screen.getByRole('button', { name: 'update.restoreUpdateNotification' }));
+
+    await act(async () => {
+      mocks.autoStatusHandler?.({
+        status: 'downloading',
+        progress: { bytesPerSecond: 1048576, percent: 50, transferred: 2097152, total: 4194304 },
+      });
+    });
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+    expect(screen.getByText('2 MB / 4 MB')).toBeInTheDocument();
+    expect(screen.getAllByText('50%')).toHaveLength(1);
+    expect(mocks.autoUpdateDownloadMock).not.toHaveBeenCalled();
+  });
+
+  it('replaces a minimized download with an unambiguous non-interactive handoff', async () => {
+    render(<UpdateNotificationCard />);
+    await act(async () => {
+      mocks.autoStatusHandler?.({ status: 'downloading', version: '3.1.9' });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'update.minimize' }));
+    await act(async () => {
+      mocks.autoStatusHandler?.({ status: 'downloaded', version: '3.1.9' });
+    });
+    expect(screen.getByTestId('update-notification-mini-progress')).toHaveAttribute('data-mini-status', 'downloaded');
+    await act(async () => {
+      mocks.autoStatusHandler?.({ status: 'preparing-install', version: '3.1.9' });
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('update.installWarning');
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText('update.sidebarWaitingForIdle')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(mocks.autoUpdateQuitAndInstallMock).not.toHaveBeenCalled();
+  });
+
   it('keeps the download progress bar stable when update entry points are opened again', async () => {
     render(<UpdateNotificationCard />);
 

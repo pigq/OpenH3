@@ -46,7 +46,7 @@ const toAutoProgress = (evt: AutoUpdateStatus, language?: string): UpdateNotific
     percent: Math.round(evt.progress.percent),
     transferred: evt.progress.transferred,
     total: evt.progress.total,
-    speed: formatByteRate(evt.progress.bytesPerSecond, language),
+    speed: evt.progress.bytesPerSecond > 0 ? formatByteRate(evt.progress.bytesPerSecond, language) : '',
   };
 };
 
@@ -54,7 +54,7 @@ const toManualProgress = (evt: UpdateDownloadProgressEvent, language?: string): 
   percent: Math.round(evt.percent ?? 0),
   transferred: evt.receivedBytes ?? 0,
   total: evt.totalBytes ?? 0,
-  speed: formatByteRate(evt.bytesPerSecond ?? 0, language),
+  speed: evt.bytesPerSecond ? formatByteRate(evt.bytesPerSecond, language) : '',
 });
 
 const createInitialState = (): UpdateNotificationState => ({

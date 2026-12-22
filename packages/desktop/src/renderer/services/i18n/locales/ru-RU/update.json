@@ -7,7 +7,7 @@
   "currentVersion": "Текущая версия: {{version}}",
   "availableTitle": "Доступно обновление",
   "noReleaseNotes": "Примечания к выпуску не предоставлены.",
-  "downloadingTitle": "Загрузка обновления...",
+  "downloadingTitle": "Загрузка обновления",
   "downloadButton": "Скачать сейчас",
   "downloadAndInstall": "Скачать и установить",
   "manualInstall": "Установить вручную",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "Обновление загружено. Нажмите кнопку ниже для перезапуска и установки обновления.",
   "installNow": "Установить и перезапустить",
   "restartNow": "Перезапустить",
-  "preparingInstall": "Подготовка...",
-  "installWarning": "Не открывайте приложение вручную во время установки. Оно перезапустится автоматически.",
+  "preparingInstall": "Подготовка обновления",
+  "installWarning": "OpenH3 ненадолго закроется и автоматически откроется после обновления.",
   "autoUpdateMode": "Режим автообновления",
   "showInFolder": "Показать в папке",
   "openFile": "Открыть файл",
@@ -60,7 +60,7 @@
   "releaseLog": "Журнал изменений",
   "cancel": "Отмена",
   "minimize": "Свернуть",
-  "restoreUpdateNotification": "Восстановить прогресс обновления",
+  "restoreUpdateNotification": "Показать ход обновления",
   "migration": {
     "capsule": "Письмо нашим пользователям",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "Загрузка {{percent}}%",
   "sidebarRestart": "Перезапустить и обновить",
   "sidebarRetry": "Повторить обновление",
-  "openInstaller": "Ручная установка (резерв)",
+  "openInstaller": "Открыть установщик",
   "confirmInstall": "Подтвердить установку",
   "confirmInstallDescription": "Приложение закроется для установки обновления. Текущие задачи могут быть прерваны. Завершите работу перед продолжением.",
-  "sidebarWaitingForIdle": "Обновление загружено. Автоматический перезапуск после завершения всех задач"
+  "sidebarWaitingForIdle": "Установка начнётся после завершения всех задач."
 }

@@ -39,6 +39,9 @@ export type UpdateNotificationProgress = {
   speed: string;
 };
 
+/** A download without a content length or a reported percentage has no determinate progress. */
+export const hasDownloadProgress = (progress: UpdateNotificationProgress) => progress.total > 0 || progress.percent > 0;
+
 export type UpdateNotificationState = {
   visible: boolean;
   status: UpdateNotificationStatus;

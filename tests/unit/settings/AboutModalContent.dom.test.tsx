@@ -91,7 +91,9 @@ describe('AboutModalContent update ready state', () => {
     vi.unstubAllGlobals();
   });
 
-  it('does not start another check while the update is downloading', () => {
+  it('restores the active download from About without starting another check', () => {
+    const restore = vi.fn();
+    window.addEventListener('openh3-sidebar-update-action', restore, { once: true });
     setSidebarUpdateState({ ...initialUpdateNotificationState, status: 'downloading' });
     render(
       <>
@@ -99,7 +101,8 @@ describe('AboutModalContent update ready state', () => {
         <UpdateInstallConfirmation />
       </>
     );
-    fireEvent.click(screen.getByRole('button', { name: 'settings.checkForUpdates' }));
+    fireEvent.click(screen.getByRole('button', { name: 'update.restoreUpdateNotification' }));
+    expect(restore).toHaveBeenCalledTimes(1);
     expect(mocks.autoUpdateCheckMock).not.toHaveBeenCalled();
     expect(mocks.updateCheckMock).not.toHaveBeenCalled();
   });

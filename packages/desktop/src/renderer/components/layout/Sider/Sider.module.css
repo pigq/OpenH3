@@ -80,6 +80,28 @@
   border-color: rgba(var(--danger-6), 0.3);
 }
 
+.updateButton[data-update-status='downloaded']:global(.arco-btn.arco-btn-text) {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  border-color: color-mix(in srgb, var(--success) 26%, transparent);
+}
+
+.updateButton[data-update-status='preparing-install']:global(.arco-btn.arco-btn-text) {
+  cursor: progress;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .updateButton[data-update-status='preparing-install'] [aria-hidden='true'] {
+    animation: installing 1.35s linear infinite;
+  }
+}
+
+@keyframes installing {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .updateDot {
   position: absolute;
   inset-block-start: -2px;

@@ -7,7 +7,7 @@
   "currentVersion": "Version actuelle : {{version}}",
   "availableTitle": "Mise à jour disponible",
   "noReleaseNotes": "Aucune note de version fournie.",
-  "downloadingTitle": "Téléchargement de la mise à jour...",
+  "downloadingTitle": "Téléchargement de la mise à jour",
   "downloadButton": "Télécharger",
   "downloadAndInstall": "Télécharger et installer",
   "manualInstall": "Installation manuelle",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "La mise à jour a été téléchargée. Cliquez sur le bouton ci-dessous pour redémarrer et installer.",
   "installNow": "Installer et redémarrer",
   "restartNow": "Redémarrer maintenant",
-  "preparingInstall": "Préparation...",
-  "installWarning": "Ne rouvrez pas l'application pendant l'installation. Il redémarrera automatiquement.",
+  "preparingInstall": "Préparation de la mise à jour",
+  "installWarning": "OpenH3 se fermera brièvement, puis se rouvrira automatiquement.",
   "autoUpdateMode": "Mode de mise à jour automatique",
   "showInFolder": "Afficher dans le dossier",
   "openFile": "Ouvrir le fichier",
@@ -60,7 +60,7 @@
   "releaseLog": "Journal de version",
   "cancel": "Annuler",
   "minimize": "Minimiser",
-  "restoreUpdateNotification": "Restaurer la progression de la mise à jour",
+  "restoreUpdateNotification": "Voir la progression",
   "migration": {
     "capsule": "Une lettre à nos utilisateurs",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "Téléchargement {{percent}}%",
   "sidebarRestart": "Redémarrer et mettre à jour",
   "sidebarRetry": "Réessayer",
-  "openInstaller": "Installation manuelle (secours)",
+  "openInstaller": "Ouvrir le programme d’installation",
   "confirmInstall": "Confirmer l’installation",
   "confirmInstallDescription": "L’application va se fermer pour installer la mise à jour. Les tâches en cours peuvent être interrompues. Terminez votre travail avant de continuer.",
-  "sidebarWaitingForIdle": "Mise à jour téléchargée. Redémarrage automatique après la fin de toutes les tâches"
+  "sidebarWaitingForIdle": "L’installation commencera une fois toutes les tâches terminées."
 }
