@@ -1,7 +1,9 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CloudTopupOrder, CloudTopupQuote } from '@/common/types/platform/cloudAccount';
-import { Details, Field, useQuota } from '../Wallet';
+import { Field } from '../Wallet';
+import { Identifier } from '../Display/Controls';
+import s from '../Display/Billing.module.css';
 import { formatAccountTime } from '../format';
 
 export type OwnedOrder = Omit<CloudTopupOrder, 'checkout_url'>;
@@ -15,45 +17,51 @@ export const usePaymentLabel = () => {
   return (method: string) =>
     method === 'alipay' || method === 'wxpay' ? t(`settings.cloudAccount.${method}`) : method;
 };
-export function Terms({ quote }: { quote: CloudTopupQuote }) {
-  const { t } = useTranslation();
-  const quota = useQuota();
+/** Keep the face-value currency independent from the checkout currency. */
+export function faceValue(quote: CloudTopupQuote) {
+  return `${quote.amount} ${quote.amount_unit}`;
+}
+
+/** Render the original quote or paid order using its exact payable total. */
+export function Terms({ quote, paid = false }: { quote: CloudTopupQuote; paid?: boolean }) {
   const paymentLabel = usePaymentLabel();
   return (
-    <div className='flex flex-col gap-4px min-w-0'>
-      <Field name='payableMoney'>
-        {quote.payable_money} {quote.currency}
-      </Field>
+    <div className={s.block}>
+      <Field name='purchaseAmount'>{faceValue(quote)}</Field>
       <Field name='paymentMethod'>{paymentLabel(quote.payment_method)}</Field>
-      <Details title='purchaseDetails'>
-        <Field name='creditedQuota'>{quota({ amount: quote.credited_quota, unit: quote.quota_unit })}</Field>
-        <Field name='purchaseAmount'>
-          {String(quote.amount)} {quote.amount_unit}
-        </Field>
-        <Field name='paymentProvider'>{quote.provider}</Field>
-        <Field name='quoteVersion'>{quote.quote_version}</Field>
-        <Field name='conversionVersion'>{quote.conversion_version}</Field>
-        <Field name='feeScope'>{t('settings.cloudAccount.gatewayTotal')}</Field>
-      </Details>
+      <Field name={paid ? 'paidMoney' : 'payableMoney'}>
+        <strong>
+          {quote.payable_money} {quote.currency}
+        </strong>
+      </Field>
     </div>
   );
 }
-export function OrderDetails({ order }: { order: OwnedOrder }) {
+/** Show a sanitized receipt without its transient checkout URL. */
+export function OrderDetails({ order, hidden = false }: { order: OwnedOrder; hidden?: boolean }) {
   const { t, i18n } = useTranslation();
+  const paymentLabel = usePaymentLabel();
   return (
-    <div className='bg-fill-1 rd-4px p-8px flex flex-col gap-4px'>
-      <Field name='orderId'>{order.order_id}</Field>
-      <Field name='status'>{t(`settings.cloudAccount.order_${order.status}`)}</Field>
-      <Terms quote={order} />
-      <Details title='orderDetails'>
-        <Field name='createdAt'>{formatAccountTime(order.created_at, i18n?.language)}</Field>
-        {order.completed_at > 0 && (
-          <Field name='completedAt'>{formatAccountTime(order.completed_at, i18n?.language)}</Field>
-        )}
-        <Field name='orderOwner'>{order.owner_id}</Field>
+    <div className={s.stack}>
+      <Field name='status'>
+        <span data-order={order.status}>{t(`settings.cloudAccount.order_${order.status}`)}</span>
+      </Field>
+      {hidden ? (
+        <Field name='paymentMethod'>{paymentLabel(order.payment_method)}</Field>
+      ) : (
+        <Terms quote={order} paid={order.status === 'paid'} />
+      )}
+      <Field name='createdAt'>{formatAccountTime(order.created_at, i18n?.language)}</Field>
+      {order.completed_at > 0 && (
+        <Field name='completedAt'>{formatAccountTime(order.completed_at, i18n?.language)}</Field>
+      )}
+      {order.status === 'pending' && (
         <Field name='handoffStatus'>{t(`settings.cloudAccount.handoff_${order.handoff_status}`)}</Field>
+      )}
+      {order.status === 'pending' && order.handoff_expires_at > 0 && (
         <Field name='handoffExpiresAt'>{formatAccountTime(order.handoff_expires_at, i18n?.language)}</Field>
-      </Details>
+      )}
+      <Identifier label={t('settings.cloudAccount.orderId')} value={order.order_id} />
     </div>
   );
 }

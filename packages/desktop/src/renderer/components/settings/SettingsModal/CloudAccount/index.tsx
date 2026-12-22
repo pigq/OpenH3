@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Spin, Typography } from '@arco-design/web-react';
+import { Alert, Button, Spin } from '@arco-design/web-react';
 import { ArrowLeft } from '@icon-park/react';
 import { useTranslation } from 'react-i18next';
 import { useCloudAccount } from './Provider';
@@ -17,9 +17,15 @@ export const CloudAccount: React.FC<{ variant?: 'page' | 'modal'; balanceRequest
   const { t } = useTranslation();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    if (cloud.retryAt <= Date.now()) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= cloud.retryAt) window.clearInterval(timer);
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [cloud.retryAt]);
   useEffect(() => cloud.cancel, [cloud.cancel]);
   const session = cloud.session;
   const authPage = variant === 'page' && session?.state !== 'connected';
@@ -34,7 +40,7 @@ export const CloudAccount: React.FC<{ variant?: 'page' | 'modal'; balanceRequest
           : 'requestFailed';
   return (
     <section
-      className={authPage ? `${styles.body} ${styles.pageAuth}` : 'w-full max-w-720px text-t-primary'}
+      className={authPage ? `${styles.body} ${styles.pageAuth}` : 'w-full min-w-0 text-t-primary'}
       aria-label={t('settings.cloudAccount.title')}
     >
       {authPage && <CloudAccountHeading>{t('settings.cloudAccount.loginModalTitle')}</CloudAccountHeading>}
@@ -60,34 +66,36 @@ export const CloudAccount: React.FC<{ variant?: 'page' | 'modal'; balanceRequest
         <Alert content={t(`settings.cloudAccount.${session.state}`)} />
       ) : session?.state === 'connected' ? (
         <>
-          <div className='flex flex-wrap items-center justify-between gap-12px'>
-            <div className='flex items-center gap-12px'>
-              <CloudAccountAvatar size={44} />
-              <div>
-                <div className='text-18px font-600'>{session.account.display_name || session.account.username}</div>
-                <div className='text-12px text-t-secondary mt-4px'>{t('settings.cloudAccount.connectedNotice')}</div>
-              </div>
-            </div>
+          <div className='flex flex-wrap items-center justify-between gap-12px mb-16px'>
             {variant === 'page' && (
-              <Button
-                onClick={() => {
-                  void cloud.run({ operation: 'logout' });
-                }}
-                loading={cloud.busy}
-              >
-                {t('settings.cloudAccount.logout')}
-              </Button>
+              <h2 className='m-0 text-22px font-600'>{t('settings.cloudAccount.accountBilling')}</h2>
             )}
+            <div className='flex items-center gap-10px min-w-0'>
+              <CloudAccountAvatar size={34} />
+              <div className='min-w-0'>
+                <div className='truncate font-500'>{session.account.display_name || session.account.username}</div>
+                {session.account.email && (
+                  <div className='truncate text-12px text-t-secondary'>{session.account.email}</div>
+                )}
+              </div>
+              {variant === 'page' && (
+                <Button
+                  type='text'
+                  size='small'
+                  loading={cloud.busy}
+                  onClick={() => void cloud.run({ operation: 'logout' })}
+                >
+                  {t('settings.cloudAccount.logout')}
+                </Button>
+              )}
+            </div>
           </div>
           {variant === 'modal' ? (
             <div role='status' className='text-t-secondary'>
               {t('settings.cloudAccount.signingIn')}
             </div>
           ) : (
-            <>
-              {session.account.email && <Typography.Paragraph>{session.account.email}</Typography.Paragraph>}
-              <ConnectedPanels balanceRequest={balanceRequest} />
-            </>
+            <ConnectedPanels key={cloud.accountKey} balanceRequest={balanceRequest} />
           )}
         </>
       ) : (

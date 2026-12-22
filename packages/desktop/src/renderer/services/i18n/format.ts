@@ -72,7 +72,11 @@ function getDateTimeFormat(locale: SupportedLanguage, options?: Intl.DateTimeFor
 /**
  * Format a plain number in the app language, e.g. `12.6` → `12,6` in de-DE.
  */
-export function formatNumber(value: number, language?: string | null, options?: Intl.NumberFormatOptions): string {
+export function formatNumber(
+  value: number | bigint,
+  language?: string | null,
+  options?: Intl.NumberFormatOptions
+): string {
   return getNumberFormat(resolveFormatLocale(language), options).format(value);
 }
 

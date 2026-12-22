@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Radio } from '@arco-design/web-react';
+import { Alert, Button, Modal, Radio } from '@arco-design/web-react';
 import { useTranslation } from 'react-i18next';
 import type {
   CloudAccountData,
@@ -11,18 +11,18 @@ import { browserCloudCheckout, cloudCheckout } from '@/common/adapter/httpBridge
 import { useCloudAccount } from '../../Provider';
 import { useCloudRead } from '../useCloudRead';
 import { Panel, ReadState } from '../Wallet';
-import { OrderDetails, Terms, usePaymentLabel, withoutCheckout, type OwnedOrder } from './Terms';
+import { faceValue, OrderDetails, Terms, usePaymentLabel, withoutCheckout, type OwnedOrder } from './Terms';
 import { useOrder } from './useOrder';
 import { Orders } from './Orders';
+import { Refresh } from '@icon-park/react';
+import s from '../Display/Billing.module.css';
 
 const isOptions = (data: CloudAccountData): data is CloudTopupOptions => !!data && 'options' in data;
 type Intent = { input: CloudTopupCreateInput; terms: CloudTopupQuote };
-export function PurchasePanel() {
-  const cloud = useCloudAccount();
-  // A purchase intent belongs to an identity, not an ephemeral read ticket.
-  return <Purchase key={cloud.accountKey} />;
-}
-function Purchase() {
+const quoteKey = (quote: CloudTopupQuote) => `${quote.amount}:${quote.payment_method}:${quote.quote_version}`;
+type PurchaseProps = { visible: boolean; onOpen: () => void; onClose: () => void };
+/** Keep the purchase intent and its idempotency key alive when hiding the checkout. */
+export function PurchasePanel({ visible, onOpen, onClose }: PurchaseProps) {
   const cloud = useCloudAccount();
   const { t } = useTranslation();
   const paymentLabel = usePaymentLabel();
@@ -64,7 +64,14 @@ function Purchase() {
   }, [tracked.handoffAvailable]);
   const available = !options.failed && options.data?.status === 'available' && options.data.options.length > 0;
   const choices = available ? (options.data?.options ?? []) : [];
-  const selected = choices.find((q) => `${q.amount}:${q.payment_method}:${q.quote_version}` === selection);
+  const selected = choices.find((q) => quoteKey(q) === selection);
+  // Group only identical face values. The selected offer always carries its own payable total and version.
+  const faces = new Map<string, CloudTopupQuote>();
+  for (const quote of choices) {
+    const value = faceValue(quote);
+    if (!faces.has(value) || quote.payment_method === selected?.payment_method) faces.set(value, quote);
+  }
+  const methods = selected ? choices.filter((q) => faceValue(q) === faceValue(selected)) : [];
   const create = async (original: Intent) => {
     if (busy) return;
     const attempt = ++flight.current;
@@ -134,126 +141,176 @@ function Purchase() {
   };
   return (
     <>
-      <Panel title='purchase'>
-        <div className='text-12px text-t-secondary'>{t('settings.cloudAccount.purchaseNotice')}</div>
-        <ReadState loading={options.loading} failed={options.failed} hasData={!!options.data} />
-        {!available && !options.loading && <div role='status'>{t('settings.cloudAccount.purchaseUnavailable')}</div>}
-        {!intent && available && (
-          <>
-            <Radio.Group
-              direction='vertical'
-              value={selection}
-              onChange={setSelection}
-              aria-label={t('settings.cloudAccount.purchaseAmount')}
-            >
-              {choices.map((quote) => {
-                const key = `${quote.amount}:${quote.payment_method}:${quote.quote_version}`;
-                return (
-                  <div key={key} className='bg-fill-1 rd-4px p-8px min-w-0'>
-                    <Radio value={key}>
-                      {quote.payable_money} {quote.currency} · {paymentLabel(quote.payment_method)}
-                    </Radio>
-                    <Terms quote={quote} />
-                  </div>
-                );
-              })}
-            </Radio.Group>
-            <Button
-              type='primary'
-              disabled={!selected || busy}
-              onClick={() => {
-                if (selected && !intentRef.current) begin(selected);
-              }}
-            >
-              {t('settings.cloudAccount.confirmPurchase')}
-            </Button>
-          </>
-        )}
-        {intent && (
-          <>
-            <Terms quote={intent.terms} />
-            {notice && <Alert type='warning' content={t(`settings.cloudAccount.${notice}`)} />}
-            {conflict && (
-              <>
-                <Terms quote={conflict} />
-                <Button disabled={busy} onClick={() => begin(conflict)}>
-                  {t('settings.cloudAccount.reconfirmPurchase')}
+      <Orders onOpen={onOpen} activeOrder={tracked.order} hasIntent={!!intent} checkoutVisible={visible} />
+      <Modal
+        visible={visible}
+        onCancel={onClose}
+        title={t('settings.cloudAccount.purchase')}
+        className={s.purchaseModal}
+        focusLock
+        autoFocus
+        footer={null}
+        unmountOnExit
+        maskClosable={!busy}
+      >
+        <Panel title='purchase'>
+          {!intent && (
+            <>
+              <div className={s.toolbar}>
+                <strong>{t('settings.cloudAccount.purchaseAmount')}</strong>
+                <Button type='text' size='small' icon={<Refresh />} onClick={options.refresh}>
+                  {t('settings.cloudAccount.refreshOptions')}
                 </Button>
-              </>
-            )}
-            {tracked.order && <OrderDetails order={tracked.order} />}
-            <ReadState loading={tracked.loading} failed={tracked.failed} hasData={!!tracked.order} />
-            {tracked.processing && <div role='status'>{t('settings.cloudAccount.orderProcessing')}</div>}
-            {tracked.order && !tracked.handoffAvailable && tracked.order.status !== 'paid' && (
-              <div role='status'>{t('settings.cloudAccount.handoffUnavailable')}</div>
-            )}
-            <div className='flex flex-wrap gap-8px'>
-              <Button
-                loading={busy}
-                disabled={busy || !!conflict || (!!tracked.order && !tracked.handoffAvailable)}
-                onClick={() => {
-                  void create(intent);
-                }}
-              >
-                {t(`settings.cloudAccount.${tracked.order ? 'reopenCheckout' : 'retryPurchase'}`)}
-              </Button>
-              {handoffReady && (
-                <Button
-                  disabled={!tracked.handoffAvailable}
-                  onClick={() => {
-                    const pending = handoff.current;
-                    if (
-                      !pending ||
-                      !pending.valid() ||
-                      !tracked.handoffAvailable ||
-                      pending.orderId !== tracked.order?.order_id ||
-                      !pending.open()
-                    )
-                      setNotice('checkoutFailed');
-                  }}
-                >
-                  {t('settings.cloudAccount.openCheckout')}
-                </Button>
+              </div>
+              <ReadState loading={options.loading} failed={options.failed} hasData={!!options.data} />
+              {!available && !options.loading && (
+                <div role='status'>{t('settings.cloudAccount.purchaseUnavailable')}</div>
               )}
-              <Button onClick={tracked.refresh} disabled={!tracked.order}>
-                {t('settings.cloudAccount.refreshOrder')}
-              </Button>
-              <Button disabled={busy} onClick={() => setNewIntent(true)}>
-                {t('settings.cloudAccount.changePurchase')}
-              </Button>
-            </div>
-            {newIntent && (
-              <>
-                <Alert type='warning' content={t('settings.cloudAccount.newPurchaseWarning')} />
+              {available && (
+                <>
+                  <Radio.Group
+                    className={s.faces}
+                    value={selection}
+                    onChange={setSelection}
+                    aria-label={t('settings.cloudAccount.purchaseAmount')}
+                  >
+                    {Array.from(faces, ([face, quote]) => (
+                      <Radio key={face} value={quoteKey(quote)}>
+                        {({ checked }) => (
+                          <span className={s.face} data-picked={checked}>
+                            <strong>{face}</strong>
+                            <span>
+                              {quote.payable_money} {quote.currency}
+                            </span>
+                          </span>
+                        )}
+                      </Radio>
+                    ))}
+                  </Radio.Group>
+                  {selected && (
+                    <>
+                      <strong>{t('settings.cloudAccount.paymentMethod')}</strong>
+                      <Radio.Group
+                        className={s.methods}
+                        value={selection}
+                        onChange={setSelection}
+                        aria-label={t('settings.cloudAccount.paymentMethod')}
+                      >
+                        {methods.map((quote) => (
+                          <Radio key={quoteKey(quote)} value={quoteKey(quote)}>
+                            {paymentLabel(quote.payment_method)} · {quote.payable_money} {quote.currency}
+                          </Radio>
+                        ))}
+                      </Radio.Group>
+                      <div className={s.toolbar}>
+                        <span>{t('settings.cloudAccount.payableMoney')}</span>
+                        <strong className={s.emphasis}>
+                          {selected.payable_money} {selected.currency}
+                        </strong>
+                      </div>
+                    </>
+                  )}
+                  <div className={s.note}>{t('settings.cloudAccount.purchaseNotice')}</div>
+                  <div className={s.actions}>
+                    <Button onClick={onClose}>{t('settings.cloudAccount.cancel')}</Button>
+                    <Button
+                      type='primary'
+                      disabled={!selected || busy}
+                      onClick={() => {
+                        if (selected && !intentRef.current) begin(selected);
+                      }}
+                    >
+                      {t('settings.cloudAccount.confirmPurchase')}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+          {intent && (
+            <>
+              {!tracked.order && <Terms quote={intent.terms} />}
+              {notice && <Alert type='warning' content={t(`settings.cloudAccount.${notice}`)} />}
+              {conflict && (
+                <>
+                  <Terms quote={conflict} />
+                  <Button disabled={busy} onClick={() => begin(conflict)}>
+                    {t('settings.cloudAccount.reconfirmPurchase')}
+                  </Button>
+                </>
+              )}
+              {tracked.order && <OrderDetails order={tracked.order} />}
+              <ReadState loading={tracked.loading} failed={tracked.failed} hasData={!!tracked.order} />
+              {tracked.processing && <div role='status'>{t('settings.cloudAccount.orderProcessing')}</div>}
+              {tracked.order && !tracked.handoffAvailable && tracked.order.status !== 'paid' && (
+                <div role='status'>{t('settings.cloudAccount.handoffUnavailable')}</div>
+              )}
+              <div className='flex flex-wrap gap-8px'>
                 <Button
+                  loading={busy}
+                  disabled={busy || !!conflict || (!!tracked.order && !tracked.handoffAvailable)}
                   onClick={() => {
-                    // This explicit new intent supersedes pending renderer continuations.
-                    // A previously authorized checkout can still exist remotely.
-                    flight.current++;
-                    setBusy(false);
-                    intentRef.current = undefined;
-                    setKnown(undefined);
-                    setIntent(undefined);
-                    setConflict(undefined);
-                    setNotice(undefined);
-                    setNewIntent(false);
-                    setSelection('');
-                    handoff.current = undefined;
-                    setHandoffReady(false);
-                    options.refresh();
+                    void create(intent);
                   }}
                 >
-                  {t('settings.cloudAccount.startNewPurchase')}
+                  {t(`settings.cloudAccount.${tracked.order ? 'reopenCheckout' : 'retryPurchase'}`)}
                 </Button>
-                <Button onClick={() => setNewIntent(false)}>{t('settings.cloudAccount.cancel')}</Button>
-              </>
-            )}
-          </>
-        )}
-        {!intent && notice && <Alert type='warning' content={t(`settings.cloudAccount.${notice}`)} />}
-        <Button onClick={options.refresh}>{t('settings.cloudAccount.refreshOptions')}</Button>
-      </Panel>
-      <Orders />
+                {handoffReady && (
+                  <Button
+                    disabled={!tracked.handoffAvailable}
+                    onClick={() => {
+                      const pending = handoff.current;
+                      if (
+                        !pending ||
+                        !pending.valid() ||
+                        !tracked.handoffAvailable ||
+                        pending.orderId !== tracked.order?.order_id ||
+                        !pending.open()
+                      )
+                        setNotice('checkoutFailed');
+                    }}
+                  >
+                    {t('settings.cloudAccount.openCheckout')}
+                  </Button>
+                )}
+                <Button onClick={tracked.refresh} disabled={!tracked.order}>
+                  {t('settings.cloudAccount.refreshOrder')}
+                </Button>
+                <Button disabled={busy} onClick={() => setNewIntent(true)}>
+                  {t('settings.cloudAccount.changePurchase')}
+                </Button>
+              </div>
+              {newIntent && (
+                <>
+                  <Alert type='warning' content={t('settings.cloudAccount.newPurchaseWarning')} />
+                  <Button
+                    onClick={() => {
+                      // This explicit new intent supersedes pending renderer continuations.
+                      // A previously authorized checkout can still exist remotely.
+                      flight.current++;
+                      setBusy(false);
+                      intentRef.current = undefined;
+                      setKnown(undefined);
+                      setIntent(undefined);
+                      setConflict(undefined);
+                      setNotice(undefined);
+                      setNewIntent(false);
+                      setSelection('');
+                      handoff.current = undefined;
+                      setHandoffReady(false);
+                      options.refresh();
+                    }}
+                  >
+                    {t('settings.cloudAccount.startNewPurchase')}
+                  </Button>
+                  <Button onClick={() => setNewIntent(false)}>{t('settings.cloudAccount.cancel')}</Button>
+                </>
+              )}
+            </>
+          )}
+          {!intent && notice && <Alert type='warning' content={t(`settings.cloudAccount.${notice}`)} />}
+        </Panel>
+      </Modal>
     </>
   );
 }

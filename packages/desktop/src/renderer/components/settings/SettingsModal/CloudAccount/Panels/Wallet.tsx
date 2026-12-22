@@ -1,17 +1,20 @@
-import React from 'react';
-import { Button, Collapse, Typography } from '@arco-design/web-react';
+import React, { useContext, useState } from 'react';
+import { Button, Collapse } from '@arco-design/web-react';
 import { useTranslation } from 'react-i18next';
 import type { CloudQuota, CloudQuotaView, CloudWallet } from '@/common/types/platform/cloudAccount';
 import { useCloudAccount } from '../Provider';
 import { formatAccountAmount, formatAccountTime } from './format';
 
-export const useQuota = () => {
-  const { t } = useTranslation();
-  return (value?: CloudQuota | null): string | undefined =>
-    value
-      ? `${value.amount} ${value.unit === 'new_api_quota' ? t('settings.cloudAccount.quotaUnit') : value.unit}`
-      : undefined;
-};
+import { Help, Plus } from '@icon-park/react';
+import { MaskToggle, MoneyVisibility, Sheet } from './Display/Controls';
+import { AccountStatusBar } from './Display/StatusBar';
+import s from './Display/Billing.module.css';
+
+/** Mask personal funds without changing account data. */
+export function useAmount() {
+  const { hidden } = useContext(MoneyVisibility);
+  return (value?: CloudQuota | null) => (hidden ? '••••' : formatAccountAmount(value));
+}
 export const Details: React.FC<React.PropsWithChildren<{ title?: string }>> = ({ title = 'details', children }) => {
   const { t } = useTranslation();
   return (
@@ -70,7 +73,7 @@ export const useSafeLabel = () => {
 export const Field: React.FC<{ name: string; children?: React.ReactNode }> = ({ name, children }) => {
   const { t } = useTranslation();
   return (
-    <div className='flex flex-wrap gap-8px text-12px min-w-0 [overflow-wrap:anywhere]'>
+    <div className={s.field}>
       <span className='text-t-secondary'>{t(`settings.cloudAccount.${name}`)}</span>
       <span>{children ?? t('settings.cloudAccount.unavailable')}</span>
     </div>
@@ -82,6 +85,7 @@ export const ReadState: React.FC<{ loading: boolean; failed: boolean; hasData: b
   hasData,
 }) => {
   const { t } = useTranslation();
+  if (!loading && !failed) return null;
   return (
     <div role='status' className='text-12px text-t-secondary'>
       {loading
@@ -92,27 +96,21 @@ export const ReadState: React.FC<{ loading: boolean; failed: boolean; hasData: b
     </div>
   );
 };
-export const Panel: React.FC<React.PropsWithChildren<{ title: string }>> = ({ title, children }) => {
+export function Panel({ title, children }: React.PropsWithChildren<{ title: string }>) {
   const { t } = useTranslation();
   return (
-    <section
-      data-cloud-panel={title}
-      aria-label={t(`settings.cloudAccount.${title}`)}
-      className='border border-solid border-[var(--color-border-2)] rd-8px p-12px flex flex-col gap-8px min-w-0'
-    >
-      <Typography.Title heading={6} className='!m-0'>
-        {t(`settings.cloudAccount.${title}`)}
-      </Typography.Title>
+    <section data-cloud-panel={title} aria-label={t(`settings.cloudAccount.${title}`)} className={s.panel}>
       {children}
     </section>
   );
-};
+}
 const QuotaView: React.FC<{ name: string; value?: CloudQuotaView }> = ({ name, value }) => {
   const label = useSafeLabel();
+  const amount = useAmount();
   return (
     <Field name={name}>
       {value?.status === 'available' || value?.status === 'limited'
-        ? (formatAccountAmount(value.amount) ?? label('unavailable'))
+        ? (amount(value.amount) ?? label('unavailable'))
         : label(value?.status)}
     </Field>
   );
@@ -133,75 +131,128 @@ function isEmptyBalance(wallet: CloudWallet): boolean {
     (item) => item.unlimited || Number(item.remaining?.display_amount?.amount ?? 0) > 0
   );
 }
-export function WalletPanel({ onTopUp }: { onTopUp?: () => void }) {
+const waves = (
+  <svg
+    className={s.waves}
+    viewBox='0 0 740 192'
+    preserveAspectRatio='none'
+    aria-hidden='true'
+    fill='none'
+    stroke='currentColor'
+  >
+    {Array.from({ length: 42 }, (_, index) => {
+      const t = index / 41;
+      return (
+        <path
+          key={index}
+          opacity={0.24 + 0.3 * Math.sin(Math.PI * t)}
+          d={`M0 ${195 - 63 * t} C160 ${26 + 98 * t} 212 ${11 + 196 * t} 389 ${80 + 82 * t} S585 ${185 - 225 * t} 776 ${-30 + 121 * t}`}
+        />
+      );
+    })}
+  </svg>
+);
+/** Display the server balance and keep subscriptions and device limits separate. */
+export function WalletPanel({ onTopUp }: { onTopUp: () => void }) {
   const cloud = useCloudAccount();
   const { t, i18n } = useTranslation();
   const label = useSafeLabel();
-  const quota = useQuota();
+  const { hidden } = useContext(MoneyVisibility);
+  const amount = useAmount();
+  const [details, setDetails] = useState(false);
   const wallet = cloud.wallet;
+  const balance = wallet?.wallet_balance;
+  const value =
+    balance?.status === 'available' || balance?.status === 'limited' ? balance.amount?.display_amount : undefined;
   return (
     <Panel title='wallet'>
-      <ReadState loading={cloud.walletLoading} failed={cloud.walletFailed} hasData={!!wallet} />
-      <div className='bg-fill-1 rd-8px p-16px flex flex-col gap-8px'>
-        <div className='text-12px text-t-secondary'>{t('settings.cloudAccount.walletBalance')}</div>
-        <div className='text-24px font-600 tabular-nums min-w-0 [overflow-wrap:anywhere]'>
-          {wallet?.wallet_balance.status === 'available' || wallet?.wallet_balance.status === 'limited'
-            ? (formatAccountAmount(wallet.wallet_balance.amount) ?? label('unavailable'))
-            : label(wallet?.wallet_balance.status)}
+      <div className={s.hero}>
+        {waves}
+        <div className={s.toolbar}>
+          <div className={s.inline}>
+            {t('settings.cloudAccount.walletBalance')} (USD) <MaskToggle />
+          </div>
+          <AccountStatusBar />
         </div>
-        <div className='text-12px text-t-secondary'>{t('settings.cloudAccount.quotaExplanation')}</div>
-        <div className='text-12px text-t-secondary'>{t('settings.cloudAccount.settlementNotice')}</div>
+        <div className={s.balance}>
+          {value ? (
+            hidden ? (
+              '••••'
+            ) : (
+              <bdi>{value.amount.startsWith('-') ? '−$' + value.amount.slice(1) : '$' + value.amount}</bdi>
+            )
+          ) : (
+            <span>
+              {cloud.walletLoading
+                ? '—'
+                : label(
+                    balance?.status === 'available' || balance?.status === 'limited' ? 'unavailable' : balance?.status
+                  )}
+            </span>
+          )}
+        </div>
+        <ReadState loading={cloud.walletLoading} failed={cloud.walletFailed} hasData={!!wallet} />
+        {balance?.reason && <span className={s.note}>{label(balance.reason)}</span>}
         {wallet && isEmptyBalance(wallet) && (
-          <div className='flex flex-wrap items-center justify-between gap-8px'>
-            <span className='text-12px text-warning'>{t('settings.cloudAccount.emptyBalance')}</span>
-            {onTopUp && (
-              <Button size='small' type='primary' onClick={onTopUp}>
-                {t('settings.cloudAccount.topUp')}
+          <span className='text-12px text-warning'>{t('settings.cloudAccount.emptyBalance')}</span>
+        )}
+        <div className={s.inline}>
+          <Button type='primary' size='large' icon={<Plus size={16} />} onClick={onTopUp}>
+            {t('settings.cloudAccount.topUp')}
+          </Button>
+          <Button type='text' icon={<Help size={16} />} onClick={() => setDetails(true)}>
+            {t('settings.cloudAccount.billingHelp')}
+          </Button>
+        </div>
+      </div>
+      {wallet &&
+        (wallet.device_limit.status === 'limited' ||
+          wallet.device_limit.reason ||
+          wallet.subscriptions.items.length > 0 ||
+          wallet.billing_preference === 'subscription_only') && (
+          <div className={s.inline}>
+            {wallet.device_limit.status === 'limited' && <QuotaView name='deviceLimit' value={wallet.device_limit} />}
+            {wallet.device_limit.reason && <span>{label(wallet.device_limit.reason)}</span>}
+            {(wallet.subscriptions.items.length > 0 || wallet.billing_preference === 'subscription_only') && (
+              <Button type='text' onClick={() => setDetails(true)}>
+                {t('settings.cloudAccount.subscriptions')} · {label(wallet.billing_preference)}
               </Button>
             )}
           </div>
         )}
-      </div>
-      {wallet?.wallet_balance.reason && <Field name='reason'>{label(wallet.wallet_balance.reason)}</Field>}
-      {wallet?.device_limit.reason && <Field name='reason'>{label(wallet.device_limit.reason)}</Field>}
-      {wallet && (
-        <>
-          <Field name='billingPreference'>{label(wallet.billing_preference)}</Field>
-          <QuotaView name='deviceLimit' value={wallet.device_limit} />
-          <Typography.Title heading={6} className='!m-0'>
-            {t('settings.cloudAccount.subscriptions')}
-          </Typography.Title>
-          <Field name='status'>{label(wallet.subscriptions.status)}</Field>
-          {wallet.subscriptions.status === 'available' && wallet.subscriptions.items.length === 0 && (
-            <div className='text-12px text-t-secondary'>{t('settings.cloudAccount.noSubscriptions')}</div>
-          )}
-          {wallet.subscriptions.items.map((item) => (
-            <div key={item.id} className='bg-fill-1 rd-4px p-8px flex flex-col gap-4px'>
-              <Field name='allowance'>
-                {item.unlimited ? label('unlimited') : (formatAccountAmount(item.remaining) ?? label('unavailable'))}
-              </Field>
-              <Field name='used'>{formatAccountAmount(item.used)}</Field>
-              <Field name='walletOverflow'>
-                {t(`settings.cloudAccount.${item.allow_wallet_overflow ? 'yes' : 'no'}`)}
-              </Field>
-              <Details>
-                {!item.unlimited && <Field name='allowance'>{quota(item.remaining)}</Field>}
-                <Field name='used'>{quota(item.used)}</Field>
-                <Field name='subscriptionId'>{item.id}</Field>
-                <Field name='allowanceState'>{label(item.allowance_state)}</Field>
-                <Field name='expiresAt'>{formatAccountTime(item.expires_at, i18n?.language)}</Field>
-                <Field name='nextResetAt'>{formatAccountTime(item.next_reset_at, i18n?.language)}</Field>
+      {details && (
+        <Sheet title={t('settings.cloudAccount.billingHelp')} onClose={() => setDetails(false)}>
+          <div>{t('settings.cloudAccount.quotaExplanation')}</div>
+          <div>{t('settings.cloudAccount.noTaskAccounting')}</div>
+          <div>{t('settings.cloudAccount.settlementNotice')}</div>
+          {wallet && (
+            <>
+              <Field name='billingPreference'>{label(wallet.billing_preference)}</Field>
+              <QuotaView name='deviceLimit' value={wallet.device_limit} />
+              <h3 className={s.title}>{t('settings.cloudAccount.subscriptions')}</h3>
+              {wallet.subscriptions.status !== 'available'
+                ? label(wallet.subscriptions.status)
+                : wallet.subscriptions.items.length === 0 && t('settings.cloudAccount.noSubscriptions')}
+              {wallet.subscriptions.items.map((item) => (
+                <div key={item.id} className={s.block}>
+                  <Field name='allowance'>{item.unlimited ? label('unlimited') : amount(item.remaining)}</Field>
+                  <Field name='used'>{amount(item.used)}</Field>
+                  <Field name='walletOverflow'>
+                    {t(`settings.cloudAccount.${item.allow_wallet_overflow ? 'yes' : 'no'}`)}
+                  </Field>
+                  <Field name='allowanceState'>{label(item.allowance_state)}</Field>
+                  <Field name='expiresAt'>{formatAccountTime(item.expires_at, i18n?.language)}</Field>
+                  <Field name='nextResetAt'>{formatAccountTime(item.next_reset_at, i18n?.language)}</Field>
+                  <Field name='subscriptionId'>{item.id}</Field>
+                </div>
+              ))}
+              <Details title='supportDetails'>
+                <Field name='asOf'>{formatAccountTime(wallet.as_of, i18n?.language)}</Field>
+                <Field name='readStartedAt'>{formatAccountTime(wallet.read_started_at, i18n?.language)}</Field>
               </Details>
-            </div>
-          ))}
-          <Details title='supportDetails'>
-            <Field name='walletBalance'>{quota(wallet.wallet_balance.amount)}</Field>
-            {wallet.device_limit.amount && <Field name='deviceLimit'>{quota(wallet.device_limit.amount)}</Field>}
-            <Field name='asOf'>{formatAccountTime(wallet.as_of, i18n?.language)}</Field>
-            <Field name='readStartedAt'>{formatAccountTime(wallet.read_started_at, i18n?.language)}</Field>
-            <Field name='unit'>{`${t('settings.cloudAccount.quotaUnit')} (new_api_quota)`}</Field>
-          </Details>
-        </>
+            </>
+          )}
+        </Sheet>
       )}
     </Panel>
   );

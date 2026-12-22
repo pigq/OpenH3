@@ -3,10 +3,10 @@ import { Button } from '@arco-design/web-react';
 import { Refresh } from '@icon-park/react';
 import { useTranslation } from 'react-i18next';
 import type { CloudAccountData, CloudUsage } from '@/common/types/platform/cloudAccount';
-import { useCloudAccount } from '../Provider';
-import { useCloudRead } from './useCloudRead';
-import { formatAccountTime } from './format';
-import { balanceBehindLedger, DEFAULT_USAGE_INPUT, sharedReadTime } from './freshness';
+import { useCloudAccount } from '../../Provider';
+import { useCloudRead } from '../useCloudRead';
+import { formatAccountTime } from '../format';
+import { balanceBehindLedger, DEFAULT_USAGE_INPUT, sharedReadTime } from '../freshness';
 
 const isUsage = (data: CloudAccountData): data is CloudUsage => !!data && 'completeness' in data;
 

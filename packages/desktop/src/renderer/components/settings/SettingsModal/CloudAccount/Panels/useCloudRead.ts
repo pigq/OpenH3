@@ -25,12 +25,13 @@ export function useCloudRead<T extends CloudAccountData>(
       keepPreviousData: false,
     }
   );
+  const refresh = useCallback(() => {
+    void query.mutate();
+  }, [query.mutate]);
   return {
     data: query.data?.scope === scope ? query.data.data : undefined,
     failed: query.error?.scope === scope,
     loading: query.isValidating,
-    refresh: () => {
-      void query.mutate();
-    },
+    refresh,
   };
 }

@@ -374,7 +374,7 @@ it('shows one shared read time and a short recent ledger, with no manual refresh
   const recent = within(await screen.findByRole('region', { name: 'settings.cloudAccount.recentActivity' }));
   expect(recent.getByText('model-1')).toBeVisible();
   expect(recent.getByText('model-3')).toBeVisible();
-  expect(recent.queryByText('model-4')).not.toBeInTheDocument();
+  expect(recent.getByText('model-4')).toBeVisible();
   expect(screen.queryByText('settings.cloudAccount.settling')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'settings.cloudAccount.retryRead' })).not.toBeInTheDocument();
   expect(within(document.querySelector('[data-cloud-status]') as HTMLElement).queryByRole('button')).toBeNull();
@@ -500,12 +500,12 @@ it.each([
     },
     true,
   ],
-] as const)('offers a wallet top-up with %s only when it can fund use', async (_name, patch, empty) => {
+] as const)('shows the empty warning with %s only when no other funding is available', async (_name, patch, empty) => {
   wallet = { ...baseWallet, wallet_balance: { status: 'available', amount: usd('0') }, ...patch } as CloudWallet;
   mount();
   await shared();
   expect(screen.queryByText('settings.cloudAccount.emptyBalance') !== null).toBe(empty);
-  expect(screen.queryByRole('button', { name: 'settings.cloudAccount.topUp' }) !== null).toBe(empty);
+  expect(screen.getByRole('button', { name: 'settings.cloudAccount.topUp' })).toBeVisible();
 });
 it('stops an automatic settlement round when the gateway rate limits a balance read', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -564,5 +564,5 @@ it('offers top-up next to an empty balance and returns to the balance on a new b
     )
   );
   expect(screen.getByRole('region', { name: 'settings.cloudAccount.wallet', exact: true })).toBeVisible();
-  expect(screen.getByText('settings.cloudAccount.supportDetails')).toBeInTheDocument();
+  expect(screen.getByText('settings.cloudAccount.billingHelp')).toBeInTheDocument();
 });

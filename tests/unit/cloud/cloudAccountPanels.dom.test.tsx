@@ -48,7 +48,16 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }
 import { CloudAccountProvider } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import CloudAccount from '@/renderer/components/settings/SettingsModal/CloudAccount';
 import { DevicesPanel } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/Devices';
-import { formatAccountTime } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/format';
+import openai from '@/renderer/assets/logos/models/chat/openai.svg';
+import nanobanana from '@/renderer/assets/logos/models/creation/nanobanana.svg';
+import bytedance from '@/renderer/assets/logos/models/creation/bytedance.svg';
+import alibaba from '@/renderer/assets/logos/models/platform/alibaba.svg';
+import claude from '@/renderer/assets/logos/models/chat/claude.svg';
+import { modelBrand } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/Display/modelBrand';
+import {
+  tokenCounts,
+  formatAccountTime,
+} from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/format';
 import { signalAccountActivity } from '@/renderer/components/settings/SettingsModal/CloudAccount/Panels/freshness';
 const wallet: CloudWallet = {
   read_started_at: 1700000000,
@@ -255,12 +264,14 @@ async function mount({ immediateSessionFocus = false, content = <CloudAccount />
   if (defaultTab !== 'overviewTab') {
     await screen.findByRole('tab', { name: `settings.cloudAccount.${defaultTab}` });
     selectTab(defaultTab);
+    if (defaultTab === 'purchaseTab')
+      fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.topUp' }));
   }
   return { ...view, tree };
 }
 async function click(key: string) {
   if (['applyFilters', 'nextPage', 'previousPage'].includes(key)) selectTab('activityTab');
-  if (key === 'refreshCatalog') selectTab('overviewTab');
+  if (key === 'refreshCatalog') selectTab('officialCatalog');
   if (
     [
       'confirmPurchase',
@@ -298,7 +309,7 @@ async function refocus() {
   });
 }
 async function revoke(label: string) {
-  selectTab('devicesTab');
+  await act(async () => selectTab('devicesTab'));
   const options = { name: `settings.cloudAccount.revoke ${label}` };
   fireEvent.click(screen.queryByRole('button', options) ?? (await screen.findByRole('button', options)));
 }
@@ -312,31 +323,202 @@ beforeEach(() => {
   f.request.mockReset().mockImplementation(async (r) => response(r));
 });
 afterEach(() => cleanup());
-it('shows exact server money and keeps account units and timestamps in collapsed details', async () => {
+it('preserves full precision for large counters and does not turn missing media usage into measured tokens', () => {
+  expect(tokenCounts('9007199254740993', '2', 'en-US')).toEqual({
+    input: '9,007,199,254,740,993',
+    output: '2',
+    total: '9,007,199,254,740,995',
+  });
+  expect(tokenCounts('0', '1024', 'de-DE')).toEqual({ input: '0', output: '1.024', total: '1.024' });
+  expect(tokenCounts('0', '0')).toBeUndefined();
+  expect(tokenCounts('', '123')).toBeUndefined();
+  expect(tokenCounts('123', '-1')).toBeUndefined();
+});
+it('uses bundled family icons before provider aliases and leaves unrecognized models unbranded', () => {
+  expect(modelBrand('vendor/GPT-image-2')).toBe(openai);
+  expect(modelBrand('nano-banana-pro', undefined, 'google')).toBe(nanobanana);
+  expect(modelBrand('seedance-2.0')).toBe(bytedance);
+  expect(modelBrand('wan2.2')).toBe(alibaba);
+  expect(modelBrand('alias', undefined, 'Anthropic')).toBe(claude);
+  expect(modelBrand('anthropic/unknown-model')).toBe(claude);
+  expect(modelBrand('google/veo-3.1')).toBe(modelBrand('google'));
+  expect(modelBrand('google/veo-3.1')).not.toBe(modelBrand('gemini'));
+  expect(modelBrand('other-private-model', undefined, 'https://example.invalid')).toBeUndefined();
+});
+
+it('shows five recent entries, masks monetary data across tabs and only totals reported debits on this page', async () => {
+  const row = {
+    id: 'a',
+    created_at: 1699999999,
+    kind: 'consume',
+    direction: 'debit',
+    model: 'gpt-6.3-astra',
+    prompt_tokens: '4000',
+    completion_tokens: '256',
+    request_id: 'request-a',
+    device_id: 'other',
+    quota: { amount: '-7000', unit: 'new_api_quota', display_amount: { amount: '-0.014', currency: 'USD' } },
+  } as const;
+  const mediaRow = (model: string) => ({
+    ...row,
+    model,
+    id: model,
+    prompt_tokens: '0',
+    completion_tokens: '0',
+    quota: null,
+  });
+  f.request.mockImplementation(async (req) => {
+    if (req.operation === 'models')
+      return {
+        success: true,
+        data: {
+          status: 'available',
+          quote_semantics: 'observed_rules_not_frozen_final_charge',
+          models: [{ ...catalogModel, model_id: row.model, display_name: 'GPT-6.3 Astra' }],
+        },
+      };
+    if (req.operation !== 'usage') return response(req);
+    return {
+      success: true,
+      data: {
+        read_started_at: 1700000000,
+        as_of: 1700000001,
+        status: 'available',
+        completeness: 'not_reconciled',
+        page: 1,
+        page_size: 20,
+        has_more: true,
+        items: [
+          row,
+          { ...row, id: 'b', kind: 'refund', direction: 'credit' },
+          mediaRow('seedance-2.0'),
+          mediaRow('nano-banana-pro'),
+          mediaRow('unknown'),
+          { ...row, id: 'last', model: 'other-model', prompt_tokens: '10', completion_tokens: '0' },
+        ],
+      },
+    };
+  });
+  await mount();
+  await screen.findByText('Alice');
+  const overview = within(recent());
+  expect(await overview.findAllByText('GPT-6.3 Astra')).toHaveLength(2);
+  expect(overview.queryByText('other-model')).toBeNull();
+  expect(overview.getByText('seedance-2.0').closest('button')!.querySelector('img')).toBeInTheDocument();
+  expect(overview.getByText('unknown').closest('button')!.querySelector('img')).toBeNull();
+  expect(overview.getByText('+$0.014')).toBeVisible();
+  await click('hideAmounts');
+  expect(document.body.textContent).not.toContain('$0.014');
+  expect(document.body.textContent).not.toContain('199999999999999');
+  await click('viewAllActivity');
+  const ledger = within(screen.getByRole('region', { name: 'settings.cloudAccount.usage' }));
+  expect(await ledger.findByText('other-model')).toBeVisible();
+  expect(ledger.getByText('4,266')).toBeVisible();
+  expect(ledger.getAllByText('4,256')).toHaveLength(2);
+  expect(ledger.queryByText(/0\.014/)).toBeNull();
+  fireEvent.click(ledger.getAllByText('GPT-6.3 Astra')[0]);
+  expect(await screen.findByText('request-a')).toBeVisible();
+  expect(screen.getByText('gpt-6.3-astra')).toBeVisible();
+  expect(screen.getByText('4,000')).toBeVisible();
+  expect(screen.getByText('256')).toBeVisible();
+  expect(document.body.textContent).not.toContain('$0.014');
+});
+
+it('pages and filters chat prices and fetches the read-only media catalog only on first media view', async () => {
+  const desktop = window.electronAPI;
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {}, writable: true });
+  const reads = () => f.request.mock.calls.filter(([req]) => req.operation === 'mediaModelsV2');
+  try {
+    f.request.mockImplementation(async (req) => {
+      if (req.operation === 'models')
+        return {
+          success: true,
+          data: {
+            status: 'available',
+            quote_semantics: 'observed_rules_not_frozen_final_charge',
+            models: Array.from({ length: 7 }, (_, index) => ({
+              ...catalogModel,
+              model_id: 'gpt-' + index,
+              display_name: 'Chat ' + index,
+              quotes: catalogModel.quotes.slice(0, 1),
+            })),
+          },
+        };
+      if (req.operation === 'mediaModelsV2')
+        return {
+          success: true,
+          data: {
+            version: 2,
+            account_id: '42',
+            account_key: 'issuer-a-42',
+            models: [
+              {
+                model_id: 'nano-banana-pro',
+                display_name: 'Nano Banana Pro',
+                kind: 'image',
+                modes: ['text_to_image'],
+                sizes: [],
+                ratios: [],
+                duration: undefined,
+                price: { unit: 'image', usd: 0.12 },
+              },
+              {
+                model_id: 'seedance',
+                display_name: 'Seedance',
+                kind: 'video',
+                modes: ['text_to_video'],
+                sizes: [],
+                ratios: [],
+                duration: undefined,
+                price: { unit: 'second', usd: 0.07 },
+              },
+            ],
+          },
+        };
+      return response(req);
+    });
+    await mount();
+    await screen.findByText('Alice');
+    selectTab('officialCatalog');
+    const prices = within(screen.getByRole('region', { name: 'settings.cloudAccount.officialCatalog' }));
+    expect(await prices.findByText('Chat 0')).toBeVisible();
+    expect(prices.queryByText('Chat 6')).toBeNull();
+    fireEvent.click(prices.getByRole('button', { name: 'settings.cloudAccount.nextPage' }));
+    expect(prices.getByText('Chat 6')).toBeVisible();
+    fireEvent.change(prices.getByLabelText('settings.cloudAccount.searchModel'), { target: { value: 'GPT-1' } });
+    expect(prices.getByText('Chat 1')).toBeVisible();
+    expect(prices.getByText('$0.012345')).toBeVisible();
+    expect(reads()).toHaveLength(0);
+    fireEvent.click(prices.getByText('guid.templateFilters.image'));
+    expect(await prices.findByText('Nano Banana Pro')).toBeVisible();
+    expect(prices.getByText('guid.creation.media.price.image')).toBeVisible();
+    fireEvent.click(prices.getByText('guid.templateFilters.video'));
+    expect(await prices.findByText('Seedance')).toBeVisible();
+    expect(prices.getByText('guid.creation.media.price.second')).toBeVisible();
+    expect(reads()).toHaveLength(1);
+  } finally {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: desktop, writable: true });
+  }
+});
+
+it('shows exact server money and separates billing details without exposing internal units', async () => {
   f.request.mockImplementation(async (r) =>
     r.operation === 'wallet' ? { success: true, data: { ...wallet, as_of: 9000000000000 } } : response(r)
   );
   await mount();
-  expect(await screen.findByText('-199999999999999.999998 USD')).toBeVisible();
+  expect(await screen.findByText('−$199999999999999.999998')).toBeVisible();
   expect(screen.getByText('0.001998 USD')).toBeVisible();
-  expect(screen.getByText('0.000084 USD')).toBeVisible();
-  const rawBalance = screen.getByText('-99999999999999999999 settings.cloudAccount.quotaUnit');
-  const balance = screen.getByRole('region', { name: 'settings.cloudAccount.wallet', exact: true });
-  const details = within(balance).getByRole('button', { name: 'settings.cloudAccount.supportDetails' });
+  expect(screen.queryByText('0.000084 USD')).not.toBeInTheDocument();
+  await click('billingHelp');
+  expect(await screen.findByText('0.000084 USD')).toBeVisible();
+  const details = screen.getByRole('button', { name: 'settings.cloudAccount.supportDetails' });
   expect(details).toHaveAttribute('aria-expanded', 'false');
-  expect(details.parentElement).toContainElement(rawBalance);
-  expect(details.parentElement).toContainElement(screen.getByText('999 settings.cloudAccount.quotaUnit'));
-  const allowance = screen.getByText('42 settings.cloudAccount.quotaUnit');
-  expect(allowance.closest('.arco-collapse-item')?.querySelector('[aria-expanded]')).toHaveAttribute(
-    'aria-expanded',
-    'false'
-  );
-  const timestamp = within(balance).getByText(formatAccountTime(1700000000)!);
-  expect(details.parentElement).toContainElement(timestamp);
-  expect(details.parentElement).toContainElement(within(balance).getByText('settings.cloudAccount.unavailable'));
+  expect(details.parentElement).toContainElement(screen.getByText(formatAccountTime(1700000000)!));
+  expect(details.parentElement).toContainElement(screen.getByText('settings.cloudAccount.unavailable'));
   expect(screen.queryByText('9000000000000')).not.toBeInTheDocument();
   fireEvent.click(details);
   expect(details).toHaveAttribute('aria-expanded', 'true');
+  expect(document.body.textContent).not.toMatch(/new_api_quota|quotaUnit|99999999999999999999/);
 });
 it('shows unavailable money without deriving it from raw account units', async () => {
   f.request.mockImplementation(async (r) =>
@@ -352,43 +534,79 @@ it('shows unavailable money without deriving it from raw account units', async (
   );
   await mount();
   const balance = await screen.findByRole('region', { name: 'settings.cloudAccount.wallet', exact: true });
-  expect(await within(balance).findByText('500000 settings.cloudAccount.quotaUnit')).toBeInTheDocument();
-  expect(within(balance).getByRole('button', { name: 'settings.cloudAccount.supportDetails' })).toHaveAttribute(
-    'aria-expanded',
-    'false'
-  );
+  expect(within(balance).queryByText(/500000|quotaUnit/)).not.toBeInTheDocument();
   expect(within(balance).getByText('settings.cloudAccount.unavailable')).toBeVisible();
   expect(within(balance).queryByText('1 USD')).not.toBeInTheDocument();
 });
 it('retains failed same-session wallet as visibly stale and clears on owner replacement before late result', async () => {
   const view = await mount();
-  await screen.findByText('-99999999999999999999 settings.cloudAccount.quotaUnit');
+  await screen.findByText('−$199999999999999.999998');
   f.request.mockImplementation(async (r) =>
     r.operation === 'wallet' ? { success: false, code: 'CLOUD_TRANSPORT', error: 'RAW SECRET' } : response(r)
   );
   act(() => signalAccountActivity());
   expect(await screen.findByText('settings.cloudAccount.stale')).toBeInTheDocument();
-  expect(screen.getByText('-99999999999999999999 settings.cloudAccount.quotaUnit')).toBeInTheDocument();
+  expect(screen.getByText('−$199999999999999.999998')).toBeInTheDocument();
   f.owner = 'b';
   f.request.mockImplementation((r) =>
     r.operation === 'wallet' ? new Promise(() => {}) : Promise.resolve(response(r))
   );
   view.rerender(view.tree());
-  expect(screen.queryByText('-99999999999999999999 settings.cloudAccount.quotaUnit')).not.toBeInTheDocument();
+  expect(screen.queryByText('−$199999999999999.999998')).not.toBeInTheDocument();
   expect(screen.queryByText('RAW SECRET')).not.toBeInTheDocument();
+});
+it('resolves an exact catalog label to the corresponding ledger ID', async () => {
+  await mount();
+  await screen.findByText('actual-model');
+  selectTab('officialCatalog');
+  await screen.findAllByText('Duplicate');
+  selectTab('activityTab');
+  fireEvent.change(screen.getByLabelText('settings.cloudAccount.filterModel'), { target: { value: 'Duplicate' } });
+  await click('applyFilters');
+  await waitFor(() =>
+    expect(f.request).toHaveBeenCalledWith({
+      operation: 'usage',
+      input: { page: 1, page_size: 20, model: 'duplicate' },
+    })
+  );
+});
+it('applies page size on commit, retaining the active model and restarting at the first page', async () => {
+  await mount();
+  await screen.findByText('actual-model');
+  selectTab('activityTab');
+  fireEvent.change(screen.getByLabelText('settings.cloudAccount.filterModel'), { target: { value: 'gpt' } });
+  await click('applyFilters');
+  await click('nextPage');
+  const size = screen.getByLabelText('settings.cloudAccount.pageSize');
+  fireEvent.change(size, { target: { value: '30' } });
+  fireEvent.keyDown(size, { key: 'Enter' });
+  await waitFor(() =>
+    expect(f.request).toHaveBeenCalledWith({ operation: 'usage', input: { page: 1, page_size: 30, model: 'gpt' } })
+  );
+  fireEvent.change(size, { target: { value: '25' } });
+  fireEvent.blur(size);
+  await waitFor(() =>
+    expect(f.request).toHaveBeenCalledWith({ operation: 'usage', input: { page: 1, page_size: 25, model: 'gpt' } })
+  );
 });
 it('uses validated filters, resets page, and displays refund/request association without task totals', async () => {
   await mount();
-  await screen.findByText('req-actual');
+  await screen.findByText('actual-model');
   selectTab('activityTab');
   const ledger = within(screen.getByRole('region', { name: 'settings.cloudAccount.usage', exact: true }));
-  expect(ledger.getByText('0.2468 USD')).toBeVisible();
-  const rawAmount = screen.getByText('123400 settings.cloudAccount.quotaUnit');
-  expect(rawAmount.closest('.arco-collapse-item')?.querySelector('[aria-expanded]')).toHaveAttribute(
-    'aria-expanded',
-    'false'
-  );
-  expect(ledger.getByText('settings.cloudAccount.credit')).toBeInTheDocument();
+  expect(ledger.getByText('+$0.2468')).toBeVisible();
+  expect(ledger.getByText('settings.cloudAccount.refund')).toBeVisible();
+  expect(ledger.getByText(/1,000/)).toBeVisible();
+  expect(ledger.queryByText('settings.cloudAccount.pageTokens')).toBeNull();
+  expect(ledger.getByText('settings.cloudAccount.not_reconciled')).toBeVisible();
+  fireEvent.click(ledger.getByText('actual-model'));
+  expect(await screen.findByText('req-actual')).toBeVisible();
+  expect(screen.getByText('999')).toBeVisible();
+  expect(screen.getByText('1', { selector: 'div[class*="field"] > span' })).toBeVisible();
+  expect(screen.getByText('settings.cloudAccount.credit')).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/123400|quotaUnit/);
+  fireEvent.click(document.querySelector('.arco-drawer-close-icon')!);
+
   expect(ledger.getByText('settings.cloudAccount.not_reconciled')).toBeInTheDocument();
   await click('nextPage');
   await waitFor(() =>
@@ -402,7 +620,7 @@ it('uses validated filters, resets page, and displays refund/request association
       input: { page: 1, page_size: 20, model: 'new-model' },
     })
   );
-  expect(screen.getByText('settings.cloudAccount.noTaskAccounting')).toBeInTheDocument();
+  expect(ledger.getByText('settings.cloudAccount.noTaskAccounting')).toBeInTheDocument();
 });
 it('requires deliberate revoke and purpose-bound proof; cancellation clears proof and target', async () => {
   f.request.mockImplementation(async (r) =>
@@ -440,15 +658,26 @@ it('requires deliberate revoke and purpose-bound proof; cancellation clears proo
 });
 it('explains ambiguous protocol catalog without offering a callable selection', async () => {
   await mount();
-  expect((await screen.findAllByText('settings.cloudAccount.ambiguous_model_protocol')).length).toBe(2);
-  expect(screen.getByText('Responses')).toBeInTheDocument();
-  expect(screen.getByText('ChatCompletions')).toBeInTheDocument();
-  expect(screen.getAllByText('0.012345')).toHaveLength(2);
-  expect(screen.getAllByText('tokens * 0.00001')).toHaveLength(2);
-  expect(screen.getAllByText('web_search: 10.25')).toHaveLength(2);
-  expect(screen.getAllByText('settings.cloudAccount.conditionNotice')).toHaveLength(2);
-  expect(screen.queryByRole('button', { name: /duplicate/ })).not.toBeInTheDocument();
-  expect(screen.getByText('settings.cloudAccount.quoteNotice')).toBeInTheDocument();
+  await screen.findByText('Alice');
+  selectTab('officialCatalog');
+  expect(await screen.findAllByText('settings.cloudAccount.ambiguous_model_protocol')).toHaveLength(2);
+  expect(screen.queryByText('tokens * 0.00001')).not.toBeInTheDocument();
+  expect(screen.getByText('settings.cloudAccount.quoteNotice')).toBeVisible();
+  const rows = screen.getAllByText('Duplicate');
+  const checkDetails = async (i: number, protocol: string) => {
+    fireEvent.click(rows[i]);
+    expect(await screen.findByText(protocol)).toBeVisible();
+    expect(screen.getByText('0.012345')).toBeInTheDocument();
+    expect(screen.getByText('tokens * 0.00001')).toBeInTheDocument();
+    expect(screen.getByText('web_search: 10.25')).toBeInTheDocument();
+    expect(screen.getByText('settings.cloudAccount.conditionNotice')).toBeInTheDocument();
+    expect(screen.queryByText('500000')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /selectModel/i })).not.toBeInTheDocument();
+    fireEvent.click(document.querySelector('.arco-drawer-close-icon')!);
+    await waitFor(() => expect(screen.queryByText(protocol)).toBeNull());
+  };
+  await checkDetails(0, 'Responses');
+  await checkDetails(1, 'ChatCompletions');
 });
 function deferred() {
   let resolve: (r: CloudAccountResponse) => void = vi.fn();
@@ -463,7 +692,7 @@ it('rejects stale usage filter/page results and validates UTF8 and ordered times
     r.operation === 'usage' && r.input.page === 2 ? late.promise : Promise.resolve(response(r))
   );
   await mount();
-  await screen.findByText('req-actual');
+  await screen.findByText('actual-model');
   await click('nextPage');
   await waitFor(() =>
     expect(f.request).toHaveBeenCalledWith({ operation: 'usage', input: { page: 2, page_size: 20 } })
@@ -471,6 +700,8 @@ it('rejects stale usage filter/page results and validates UTF8 and ordered times
   fireEvent.change(screen.getByLabelText('settings.cloudAccount.filterModel'), { target: { value: '界'.repeat(86) } });
   expect(screen.getByRole('button', { name: 'settings.cloudAccount.applyFilters' })).toBeDisabled();
   fireEvent.change(screen.getByLabelText('settings.cloudAccount.filterModel'), { target: { value: 'fresh' } });
+  fireEvent.click(screen.getAllByRole('combobox')[0]);
+  fireEvent.click(await screen.findByText('settings.cloudAccount.customTime', { selector: '.arco-select-option' }));
   const startTime = screen.getByLabelText('settings.cloudAccount.startTime');
   const endTime = screen.getByLabelText('settings.cloudAccount.endTime');
   fireEvent.change(startTime, { target: { value: '2026-12-02' } });
@@ -479,7 +710,7 @@ it('rejects stale usage filter/page results and validates UTF8 and ordered times
   fireEvent.change(startTime, { target: { value: '' } });
   fireEvent.change(endTime, { target: { value: '' } });
   await click('applyFilters');
-  await screen.findByText('req-actual');
+  await within(screen.getByRole('region', { name: 'settings.cloudAccount.usage' })).findByText('actual-model');
   await act(async () =>
     late.resolve({
       success: true,
@@ -507,7 +738,7 @@ it('rejects stale usage filter/page results and validates UTF8 and ordered times
       },
     })
   );
-  expect(screen.queryByText('old-request')).not.toBeInTheDocument();
+  expect(screen.queryByText('old-filter')).not.toBeInTheDocument();
 });
 it('rejects a delayed old grant wallet after same-account generation replacement', async () => {
   const late = deferred();
@@ -529,10 +760,16 @@ it('rejects a delayed old grant wallet after same-account generation replacement
   await act(async () =>
     late.resolve({
       success: true,
-      data: { ...wallet, wallet_balance: { status: 'available', amount: { amount: '111111', unit: 'new_api_quota' } } },
+      data: {
+        ...wallet,
+        wallet_balance: {
+          status: 'available',
+          amount: { amount: '111111', unit: 'new_api_quota', display_amount: { amount: '0.222222', currency: 'USD' } },
+        },
+      },
     })
   );
-  expect(screen.queryByText('111111 settings.cloudAccount.quotaUnit')).not.toBeInTheDocument();
+  expect(screen.queryByText('$0.222222')).not.toBeInTheDocument();
 });
 it('keeps unconfirmed current revoke connected, then confirmed removal clears official identity without retry', async () => {
   let confirmed = false;
@@ -544,6 +781,8 @@ it('keeps unconfirmed current revoke connected, then confirmed removal clears of
       : response(r)
   );
   await mount();
+  await screen.findByText('Alice');
+  selectTab('devicesTab');
   await screen.findByText('This desktop');
   await revoke('This desktop');
   await click('confirmRevoke');
@@ -575,6 +814,8 @@ it('cannot authorize a different-purpose challenge', async () => {
         : response(r)
   );
   await mount();
+  await screen.findByText('Alice');
+  selectTab('devicesTab');
   await screen.findByText('Laptop');
   await revoke('Laptop');
   await click('confirmRevoke');
@@ -585,6 +826,8 @@ it('clears target and proof on owner switch; delayed revoke A cannot clear conne
   const late = deferred();
   f.request.mockImplementation((r) => (r.operation === 'revokeDevice' ? late.promise : Promise.resolve(response(r))));
   const view = await mount();
+  await screen.findByText('Alice');
+  selectTab('devicesTab');
   await screen.findByText('This desktop');
   await revoke('This desktop');
   await click('confirmRevoke');
@@ -626,11 +869,13 @@ it('shows unavailable wallet/usage and empty log pages as unknown accounting, wi
   );
   await mount();
   expect(await screen.findByText('settings.cloudAccount.batch_updates_enabled')).toBeInTheDocument();
-  expect(screen.getByText('settings.cloudAccount.unlimited')).toBeInTheDocument();
-  expect(within(recent()).getByText('settings.cloudAccount.emptyUsage')).toBeVisible();
+  expect(screen.queryByText('settings.cloudAccount.unlimited')).not.toBeInTheDocument();
+  expect(within(recent()).getByText('settings.cloudAccount.readFailed')).toBeVisible();
+  expect(within(recent()).queryByText('settings.cloudAccount.emptyUsage')).toBeNull();
   selectTab('activityTab');
   const ledger = within(screen.getByRole('region', { name: 'settings.cloudAccount.usage', exact: true }));
-  expect(ledger.getByText('settings.cloudAccount.emptyUsage')).toBeVisible();
+  expect(ledger.getByText('settings.cloudAccount.readFailed')).toBeVisible();
+  expect(ledger.queryByText('settings.cloudAccount.emptyUsage')).toBeNull();
   expect(screen.queryByText('SECRET_RAW_REASON')).not.toBeInTheDocument();
 });
 it('finishes other-device proof once and renders the refreshed authoritative device list', async () => {
@@ -673,6 +918,8 @@ it('finishes other-device proof once and renders the refreshed authoritative dev
     return response(r);
   });
   await mount();
+  await screen.findByText('Alice');
+  selectTab('devicesTab');
   await screen.findByText('Laptop');
   await revoke('Laptop');
   await click('confirmRevoke');
@@ -703,11 +950,15 @@ it('settles a login catalog interrupted by opening and cancelling a device dialo
   fireEvent.change(await screen.findByLabelText('settings.cloudAccount.username'), { target: { value: 'alice' } });
   fireEvent.change(screen.getByLabelText('settings.cloudAccount.password'), { target: { value: 'password' } });
   await click('login');
+  await screen.findByText('Alice');
+  selectTab('devicesTab');
   await screen.findByText('Laptop');
   await revoke('Laptop');
   await click('cancel');
   await act(async () => original.resolve({ success: false, code: 'CLOUD_TRANSPORT', error: 'OLD SECRET' }));
-  await screen.findByText('Responses');
+  await screen.findByText('Alice');
+  selectTab('officialCatalog');
+  await screen.findAllByText('Duplicate');
   const before = catalogs;
   await click('refreshCatalog');
   await waitFor(() => expect(catalogs).toBe(before + 1));
@@ -721,14 +972,16 @@ it('permits a new catalog refresh when a same-session device action supersedes a
     r.operation === 'models' && ++catalogs === 2 ? original.promise : Promise.resolve(response(r))
   );
   await mount();
-  await screen.findByText('Responses');
+  await screen.findByText('Alice');
+  selectTab('officialCatalog');
+  await screen.findAllByText('Duplicate');
   await click('refreshCatalog');
   await revoke('Laptop');
   await click('cancel');
   await act(async () => original.resolve({ success: false, code: 'CLOUD_TRANSPORT', error: 'OLD SECRET' }));
   await click('refreshCatalog');
   await waitFor(() => expect(catalogs).toBe(3));
-  expect(screen.getByText('Responses')).toBeInTheDocument();
+  expect(screen.getAllByText('Duplicate')).toHaveLength(2);
   expect(screen.queryByText('settings.cloudAccount.catalogFailed')).not.toBeInTheDocument();
 });
 
@@ -779,7 +1032,7 @@ function purchaseResponse(r: CloudAccountRequest): CloudAccountResponse {
   return response(r);
 }
 async function buy() {
-  const options = { name: '71.23 CNY · settings.cloudAccount.alipay' };
+  const options = { name: /10 USD.*71.23 CNY/ };
   const target = screen.queryByRole('radio', options) ?? (await screen.findByRole('radio', options));
   await act(async () => {
     fireEvent.click(target);
@@ -812,6 +1065,38 @@ describe('native purchase and owned orders', () => {
     vi.restoreAllMocks();
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: desktop, writable: true });
   });
+  it('keeps the exact offer when switching payment methods and reopening the same order', async () => {
+    const wechat = { ...purchaseQuote, payment_method: 'wxpay', payable_money: '72.56', quote_version: 'c'.repeat(64) };
+    f.request.mockImplementation(async (req) => {
+      if (req.operation === 'topupOptions')
+        return {
+          success: true,
+          data: { status: 'available', options: [purchaseQuote, wechat], unsupported_providers: [] },
+        };
+      if (req.operation === 'topupCreateAndOpen') return { success: true, data: purchaseOrder(wechat) };
+      if (req.operation === 'topupOrders' && creates().length > 0)
+        return { success: true, data: { items: [purchaseOrder(wechat)], has_more: false, next_before_id: 0 } };
+      return purchaseResponse(req);
+    });
+    await mount();
+    fireEvent.click(await screen.findByRole('radio', { name: /10 USD.*71.23 CNY/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /wxpay.*72.56 CNY/ }));
+    expect(screen.getByRole('radio', { name: /10 USD.*72.56 CNY/ })).toBeChecked();
+    await click('confirmPurchase');
+    await screen.findByText('original-order');
+    expect(creates()).toHaveLength(1);
+    expect(creates()[0].input).toMatchObject({
+      amount: 10,
+      payment_method: 'wxpay',
+      quote_version: wechat.quote_version,
+    });
+    fireEvent.click(document.querySelector('.arco-modal-close-icon')!);
+    expect(await ownedRegion().findByText('original-order')).toBeVisible();
+    await click('currentPurchase');
+    expect(await purchaseRegion().findByText('original-order')).toBeVisible();
+    expect(creates()).toHaveLength(1);
+  });
+
   it('shows unavailable top-up without unsupported providers or a buy path', async () => {
     f.request.mockImplementation(async (r) =>
       r.operation === 'topupOptions'
@@ -824,27 +1109,16 @@ describe('native purchase and owned orders', () => {
     expect(screen.queryByRole('button', { name: 'settings.cloudAccount.confirmPurchase' })).not.toBeInTheDocument();
     expect(creates()).toHaveLength(0);
   });
-  it('renders exact amount, payment total, quota/unit, versions and fee scope from options', async () => {
+  it('shows the face value and exact payable total without raw quota, provider or version strings', async () => {
     await mount();
-    await screen.findByRole('radio', { name: '71.23 CNY · settings.cloudAccount.alipay' });
+    await screen.findByRole('radio', { name: /10 USD.*71.23 CNY/ });
     const panel = purchaseRegion();
-    for (const value of [
-      '10 USD',
-      '71.23 CNY',
-      '5000001 settings.cloudAccount.quotaUnit',
-      'settings.cloudAccount.alipay',
-      'epay_v1',
-      'settings.cloudAccount.gatewayTotal',
-      'a'.repeat(64),
-      'b'.repeat(64),
-    ])
-      expect(panel.getByText(value, { exact: true })).toBeInTheDocument();
-    expect(panel.getByText('71.23 CNY', { exact: true })).toBeVisible();
-    const details = panel.getByRole('button', { name: 'settings.cloudAccount.purchaseDetails' });
-    expect(details).toHaveAttribute('aria-expanded', 'false');
-    expect(details.parentElement).toContainElement(panel.getByText('5000001 settings.cloudAccount.quotaUnit'));
-    expect(details.parentElement).toContainElement(panel.getByText('a'.repeat(64)));
+    expect(panel.getByText('10 USD')).toBeVisible();
+    expect(panel.getByText('71.23 CNY')).toBeVisible();
+    expect(panel.getByText('settings.cloudAccount.purchaseNotice')).toBeVisible();
+    expect(document.body.textContent).not.toMatch(/5000001|quotaUnit|epay_v1|a{64}|b{64}/);
     expect(creates()).toHaveLength(0);
+
     await buy();
     expect(await panel.findByText('original-order')).toBeInTheDocument();
     expect(creates()).toHaveLength(1);
@@ -927,7 +1201,7 @@ describe('native purchase and owned orders', () => {
         : purchaseResponse(r)
     );
     await mount();
-    await screen.findByRole('radio', { name: '71.23 CNY · settings.cloudAccount.alipay' });
+    await screen.findByRole('radio', { name: /10 USD.*71.23 CNY/ });
     vi.useFakeTimers();
     await buy();
     await advance(0);
@@ -989,7 +1263,7 @@ describe('native purchase and owned orders', () => {
     expect(purchaseRegion().getByText('settings.cloudAccount.order_paid')).toBeInTheDocument();
     expect(f.request.mock.calls.filter(([r]) => r.operation === 'wallet')).toHaveLength(walletBefore + 1);
     expect(f.request.mock.calls.filter(([r]) => r.operation === 'usage')).toHaveLength(usageBefore + 1);
-    expect(screen.getByText('-99999999999999999999 settings.cloudAccount.quotaUnit')).toBeInTheDocument();
+    expect(screen.getByText('−$199999999999999.999998')).toBeInTheDocument();
     expect(
       f.request.mock.calls.every(([r]) =>
         [
@@ -1217,7 +1491,7 @@ describe('native purchase and owned orders', () => {
   it('permits keyboard selection and confirmation without launching checkout', async () => {
     const user = userEvent.setup();
     await mount();
-    const radio = await screen.findByRole('radio', { name: '71.23 CNY · settings.cloudAccount.alipay' });
+    const radio = await screen.findByRole('radio', { name: /10 USD.*71.23 CNY/ });
     radio.focus();
     await user.keyboard(' ');
     const confirm = screen.getByRole('button', { name: 'settings.cloudAccount.confirmPurchase' });
@@ -1265,6 +1539,10 @@ describe('native purchase and owned orders', () => {
     expect(orderReads()).toHaveLength(1);
     await advance(10000);
     expect(orderReads()).toHaveLength(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.cloudAccount.topUp' }));
+    });
+    await advance(100);
     await buy();
     await click('logout');
     await advance(0);
@@ -1562,7 +1840,7 @@ describe('native purchase and owned orders', () => {
     await click('refreshOrders');
     expect(f.request.mock.calls.filter(([r]) => r.operation === 'wallet')).toHaveLength(wallets + 1);
     expect(f.request.mock.calls.filter(([r]) => r.operation === 'usage')).toHaveLength(usages + 1);
-    expect(screen.getByText('-99999999999999999999 settings.cloudAccount.quotaUnit')).toBeInTheDocument();
+    expect(screen.getByText('−$199999999999999.999998')).toBeInTheDocument();
     expect(purchaseRegion().queryByText('original-order')).not.toBeInTheDocument();
   });
   it('deduplicates paid detail and history billing notifications within the same live scope', async () => {
@@ -1606,6 +1884,8 @@ describe('native purchase and owned orders', () => {
     await click('refreshOrders');
     f.owner = 'b';
     view.rerender(view.tree());
+    await screen.findByText('Alice');
+    selectTab('purchaseTab');
     await screen.findByText('settings.cloudAccount.emptyOrders');
     const wallets = f.request.mock.calls.filter(([r]) => r.operation === 'wallet').length;
     const usages = f.request.mock.calls.filter(([r]) => r.operation === 'usage').length;

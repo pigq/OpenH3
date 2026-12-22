@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { useAccountMedia } from './useAccountMedia';
 import { ACCOUNT_MEDIA_BUDGET, accountMediaId } from '@/common/chat/document/creation/accountMedia';
 import { imageExts } from '@/renderer/services/FileService';
-import { formatCurrency } from '@/renderer/services/i18n/format';
+import { useAccountMediaPrice } from '@/renderer/hooks/agent/useAccountMediaDirectory';
 import CloudModelSetup from './CloudModelSetup';
 import CloudVideoSetup from './CloudVideoSetup';
 import type {
@@ -37,7 +37,8 @@ export default function CreationControls({
   accountMedia,
   files = [],
 }: Props) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const priceHint = useAccountMediaPrice();
   const [open, setOpen] = useState(false);
   const [configuring, setConfiguring] = useState<CreationModel>();
   const [saving, setSaving] = useState(false);
@@ -101,17 +102,6 @@ export default function CreationControls({
               : 0;
     return modeCap > 0 ? Math.min(media.image_input.max_count, budget.max_count, modeCap) : undefined;
   };
-  const priceHint = (item: CreationModel): string | undefined => {
-    const price = item.source === 'cloud' ? item.accountMedia?.price : undefined;
-    if (!price) return undefined;
-    const amount = formatCurrency(price.usd, 'USD', i18n.language, {
-      currencyDisplay: 'narrowSymbol',
-      minimumFractionDigits: 0,
-      ...(price.usd > 0 && price.usd < 0.000001 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 6 }),
-    });
-    const label = t(`guid.creation.media.price.${price.unit}`, { amount });
-    return price.from === true ? t('guid.creation.media.price.from', { price: label }) : label;
-  };
   const providerName = (item: CreationModel, detailed = false) => {
     const media = item.accountMedia;
     if (!media) {
@@ -137,7 +127,11 @@ export default function CreationControls({
                 ? t('guid.creation.media.referenceCount', { count })
                 : t('guid.creation.media.modes.multi_reference_video')),
           ].filter(Boolean);
-    return [...labels, priceHint(item)].filter(Boolean).join(' · ') || undefined;
+    return (
+      [...labels, priceHint(item.source === 'cloud' ? item.accountMedia?.price : undefined)]
+        .filter(Boolean)
+        .join(' · ') || undefined
+    );
   };
   const stateName = (item: CreationModel): string => {
     if (item.source === 'cloud')
