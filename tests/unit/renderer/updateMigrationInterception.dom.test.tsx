@@ -49,6 +49,8 @@ vi.mock('@/common', () => ({
 
 vi.mock('@/renderer/components/settings/updateReadyState', () => ({
   getUpdateReadyState: () => ({ ready: false, version: '', preparing: false }),
+  getSidebarUpdateState: () => null,
+  subscribeSidebarUpdateState: () => () => {},
   setUpdateReadyState: vi.fn(),
   subscribeUpdateReadyState: () => () => {},
 }));

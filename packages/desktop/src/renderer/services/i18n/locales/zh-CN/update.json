@@ -7,7 +7,7 @@
   "currentVersion": "当前版本：{{version}}",
   "availableTitle": "发现新版本",
   "noReleaseNotes": "暂无更新说明。",
-  "downloadingTitle": "正在下载更新...",
+  "downloadingTitle": "正在下载更新",
   "downloadButton": "立即下载",
   "downloadAndInstall": "下载并安装",
   "manualInstall": "手动安装",
@@ -16,21 +16,21 @@
   "downloadFailed": "下载失败",
   "noCompatibleAsset": "未找到适用于当前平台的安装包",
   "noCompatibleAssetManual": "当前系统架构没有匹配的安装包，请前往 Release 页面手动下载对应版本。",
-  "goToRelease": "前往 Release",
+  "goToRelease": "前往下载页",
   "downloadCompleteTitle": "下载完成",
   "readyToInstall": "准备安装",
   "readyToInstallDesc": "更新已下载完成，点击下方按钮重启应用并安装更新。",
   "installNow": "立即安装",
-  "restartNow": "立即安装",
-  "preparingInstall": "准备安装...",
-  "installWarning": "安装期间请勿手动打开应用，应用将自动重启。",
+  "restartNow": "重启并更新",
+  "preparingInstall": "正在准备更新",
+  "installWarning": "OpenH3 将暂时关闭，更新完成后会自动打开。",
   "autoUpdateMode": "自动更新模式",
   "showInFolder": "在文件夹中显示",
   "openFile": "打开文件",
   "errorTitle": "更新失败",
   "installerLastFailure": {
     "title": "上次更新未完成",
-    "description": "上次静默更新时未能关闭 OpenH3。你可以重试更新、查看安装日志，或发送反馈。",
+    "description": "上次更新时 OpenH3 未能关闭。请结束正在运行的任务后重试。",
     "retryUpdate": "重试更新",
     "viewLog": "查看日志"
   },
@@ -55,12 +55,12 @@
     "prepareInstallFailed": "准备安装失败，请稍后重试。"
   },
   "releaseNotesLoading": "更新内容获取中",
-  "releaseNotesFailed": "获取失败，可",
+  "releaseNotesFailed": "暂时无法加载更新日志。",
   "viewRelease": "前往查看",
   "releaseLog": "更新日志",
   "cancel": "取消",
   "minimize": "最小化",
-  "restoreUpdateNotification": "恢复更新进度",
+  "restoreUpdateNotification": "查看更新进度",
   "migration": {
     "capsule": "致用户的一封信",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "下载中 {{percent}}%",
   "sidebarRestart": "重启并更新",
   "sidebarRetry": "更新失败 · 重试",
-  "openInstaller": "手动安装（备用）",
+  "openInstaller": "打开安装包",
   "confirmInstall": "确认安装",
   "confirmInstallDescription": "应用将关闭以安装更新，运行中的任务可能中断。请先完成当前工作，再确认更新。",
-  "sidebarWaitingForIdle": "更新已下载，等待所有任务完成后自动重启"
+  "sidebarWaitingForIdle": "当前任务完成后会自动安装。"
 }

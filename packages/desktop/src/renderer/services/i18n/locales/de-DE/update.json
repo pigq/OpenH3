@@ -7,7 +7,7 @@
   "currentVersion": "Aktuelle Version: {{version}}",
   "availableTitle": "Update verfügbar",
   "noReleaseNotes": "Keine Versionshinweise vorhanden.",
-  "downloadingTitle": "Update wird heruntergeladen...",
+  "downloadingTitle": "Update wird heruntergeladen",
   "downloadButton": "Herunterladen",
   "downloadAndInstall": "Herunterladen & Installieren",
   "manualInstall": "Manuelle Installation",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "Update wurde heruntergeladen. Klicke auf die Schaltfläche unten, um neu zu starten und das Update zu installieren.",
   "installNow": "Installieren und neu starten",
   "restartNow": "Jetzt neu starten",
-  "preparingInstall": "Wird vorbereitet...",
-  "installWarning": "Öffne die App während der Installation nicht erneut. Sie wird automatisch neu gestartet.",
+  "preparingInstall": "Update wird vorbereitet",
+  "installWarning": "OpenH3 wird kurz geschlossen und danach automatisch wieder geöffnet.",
   "autoUpdateMode": "Automatischer Update-Modus",
   "showInFolder": "Im Ordner anzeigen",
   "openFile": "Datei öffnen",
@@ -60,7 +60,7 @@
   "releaseLog": "Release-Log",
   "cancel": "Abbrechen",
   "minimize": "Minimieren",
-  "restoreUpdateNotification": "Update-Fortschritt wiederherstellen",
+  "restoreUpdateNotification": "Update-Fortschritt anzeigen",
   "migration": {
     "capsule": "Ein Brief an unsere Nutzer",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "Download {{percent}}%",
   "sidebarRestart": "Neustart & Update",
   "sidebarRetry": "Update wiederholen",
-  "openInstaller": "Manuell installieren (Ersatz)",
+  "openInstaller": "Installer öffnen",
   "confirmInstall": "Installation bestätigen",
   "confirmInstallDescription": "Die App wird für das Update geschlossen. Laufende Aufgaben können unterbrochen werden. Beenden Sie Ihre Arbeit, bevor Sie fortfahren.",
-  "sidebarWaitingForIdle": "Update heruntergeladen. Automatischer Neustart nach Abschluss aller Aufgaben"
+  "sidebarWaitingForIdle": "Die Installation startet, sobald alle Aufgaben abgeschlossen sind."
 }

@@ -21,6 +21,9 @@
   !insertmacro AIONUI_SLOG "event=session-end result=fail code=${_CODE} detail=${_DETAIL}"
   Push $9
   ${If} ${Silent}
+    !ifmacrodef AIONUI_UPDATE_FAILURE
+      !insertmacro AIONUI_UPDATE_FAILURE "${_CODE}" "${_MSG_ZH}" "${_MSG_EN}" "${_ACTION_ZH}" "${_ACTION_EN}"
+    !endif
     StrCpy $9 "auto"
   ${Else}
     StrCpy $9 "yes"

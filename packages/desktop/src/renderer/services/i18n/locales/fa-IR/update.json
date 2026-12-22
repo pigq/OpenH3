@@ -7,7 +7,7 @@
   "currentVersion": "نسخه فعلی: {{version}}",
   "availableTitle": "به‌روزرسانی موجود است",
   "noReleaseNotes": "یادداشت‌های انتشار ارائه نشده است.",
-  "downloadingTitle": "در حال دانلود به‌روزرسانی...",
+  "downloadingTitle": "در حال دانلود به‌روزرسانی",
   "downloadButton": "دانلود",
   "downloadAndInstall": "دانلود و نصب",
   "manualInstall": "نصب دستی",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "به‌روزرسانی دانلود شده است. روی دکمه زیر کلیک کنید تا مجدداً راه‌اندازی شود و به‌روزرسانی نصب شود.",
   "installNow": "نصب و راه‌اندازی مجدد",
   "restartNow": "اکنون ری‌استارت کن",
-  "preparingInstall": "در حال آماده‌سازی...",
-  "installWarning": "در حین نصب برنامه را باز نکنید. به‌صورت خودکار مجدداً راه‌اندازی خواهد شد.",
+  "preparingInstall": "در حال آماده‌سازی به‌روزرسانی",
+  "installWarning": "OpenH3 موقتاً بسته می‌شود و سپس خودکار باز خواهد شد.",
   "autoUpdateMode": "حالت به‌روزرسانی خودکار",
   "showInFolder": "نمایش در پوشه",
   "openFile": "باز کردن فایل",
@@ -60,7 +60,7 @@
   "releaseLog": "گزارش انتشار",
   "cancel": "لغو",
   "minimize": "کوچک کردن",
-  "restoreUpdateNotification": "بازگرداندن پیشرفت به‌روزرسانی",
+  "restoreUpdateNotification": "نمایش پیشرفت به‌روزرسانی",
   "migration": {
     "capsule": "نامه‌ای به کاربران ما",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "در حال دانلود {{percent}}%",
   "sidebarRestart": "راه‌اندازی مجدد و به‌روزرسانی",
   "sidebarRetry": "تلاش مجدد",
-  "openInstaller": "نصب دستی (جایگزین)",
+  "openInstaller": "باز کردن نصب‌کننده",
   "confirmInstall": "تأیید نصب",
   "confirmInstallDescription": "برنامه برای نصب به‌روزرسانی بسته می‌شود. ممکن است کارهای در حال اجرا متوقف شوند. پیش از ادامه کار خود را تمام کنید.",
-  "sidebarWaitingForIdle": "به‌روزرسانی دانلود شد. پس از پایان همه کارها، برنامه خودکار راه‌اندازی مجدد می‌شود"
+  "sidebarWaitingForIdle": "پس از پایان همهٔ کارها، نصب خودکار آغاز می‌شود."
 }

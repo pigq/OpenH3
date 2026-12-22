@@ -1,6 +1,33 @@
 !ifndef AIONUI_INSTALLER_MESSAGES_NSH
 !define AIONUI_INSTALLER_MESSAGES_NSH
 
+!define AIONUI_MSG_UPDATE_PREPARE_ZH "正在准备更新"
+!define AIONUI_MSG_UPDATE_PREPARE_EN "Preparing the update"
+!define AIONUI_MSG_UPDATE_WAIT_ZH "OpenH3 已暂时关闭，更新完成后会自动打开。"
+!define AIONUI_MSG_UPDATE_WAIT_EN "OpenH3 is closed for the update and will reopen automatically."
+!define AIONUI_MSG_UPDATE_ELEVATE_ZH "等待 Windows 授权"
+!define AIONUI_MSG_UPDATE_ELEVATE_EN "Waiting for Windows approval"
+!define AIONUI_MSG_UPDATE_APPROVAL_ZH "请在 Windows 弹窗中确认，授权后将继续安装。"
+!define AIONUI_MSG_UPDATE_APPROVAL_EN "Respond to the Windows prompt to continue installation."
+!define AIONUI_MSG_UPDATE_INSTALL_ZH "正在安装更新"
+!define AIONUI_MSG_UPDATE_INSTALL_EN "Installing the update"
+!define AIONUI_MSG_UPDATE_VERIFY_ZH "正在校验安装文件"
+!define AIONUI_MSG_UPDATE_VERIFY_EN "Verifying installed files"
+!define AIONUI_MSG_UPDATE_RESTART_ZH "即将重新打开 OpenH3"
+!define AIONUI_MSG_UPDATE_RESTART_EN "Reopening OpenH3"
+!define AIONUI_MSG_UPDATE_FINISH_ZH "文件校验通过，正准备启动新版本。"
+!define AIONUI_MSG_UPDATE_FINISH_EN "Files verified. Preparing to launch the new version."
+!define AIONUI_MSG_STEP_PREPARE_ZH "准备"
+!define AIONUI_MSG_STEP_PREPARE_EN "Prepare"
+!define AIONUI_MSG_STEP_INSTALL_ZH "安装"
+!define AIONUI_MSG_STEP_INSTALL_EN "Install"
+!define AIONUI_MSG_STEP_VERIFY_ZH "校验"
+!define AIONUI_MSG_STEP_VERIFY_EN "Verify"
+!define AIONUI_MSG_STEP_RESTART_ZH "重启"
+!define AIONUI_MSG_STEP_RESTART_EN "Reopen"
+!define AIONUI_MSG_UPDATE_CANCELLED_ZH "已取消 Windows 管理员授权，OpenH3 未更新。请重新打开 OpenH3，在「设置 → 关于」中重试。"
+!define AIONUI_MSG_UPDATE_CANCELLED_EN "Windows administrator approval was cancelled. OpenH3 was not updated. Reopen OpenH3 and try again in Settings → About."
+
 !define AIONUI_MSG_INSTALL_FAILED_ZH "OpenH3 安装失败"
 !define AIONUI_MSG_INSTALL_FAILED_EN "OpenH3 installation failed"
 

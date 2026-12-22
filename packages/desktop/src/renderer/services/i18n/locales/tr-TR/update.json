@@ -7,7 +7,7 @@
   "currentVersion": "Mevcut sürüm: {{version}}",
   "availableTitle": "Güncelleme Mevcut",
   "noReleaseNotes": "Sürüm notu yok.",
-  "downloadingTitle": "Güncelleme indiriliyor...",
+  "downloadingTitle": "Güncelleme indiriliyor",
   "downloadButton": "Şimdi indir",
   "downloadAndInstall": "İndir ve Yükle",
   "manualInstall": "Manuel yükle",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "Güncelleme indirildi. Yeniden başlatmak ve güncellemeyi yüklemek için aşağıdaki düğmeye tıklayın.",
   "installNow": "Şimdi yükle ve yeniden başlat",
   "restartNow": "Şimdi yeniden başlat",
-  "preparingInstall": "Hazırlanıyor...",
-  "installWarning": "Kurulum sırasında uygulamayı manuel olarak açmayın. Uygulama otomatik olarak yeniden başlayacaktır.",
+  "preparingInstall": "Güncelleme hazırlanıyor",
+  "installWarning": "OpenH3 kısa süreliğine kapanacak ve otomatik olarak yeniden açılacak.",
   "autoUpdateMode": "Otomatik güncelleme modu",
   "showInFolder": "Klasörde göster",
   "openFile": "Dosyayı aç",
@@ -60,7 +60,7 @@
   "releaseLog": "Sürüm günlüğü",
   "cancel": "İptal",
   "minimize": "Küçült",
-  "restoreUpdateNotification": "Güncelleme ilerlemesini geri yükle",
+  "restoreUpdateNotification": "Güncelleme ilerlemesini göster",
   "migration": {
     "capsule": "Kullanıcılarımıza bir mektup",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "İndiriliyor {{percent}}%",
   "sidebarRestart": "Yeniden başlat ve güncelle",
   "sidebarRetry": "Güncellemeyi tekrar dene",
-  "openInstaller": "Elle yükle (alternatif)",
+  "openInstaller": "Yükleyiciyi aç",
   "confirmInstall": "Yüklemeyi onayla",
   "confirmInstallDescription": "Güncellemeyi yüklemek için uygulama kapanacak. Devam eden görevler kesintiye uğrayabilir. Devam etmeden önce işinizi tamamlayın.",
-  "sidebarWaitingForIdle": "Güncelleme indirildi. Tüm görevler tamamlanınca otomatik yeniden başlatılacak"
+  "sidebarWaitingForIdle": "Tüm görevler tamamlandığında kurulum başlayacak."
 }

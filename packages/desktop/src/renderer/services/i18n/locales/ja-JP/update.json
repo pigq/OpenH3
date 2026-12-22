@@ -7,7 +7,7 @@
   "currentVersion": "現在のバージョン：{{version}}",
   "availableTitle": "更新があります",
   "noReleaseNotes": "リリースノートはありません。",
-  "downloadingTitle": "更新をダウンロードしています...",
+  "downloadingTitle": "アップデートをダウンロード中",
   "downloadButton": "今すぐダウンロード",
   "downloadAndInstall": "ダウンロードしてインストール",
   "manualInstall": "手動インストール",
@@ -22,8 +22,8 @@
   "readyToInstallDesc": "更新のダウンロードが完了しました。下のボタンをクリックして再起動し、更新をインストールしてください。",
   "installNow": "今すぐインストール",
   "restartNow": "今すぐ再起動",
-  "preparingInstall": "準備中...",
-  "installWarning": "インストール中はアプリを手動で開かないでください。自動的に再起動されます。",
+  "preparingInstall": "アップデートを準備中",
+  "installWarning": "更新中は OpenH3 が一時的に閉じ、完了後に自動で開きます。",
   "autoUpdateMode": "自動更新モード",
   "showInFolder": "フォルダーで表示",
   "openFile": "ファイルを開く",
@@ -60,7 +60,7 @@
   "releaseLog": "リリースログ",
   "cancel": "キャンセル",
   "minimize": "最小化",
-  "restoreUpdateNotification": "更新の進行状況を復元",
+  "restoreUpdateNotification": "更新の進行状況を表示",
   "migration": {
     "capsule": "ユーザーの皆さまへの手紙",
     "letter": {
@@ -136,8 +136,8 @@
   "sidebarDownloading": "ダウンロード中 {{percent}}%",
   "sidebarRestart": "再起動して更新",
   "sidebarRetry": "更新を再試行",
-  "openInstaller": "手動インストール（代替）",
+  "openInstaller": "インストーラーを開く",
   "confirmInstall": "インストールを確認",
   "confirmInstallDescription": "更新のためアプリを終了します。実行中のタスクが中断される場合があります。作業を完了してから続行してください。",
-  "sidebarWaitingForIdle": "ダウンロード済み。すべてのタスクの完了後に自動的に再起動します"
+  "sidebarWaitingForIdle": "すべてのタスクが終わると自動でインストールします。"
 }

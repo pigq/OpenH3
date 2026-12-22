@@ -141,6 +141,7 @@ Var /GLOBAL AionUiActiveMarkerResult
     StrCpy $AionUiLockerListEn ""
   !else
     !insertmacro AIONUI_RELEASE_INSTALL_DIR_OUTDIR
+    !insertmacro AIONUI_UPDATE_BEGIN
     !insertmacro AIONUI_SESSION_BEGIN
     !insertmacro AIONUI_SLOG "event=installer-outdir-release outDir=$AionUiCurrentOutDir instDir=$INSTDIR"
     ; Guard target/machine architecture as early as possible: this runs before customInit's
@@ -168,8 +169,6 @@ Var /GLOBAL AionUiActiveMarkerResult
       "${AIONUI_MSG_VERIFY_REQUIRED_FILE_ACTION_EN}" \
       "verify-required-file missing label=${_LABEL} path=${_PATH}" \
       "verify-required-file missing label=${_LABEL} path=${_PATH}"
-  ${Else}
-    !insertmacro AIONUI_LOG_EVENT "verify-required-file ok label=${_LABEL} path=${_PATH}"
   ${EndIf}
 !macroend
 
@@ -207,12 +206,14 @@ Var /GLOBAL AionUiActiveMarkerResult
 !macroend
 
 !macro customInstall
+  !insertmacro AIONUI_UPDATE_STAGE VERIFY
   !insertmacro AIONUI_VERIFY_CORE_APP_FILES
   ; Do not make installation depend on a PowerShell resource probe. The
   ; packaged app already validates this bundle in afterPack; first launch
   ; performs the same diagnostic with a stable user-data/log directory.
   !insertmacro AIONUI_SLOG "event=verify-bundled-aioncore deferred phase=first-launch runtime=${AIONUI_RUNTIME_KEY}"
   !insertmacro AIONUI_LOG_EVENT "verify-install ok instDir=$INSTDIR"
+  !insertmacro AIONUI_UPDATE_STAGE RESTART
   !insertmacro AIONUI_CLEAR_ACTIVE_INSTALLER_MARKER
   !insertmacro AIONUI_SESSION_SUCCESS
 !macroend

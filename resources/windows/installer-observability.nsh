@@ -92,6 +92,9 @@ Var /GLOBAL AionUiElevationOuterInstaller
 !macroend
 
 !macro AIONUI_LOG_ELEVATION_REQUEST
+  !ifmacrodef AIONUI_UPDATE_STAGE
+    !insertmacro AIONUI_UPDATE_STAGE ELEVATE
+  !endif
   Push $9
   System::Call 'kernel32::GetCurrentProcessId() i .r9'
   StrCpy $AionUiElevationOuterInstaller $9
@@ -100,6 +103,9 @@ Var /GLOBAL AionUiElevationOuterInstaller
 !macroend
 
 !macro AIONUI_LOG_ELEVATION_RESULT
+  !ifmacrodef AIONUI_UPDATE_ELEVATION_RESULT
+    !insertmacro AIONUI_UPDATE_ELEVATION_RESULT
+  !endif
   !insertmacro AIONUI_LOG_ELEVATION_PHASE "result" `$$code = [long]'$0'; $$payload.code = $$code; if ($$code -eq 0) { $$payload.outcome = 'returned'; if ('$1' -eq '1') { $$payload.childExitCode = [long]'$2' } } elseif ($$code -eq 1223) { $$payload.outcome = 'cancelled' } else { $$payload.outcome = 'error' }`
 !macroend
 

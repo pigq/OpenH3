@@ -258,6 +258,26 @@ describe('updateNotificationReducer', () => {
     expect(result.effects).toEqual([]);
   });
 
+  it('does not reopen an old manual installer after an automatic package takes over', () => {
+    const previous = { ...initialUpdateNotificationState, downloadPath: 'old.exe' };
+    for (const type of ['autoDownloadStarted', 'autoDownloadedRestored', 'autoPreparingInstall'] as const) {
+      const result = updateNotificationReducer(previous, { type, version: '3.1.9' });
+      expect(result.state.downloadPath).toBe('');
+    }
+  });
+
+  it('can minimize a ready update but always restores the handoff when installation starts', () => {
+    const ready = updateNotificationReducer(initialUpdateNotificationState, {
+      type: 'autoDownloadedRestored',
+      version: '3.1.9',
+    }).state;
+    const mini = updateNotificationReducer(ready, { type: 'minimizeRequested' }).state;
+    expect(mini.presentation).toBe('mini');
+    const installing = updateNotificationReducer(mini, { type: 'autoPreparingInstall' }).state;
+    expect(installing.presentation).toBe('card');
+    expect(updateNotificationReducer(installing, { type: 'minimizeRequested' }).state).toBe(installing);
+  });
+
   it('enters preparing-install after an auto-update install request', () => {
     const downloadedState: UpdateNotificationState = {
       ...initialUpdateNotificationState,

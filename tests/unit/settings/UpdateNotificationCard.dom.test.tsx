@@ -180,9 +180,10 @@ describe('UpdateNotificationCard', () => {
     expect(getSidebarUpdateState()?.autoUpdateInfo?.version).toBe('3.0.7');
     expect(mocks.autoUpdateDownloadMock).not.toHaveBeenCalled();
     await act(async () => {
-      mocks.autoStatusHandler?.({ status: 'downloaded', version: '3.0.7' });
+      mocks.autoStatusHandler?.({ status: 'downloaded', version: '3.0.8' });
     });
     expect(getSidebarUpdateState()?.status).toBe('downloaded');
+    expect(screen.getByText('3.0.8')).toBeInTheDocument();
     expect(screen.queryByText('update.confirmInstall')).not.toBeInTheDocument();
     expect(screen.getByText('update.sidebarWaitingForIdle')).toBeInTheDocument();
     expect(mocks.autoUpdateQuitAndInstallMock).not.toHaveBeenCalled();
@@ -240,6 +241,8 @@ describe('UpdateNotificationCard', () => {
         file_path: '/tmp/update.exe',
       });
     });
+    expect(screen.queryByText('update.installWarning')).not.toBeInTheDocument();
+    expect(screen.getByText('update.openInstaller')).toBeInTheDocument();
     fireEvent.click(screen.getByText('update.later'));
     expect(getSidebarUpdateState()?.status).toBe('downloaded');
     expect(screen.queryByTestId('update-notification-card')).not.toBeInTheDocument();
@@ -593,6 +596,66 @@ describe('UpdateNotificationCard', () => {
     expect(screen.queryByText('update.downloadButton')).not.toBeInTheDocument();
   });
 
+  it('switches from indeterminate to measured progress without inventing a total, speed or percentage', async () => {
+    render(<UpdateNotificationCard />);
+    await act(async () => {
+      mocks.autoStatusHandler?.({
+        status: 'downloading',
+        version: '3.1.9',
+        progress: { bytesPerSecond: 0, percent: 0, transferred: 0, total: 0 },
+      });
+    });
+    const meter = screen.getByRole('progressbar', { name: 'update.downloadingTitle' });
+    expect(meter).not.toHaveAttribute('aria-valuenow');
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+    expect(screen.queryByText('0 B/s')).not.toBeInTheDocument();
+    expect(screen.queryByText('update.availableTitle')).not.toBeInTheDocument();
+
+    await act(async () => {
+      mocks.autoStatusHandler?.({
+        status: 'downloading',
+        progress: { bytesPerSecond: 524288, percent: 0, transferred: 1048576, total: 0 },
+      });
+    });
+    expect(screen.getByText('1 MB')).toBeInTheDocument();
+    expect(screen.getByText('512 KB/s')).toBeInTheDocument();
+    expect(meter).not.toHaveAttribute('aria-valuenow');
+    fireEvent.click(screen.getByRole('button', { name: 'update.minimize' }));
+    expect(screen.getByTestId('update-notification-mini-progress')).not.toHaveTextContent('0%');
+    fireEvent.click(screen.getByRole('button', { name: 'update.restoreUpdateNotification' }));
+
+    await act(async () => {
+      mocks.autoStatusHandler?.({
+        status: 'downloading',
+        progress: { bytesPerSecond: 1048576, percent: 50, transferred: 2097152, total: 4194304 },
+      });
+    });
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+    expect(screen.getByText('2 MB / 4 MB')).toBeInTheDocument();
+    expect(screen.getAllByText('50%')).toHaveLength(1);
+    expect(mocks.autoUpdateDownloadMock).not.toHaveBeenCalled();
+  });
+
+  it('replaces a minimized download with an unambiguous non-interactive handoff', async () => {
+    render(<UpdateNotificationCard />);
+    await act(async () => {
+      mocks.autoStatusHandler?.({ status: 'downloading', version: '3.1.9' });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'update.minimize' }));
+    await act(async () => {
+      mocks.autoStatusHandler?.({ status: 'downloaded', version: '3.1.9' });
+    });
+    expect(screen.getByTestId('update-notification-mini-progress')).toHaveAttribute('data-mini-status', 'downloaded');
+    await act(async () => {
+      mocks.autoStatusHandler?.({ status: 'preparing-install', version: '3.1.9' });
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('update.installWarning');
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText('update.sidebarWaitingForIdle')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(mocks.autoUpdateQuitAndInstallMock).not.toHaveBeenCalled();
+  });
+
   it('keeps the download progress bar stable when update entry points are opened again', async () => {
     render(<UpdateNotificationCard />);
 
@@ -781,7 +844,7 @@ describe('UpdateNotificationCard', () => {
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
   });
 
-  it('shows restart guidance text and later/restart actions after download completes', async () => {
+  it('explains the restart before handing a downloaded update to the installer', async () => {
     render(<UpdateNotificationCard />);
 
     await waitFor(() => {
@@ -817,8 +880,14 @@ describe('UpdateNotificationCard', () => {
 
     expect(await screen.findByText('update.sidebarWaitingForIdle')).toBeInTheDocument();
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    expect(screen.getByText('update.later')).toBeInTheDocument();
+    expect(screen.getByText('update.downloadCompleteTitle')).toBeInTheDocument();
+    expect(screen.getByText('update.installWarning')).toBeInTheDocument();
+    expect(screen.getByText('update.minimize')).toBeInTheDocument();
     expect(screen.getByText('update.restartNow')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('update.minimize'));
+    expect(screen.getByTestId('update-notification-mini-progress')).toHaveAttribute('data-mini-status', 'downloaded');
+    fireEvent.click(screen.getByRole('button', { name: 'update.restoreUpdateNotification' }));
+    expect(screen.getByText('update.installWarning')).toBeInTheDocument();
   });
 
   it('shows preparing install loading state after restart is clicked and hides later action', async () => {
@@ -865,15 +934,20 @@ describe('UpdateNotificationCard', () => {
 
     fireEvent.click(await screen.findByText('update.restartNow'));
     await act(async () => {
-      mocks.autoStatusHandler?.({ status: 'preparing-install', version: '2.1.14' });
+      mocks.autoStatusHandler?.({ status: 'preparing-install', version: '2.1.15' });
     });
 
-    expect(await screen.findByText('update.preparingInstall')).toBeInTheDocument();
-    expect(screen.getByText('update.downloadCompleteTitle')).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('update.installWarning');
+    expect(screen.getByRole('status')).toHaveTextContent('2.1.15');
+    expect(screen.queryByText('update.downloadCompleteTitle')).not.toBeInTheDocument();
+    expect(screen.queryByText('update.modalTitle')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.queryByText('update.later')).not.toBeInTheDocument();
     expect(mocks.autoUpdateQuitAndInstallMock).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'update.preparingInstall' }));
+    expect(screen.getByText('update.preparingInstall')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    act(() => requestSidebarUpdateAction());
     expect(mocks.autoUpdateQuitAndInstallMock).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -1015,7 +1089,7 @@ describe('sidebar update icon', () => {
         autoUpdateInfo: { version: '3.0.7' },
       })
     );
-    const button = screen.getByRole('button', { name: 'update.sidebarWaitingForIdle' });
+    const button = screen.getByRole('button', { name: 'update.restartNow' });
     expect(button.textContent).toBe('');
   });
 

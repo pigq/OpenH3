@@ -1,4 +1,3 @@
-import ContentUpdatePanel from '@/renderer/components/ContentCatalog/ContentUpdatePanel';
 /**
  * @license
  * Copyright 2025 AionUi (aionui.com)
@@ -7,9 +6,12 @@ import ContentUpdatePanel from '@/renderer/components/ContentCatalog/ContentUpda
 
 import { Divider, Typography, Button, Switch, Message } from '@arco-design/web-react';
 import { Github, Right } from '@icon-park/react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import classNames from 'classnames';
+import ContentUpdatePanel from '@/renderer/components/ContentCatalog/ContentUpdatePanel';
+import { UpdateSummary, InstallGuidance } from '@/renderer/components/settings/UpdateNotificationCard/UpdateSummary';
+import updateStyles from '@/renderer/components/settings/UpdateNotificationCard/UpdateNotificationCard.module.css';
 import { useSettingsViewMode } from '../settingsViewContext';
 import { isElectronDesktop, openExternalUrl } from '@/renderer/utils/platform';
 import FeedbackReportModal from './FeedbackReportModal';
@@ -24,6 +26,7 @@ import { OPEN_MIGRATION_DIALOG_EVENT } from '@/renderer/components/settings/Upda
 import openh3Logo from '@/renderer/assets/logos/brand/openh3-logo.png';
 import {
   getSidebarUpdateState,
+  subscribeSidebarUpdateState,
   requestSidebarUpdateAction,
   getUpdateReadyState,
   setUpdateReadyState,
@@ -41,6 +44,8 @@ type LinkItem =
   | { title: string; url: string; icon: React.ReactNode; onClick?: never }
   | { title: string; onClick: () => void; icon: React.ReactNode; url?: never };
 
+const isDownloading = () => getSidebarUpdateState()?.status === 'downloading';
+
 const AboutModalContent: React.FC = () => {
   const { t } = useTranslation();
   const viewMode = useSettingsViewMode();
@@ -49,6 +54,7 @@ const AboutModalContent: React.FC = () => {
 
   const [includePrerelease, setIncludePrerelease] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const downloading = useSyncExternalStore(subscribeSidebarUpdateState, isDownloading);
   const [updateReadyState, setLocalUpdateReadyState] = useState<UpdateReadyState>(() => getUpdateReadyState());
   const [checking, setChecking] = useState(false);
 
@@ -188,7 +194,17 @@ const AboutModalContent: React.FC = () => {
 
             {/* Check Update Section */}
             {isElectron && (
-              <div className='flex flex-col items-center gap-12px w-full max-w-300px bg-fill-2 p-16px rd-card'>
+              <div className={updateStyles.about}>
+                {updateReadyState.ready && (
+                  <div role='status'>
+                    <UpdateSummary
+                      status='downloaded'
+                      currentVersion={__APP_VERSION__}
+                      version={updateReadyState.version}
+                    />
+                    {!updateReadyState.filePath && <InstallGuidance preparing={updateReadyState.preparing} />}
+                  </div>
+                )}
                 <Button
                   type='primary'
                   long
@@ -199,16 +215,21 @@ const AboutModalContent: React.FC = () => {
                   {updateReadyState.preparing
                     ? t('update.preparingInstall')
                     : updateReadyState.ready
-                      ? t(updateReadyState.filePath ? 'update.openInstaller' : 'update.sidebarWaitingForIdle')
-                      : checking
-                        ? t('settings.checkingForUpdates')
-                        : t('settings.checkForUpdates')}
+                      ? t(updateReadyState.filePath ? 'update.openInstaller' : 'update.restartNow')
+                      : downloading
+                        ? t('update.restoreUpdateNotification')
+                        : checking
+                          ? t('settings.checkingForUpdates')
+                          : t('settings.checkForUpdates')}
                 </Button>
-                <div className='flex items-center justify-between w-full'>
-                  <Typography.Text className='text-12px text-t-secondary'>
-                    {t('settings.includePrereleaseUpdates')}
-                  </Typography.Text>
-                  <Switch size='small' checked={includePrerelease} onChange={handlePrereleaseChange} />
+                <div className={updateStyles.preference}>
+                  <span>{t('settings.includePrereleaseUpdates')}</span>
+                  <Switch
+                    size='small'
+                    aria-label={t('settings.includePrereleaseUpdates')}
+                    checked={includePrerelease}
+                    onChange={handlePrereleaseChange}
+                  />
                 </div>
               </div>
             )}
