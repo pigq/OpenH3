@@ -69,8 +69,11 @@ const reduceNotificationState = (
 
 const RELEASES_PAGE_URL = 'https://github.com/pigq/OpenH3/releases';
 
-const getVersionLabelFromState = (state: UpdateNotificationState): string =>
-  state.updateInfo?.version || state.autoUpdateInfo?.version || '';
+const getVersionLabelFromState = (state: UpdateNotificationState): string => {
+  // Release notes may describe a different build than the package held by the updater.
+  if (!state.downloadPath && state.autoUpdateInfo?.version) return state.autoUpdateInfo.version;
+  return state.updateInfo?.version || '';
+};
 
 export const useUpdateNotificationController = () => {
   const { t, i18n } = useTranslation();
@@ -353,7 +356,7 @@ export const useUpdateNotificationController = () => {
           if (stateRef.current.activeTask?.kind !== 'auto' && evt.version) {
             dispatch({ type: 'autoDownloadedRestored', version: evt.version, currentVersion: evt.currentVersion });
           } else {
-            dispatch({ type: 'autoDownloaded' });
+            dispatch({ type: 'autoDownloaded', version: evt.version });
           }
           break;
         case 'preparing-install':

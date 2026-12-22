@@ -199,11 +199,20 @@ const AboutModalContent: React.FC = () => {
                   {updateReadyState.preparing
                     ? t('update.preparingInstall')
                     : updateReadyState.ready
-                      ? t(updateReadyState.filePath ? 'update.openInstaller' : 'update.sidebarWaitingForIdle')
+                      ? t(updateReadyState.filePath ? 'update.openInstaller' : 'update.restartNow')
                       : checking
                         ? t('settings.checkingForUpdates')
                         : t('settings.checkForUpdates')}
                 </Button>
+                {updateReadyState.ready && !updateReadyState.filePath && (
+                  <div role='status' className='text-12px leading-relaxed text-t-secondary'>
+                    <div className='mb-4px font-500 text-t-primary' dir='ltr'>
+                      v{__APP_VERSION__} → v{updateReadyState.version}
+                    </div>
+                    {!updateReadyState.preparing && <div>{t('update.sidebarWaitingForIdle')}</div>}
+                    <div>{t('update.installWarning')}</div>
+                  </div>
+                )}
                 <div className='flex items-center justify-between w-full'>
                   <Typography.Text className='text-12px text-t-secondary'>
                     {t('settings.includePrereleaseUpdates')}

@@ -8,7 +8,7 @@ import { isElectronDesktop } from '@/renderer/utils/platform';
 import { UpdateInstallConfirmation } from './updateReadyState';
 import MarkdownView from '@/renderer/components/Markdown';
 import { useFeedback } from '@/renderer/hooks/context/FeedbackContext';
-import { Button, Modal, Progress } from '@arco-design/web-react';
+import { Button, Modal, Progress, Spin } from '@arco-design/web-react';
 import { CheckOne, Close, Download, Minus } from '@icon-park/react';
 import React from 'react';
 import { createPortal } from 'react-dom';
@@ -30,6 +30,24 @@ const UpdateNotificationCard: React.FC = () => {
   const [releaseLogVisible, setReleaseLogVisible] = React.useState(false);
 
   if (!state.visible) return null;
+
+  if (state.status === 'preparing-install') {
+    return renderNotificationLayer(
+      <section
+        role='status'
+        aria-atomic='true'
+        data-testid='update-notification-card'
+        className='fixed end-24px bottom-24px z-1000 w-340px max-w-[calc(100vw-32px)] bg-1 border border-border-2 rd-8px shadow-lg p-16px'
+      >
+        <div className='flex items-center gap-10px text-14px font-600 text-t-primary'>
+          <Spin size={16} />
+          <span>{t('update.preparingInstall')}</span>
+          {versionLabel && <bdi className='ms-auto text-12px text-t-secondary font-400'>{versionLabel}</bdi>}
+        </div>
+        <div className='mt-8px text-13px leading-relaxed text-t-secondary'>{t('update.installWarning')}</div>
+      </section>
+    );
+  }
 
   if (state.presentation === 'mini') {
     const miniPercent = state.status === 'downloaded' ? 100 : state.progress.percent;
@@ -72,17 +90,12 @@ const UpdateNotificationCard: React.FC = () => {
     );
   }
 
-  const renderProgress = (fixedPercent?: number) => {
-    const percent = fixedPercent ?? state.progress.percent;
+  const renderProgress = () => {
+    const { percent } = state.progress;
     return (
       <div className='py-8px'>
         <div className='mb-10px'>
-          <Progress
-            percent={percent}
-            showText={false}
-            strokeWidth={6}
-            color={fixedPercent === 100 ? 'rgb(var(--success-6))' : undefined}
-          />
+          <Progress percent={percent} showText={false} strokeWidth={6} />
         </div>
         <div className='flex justify-between gap-12px text-12px text-t-tertiary'>
           <span>{percent}%</span>
@@ -126,16 +139,15 @@ const UpdateNotificationCard: React.FC = () => {
         return renderProgress();
       case 'downloaded':
         return (
-          <div className='flex items-start gap-10px text-13px text-t-secondary leading-relaxed'>
-            <CheckOne theme='filled' size='18' fill='rgb(var(--success-6))' className='mt-2px shrink-0' />
-            <span>{t(state.downloadPath ? 'update.downloadCompleteTitle' : 'update.sidebarWaitingForIdle')}</span>
-          </div>
-        );
-      case 'preparing-install':
-        return (
-          <div className='flex items-start gap-10px text-13px text-t-secondary leading-relaxed'>
-            <CheckOne theme='filled' size='18' fill='rgb(var(--success-6))' className='mt-2px shrink-0' />
-            <span>{t('update.downloadCompleteTitle')}</span>
+          <div className='max-w-320px text-13px text-t-secondary leading-relaxed'>
+            {state.downloadPath ? (
+              <bdi>{versionLabel}</bdi>
+            ) : (
+              <>
+                <div>{t('update.sidebarWaitingForIdle')}</div>
+                <div>{t('update.installWarning')}</div>
+              </>
+            )}
           </div>
         );
       case 'success':
@@ -157,18 +169,15 @@ const UpdateNotificationCard: React.FC = () => {
   };
 
   const renderActions = () => {
-    if (state.status === 'preparing-install') {
-      return (
-        <Button type='primary' size='small' className={ACTION_BTN_CLASS} loading disabled>
-          {t('update.preparingInstall')}
-        </Button>
-      );
-    }
     if (state.status === 'downloaded') {
       return (
         <>
-          <Button size='small' className={ACTION_BTN_CLASS} onClick={() => actions.dismiss('later')}>
-            {t('update.later')}
+          <Button
+            size='small'
+            className={ACTION_BTN_CLASS}
+            onClick={state.downloadPath ? () => actions.dismiss('later') : actions.minimize}
+          >
+            {t(state.downloadPath ? 'update.later' : 'update.minimize')}
           </Button>
           <Button type='primary' size='small' className={ACTION_BTN_CLASS} onClick={actions.quitAndInstall}>
             {state.downloadPath ? t('update.openInstaller') : t('update.restartNow')}
@@ -268,15 +277,24 @@ const UpdateNotificationCard: React.FC = () => {
         className='fixed end-24px bottom-24px z-1000 w-max min-w-300px max-w-[calc(100vw-32px)] bg-1 border border-border-2 rd-8px shadow-[0_2px_16px_rgba(0,0,0,0.12)] overflow-hidden'
       >
         <div className='flex items-center gap-10px px-16px pt-12px pb-6px min-w-0'>
-          <Download
-            size='18'
-            fill={state.status === 'installer-last-failure' ? 'rgb(var(--warning-6))' : 'rgb(var(--primary-6))'}
-          />
+          {state.status === 'downloaded' ? (
+            <CheckOne theme='filled' size='18' fill='rgb(var(--success-6))' />
+          ) : (
+            <Download
+              size='18'
+              fill={state.status === 'installer-last-failure' ? 'rgb(var(--warning-6))' : 'rgb(var(--primary-6))'}
+            />
+          )}
           <div className='text-14px text-t-primary font-600 truncate flex-1'>
             {state.status === 'installer-last-failure'
               ? t('update.installerLastFailure.title')
-              : t('update.modalTitle')}
+              : state.status === 'downloaded'
+                ? t('update.downloadCompleteTitle')
+                : t('update.modalTitle')}
           </div>
+          {state.status === 'downloaded' && !state.downloadPath && (
+            <bdi className='text-12px text-t-secondary'>{versionLabel}</bdi>
+          )}
           {state.status === 'downloading' && (
             <div className='flex items-center gap-4px'>
               <Button

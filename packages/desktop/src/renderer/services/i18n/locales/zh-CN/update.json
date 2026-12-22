@@ -21,9 +21,9 @@
   "readyToInstall": "准备安装",
   "readyToInstallDesc": "更新已下载完成，点击下方按钮重启应用并安装更新。",
   "installNow": "立即安装",
-  "restartNow": "立即安装",
-  "preparingInstall": "准备安装...",
-  "installWarning": "安装期间请勿手动打开应用，应用将自动重启。",
+  "restartNow": "重启并更新",
+  "preparingInstall": "正在准备更新…",
+  "installWarning": "更新时 OpenH3 会暂时关闭，完成后自动重新打开。请勿重复启动。",
   "autoUpdateMode": "自动更新模式",
   "showInFolder": "在文件夹中显示",
   "openFile": "打开文件",
@@ -139,5 +139,5 @@
   "openInstaller": "手动安装（备用）",
   "confirmInstall": "确认安装",
   "confirmInstallDescription": "应用将关闭以安装更新，运行中的任务可能中断。请先完成当前工作，再确认更新。",
-  "sidebarWaitingForIdle": "更新已下载，等待所有任务完成后自动重启"
+  "sidebarWaitingForIdle": "所有任务结束后会自动安装更新。"
 }

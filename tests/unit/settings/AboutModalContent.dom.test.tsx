@@ -125,10 +125,21 @@ describe('AboutModalContent update ready state', () => {
       );
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'update.sidebarWaitingForIdle' }));
+    expect(await screen.findByText('update.installWarning')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('2.1.14');
+    fireEvent.click(await screen.findByRole('button', { name: 'update.restartNow' }));
     expect(screen.queryByText('update.confirmInstall')).not.toBeInTheDocument();
 
     expect(mocks.quitAndInstallMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the target and closing notice visible while preparing, and disables repeat installation', () => {
+    setUpdateReadyState({ ready: true, version: '2.1.14', preparing: true });
+    render(<AboutModalContent />);
+    expect(screen.getByRole('status')).toHaveTextContent('2.1.14');
+    expect(screen.getByText('update.installWarning')).toBeInTheDocument();
+    expect(screen.queryByText('update.sidebarWaitingForIdle')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /准备安装/ })).toBeDisabled();
   });
 
   it('waits for main-process install readiness after a request from About', async () => {
@@ -158,17 +169,17 @@ describe('AboutModalContent update ready state', () => {
       );
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'update.sidebarWaitingForIdle' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'update.restartNow' }));
     expect(screen.queryByText('update.confirmInstall')).not.toBeInTheDocument();
 
-    expect(await screen.findByRole('button', { name: 'update.sidebarWaitingForIdle' })).not.toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'update.restartNow' })).not.toBeDisabled();
     expect(mocks.quitAndInstallMock).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       rejectInstall(new Error('prepare failed'));
     });
 
-    expect(await screen.findByRole('button', { name: 'update.sidebarWaitingForIdle' })).not.toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'update.restartNow' })).not.toBeDisabled();
   });
 
   it('reveals the notification card only when an update is available, with no toast', async () => {

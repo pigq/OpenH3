@@ -184,6 +184,15 @@ Var /GLOBAL AionUiInnerFailureReadResult
   ${If} $AionUiRegistryInstallIsValid == "1"
     !insertmacro AIONUI_REPAIR_INSTALLED_UNINSTALLER
   ${EndIf}
+  ; A silent machine upgrade still needs approval in the outer process.
+  !ifdef INSTALL_MODE_PER_ALL_USERS | ONE_CLICK
+    !insertmacro AIONUI_UPDATE_STAGE INSTALL
+  !else
+    ${If} $hasPerMachineInstallation != "1"
+    ${OrIf} ${UAC_IsAdmin}
+      !insertmacro AIONUI_UPDATE_STAGE INSTALL
+    ${EndIf}
+  !endif
 !macroend
 
 !macro customUnInstallCheck

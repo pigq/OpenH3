@@ -56,7 +56,7 @@ const SiderFooter: React.FC<SiderFooterProps> = ({
     update?.status === 'downloading'
       ? t('update.sidebarDownloading', { percent: update.progress.percent })
       : update?.status === 'downloaded'
-        ? t(update.downloadPath ? 'update.openInstaller' : 'update.sidebarWaitingForIdle')
+        ? t(update.downloadPath ? 'update.openInstaller' : 'update.restartNow')
         : update?.status === 'preparing-install'
           ? t('update.preparingInstall')
           : update?.status === 'error'

@@ -1,6 +1,21 @@
 !ifndef AIONUI_INSTALLER_MESSAGES_NSH
 !define AIONUI_INSTALLER_MESSAGES_NSH
 
+!define AIONUI_MSG_UPDATE_PREPARE_ZH "正在准备更新 OpenH3 ${VERSION}…"
+!define AIONUI_MSG_UPDATE_PREPARE_EN "Preparing the OpenH3 ${VERSION} update…"
+!define AIONUI_MSG_UPDATE_WAIT_ZH "更新后会自动重新打开，请勿重复启动。"
+!define AIONUI_MSG_UPDATE_WAIT_EN "Please wait for OpenH3 to reopen automatically."
+!define AIONUI_MSG_UPDATE_ELEVATE_ZH "正在等待 Windows 管理员授权…"
+!define AIONUI_MSG_UPDATE_ELEVATE_EN "Waiting for Windows administrator approval…"
+!define AIONUI_MSG_UPDATE_INSTALL_ZH "正在安装 OpenH3 ${VERSION}…"
+!define AIONUI_MSG_UPDATE_INSTALL_EN "Installing OpenH3 ${VERSION}…"
+!define AIONUI_MSG_UPDATE_VERIFY_ZH "正在检查安装文件…"
+!define AIONUI_MSG_UPDATE_VERIFY_EN "Checking installed files…"
+!define AIONUI_MSG_UPDATE_RESTART_ZH "安装文件已检查，即将重新打开 OpenH3…"
+!define AIONUI_MSG_UPDATE_RESTART_EN "Files verified. OpenH3 will reopen shortly…"
+!define AIONUI_MSG_UPDATE_CANCELLED_ZH "已取消 Windows 管理员授权，OpenH3 未更新。请重新打开 OpenH3，在「设置 → 关于」中重试。"
+!define AIONUI_MSG_UPDATE_CANCELLED_EN "Windows administrator approval was cancelled. OpenH3 was not updated. Reopen OpenH3 and try again in Settings → About."
+
 !define AIONUI_MSG_INSTALL_FAILED_ZH "OpenH3 安装失败"
 !define AIONUI_MSG_INSTALL_FAILED_EN "OpenH3 installation failed"
 

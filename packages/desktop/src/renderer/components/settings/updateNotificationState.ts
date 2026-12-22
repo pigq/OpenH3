@@ -143,6 +143,7 @@ export type UpdateNotificationEvent =
     }
   | {
       type: 'autoDownloaded';
+      version?: string;
     }
   | {
       type: 'autoDownloadedRestored';
@@ -350,7 +351,7 @@ export const updateNotificationReducer = (
         effects: [],
       };
     case 'minimizeRequested':
-      if (state.status !== 'downloading') {
+      if (state.status !== 'downloading' && state.status !== 'downloaded') {
         return { state, effects: [] };
       }
       return {
@@ -412,6 +413,7 @@ export const updateNotificationReducer = (
         state: {
           ...state,
           status: 'downloading',
+          downloadPath: '',
           activeTask: { kind: 'auto', id: 'auto' },
           installerLastFailure: undefined,
           progress: emptyProgress(),
@@ -471,6 +473,7 @@ export const updateNotificationReducer = (
         state: {
           ...state,
           status: 'downloaded',
+          autoUpdateInfo: event.version ? { ...state.autoUpdateInfo, version: event.version } : state.autoUpdateInfo,
           activeTask: null,
           installerLastFailure: undefined,
           progress: completeProgress(state.progress),
@@ -483,6 +486,7 @@ export const updateNotificationReducer = (
           ...state,
           visible: true,
           status: 'downloaded',
+          downloadPath: '',
           autoUpdateAvailable: true,
           installerLastFailure: undefined,
           pendingInstallerLastFailure: undefined,
@@ -508,6 +512,7 @@ export const updateNotificationReducer = (
           ...state,
           visible: true,
           status: 'preparing-install',
+          downloadPath: '',
           activeTask: null,
           installerLastFailure: undefined,
           autoUpdateInfo: event.version
