@@ -183,6 +183,7 @@ impl CloudAccountService {
         let s = &self.usable_grant(s.clone()).await?;
         let gateway = self.gateway()?;
         let mut recovery = recovery::ControlRecovery::new(self, s, "models").await?;
+        let mut negotiate_limits = true;
         let response = loop {
             // Preparation owns its own bounded recovery. Never wrap it in the
             // outer lifetime select or restart it after credential failure.
@@ -194,19 +195,32 @@ impl CloudAccountService {
                 .request(
                     self,
                     s,
-                    gateway.get::<Catalog>("models", Some(&current.credentials.access_token)),
+                    gateway.catalog(&current.credentials.access_token, negotiate_limits),
                 )
                 .await;
             match response {
-                Ok(catalog) => break Ok(catalog),
+                // A proxy may strip only the response header. One compatibility
+                // read under this grant is allowed only for a uniformly absent pair.
+                Ok((catalog, false))
+                    if negotiate_limits
+                        && !catalog.models.is_empty()
+                        && catalog
+                            .models
+                            .iter()
+                            .all(|m| m.context_limit.is_none() && m.max_output_tokens.is_none()) =>
+                {
+                    tracing::warn!("Missing client limits acknowledgment, requesting compatibility catalog");
+                    negotiate_limits = false;
+                }
+                Ok((catalog, echoed)) => break validate_catalog(catalog, echoed),
+                Err(error) if !negotiate_limits => break Err(error),
                 Err(error) => match recovery.retry(self, s, error).await {
                     Ok(()) => {}
                     Err(error) => break Err(error),
                 },
             }
         };
-        let catalog = response.and_then(validate_catalog);
-        let catalog = match catalog {
+        let catalog = match response {
             Ok(catalog) => catalog,
             Err(error) => {
                 // Authentication invalidation already disabled the provider and
@@ -365,7 +379,7 @@ impl CloudAccountService {
         provider: &str,
         model: &str,
         protocol: &str,
-    ) -> Result<(CloudModelCapabilities, impl Send + Sync + 'static + use<>)> {
+    ) -> Result<(PinnedCloudModel, impl Send + Sync + 'static + use<>)> {
         self.reserve_local_capabilities(owner, provider, model, Some(protocol))
             .await
     }
@@ -378,10 +392,10 @@ impl CloudAccountService {
         model: &str,
         protocol: Option<&str>,
     ) -> Result<CloudModelCapabilities> {
-        let (capabilities, _reservation) = self
+        let (pinned, _reservation) = self
             .reserve_local_capabilities(owner, provider, model, protocol)
             .await?;
-        Ok(capabilities)
+        Ok(pinned.capabilities)
     }
 
     async fn reserve_local_capabilities(
@@ -390,7 +404,7 @@ impl CloudAccountService {
         provider: &str,
         model: &str,
         protocol: Option<&str>,
-    ) -> Result<(CloudModelCapabilities, impl Send + Sync + 'static + use<>)> {
+    ) -> Result<(PinnedCloudModel, impl Send + Sync + 'static + use<>)> {
         let s = self.model_grant(owner, provider, model).await?;
         let flight = self.catalog_flight(owner).await;
         let slot = flight.lock_owned().await;
@@ -406,7 +420,11 @@ impl CloudAccountService {
         if protocol.is_some_and(|mode| mode != entry.protocol) {
             return Err(Error::ModelUnsupported);
         }
-        let caps = self.admitted_capabilities(&s, entry).await?.ok_or(Error::Policy)?;
-        Ok((caps, slot))
+        let pinned = PinnedCloudModel {
+            capabilities: self.admitted_capabilities(&s, entry).await?.ok_or(Error::Policy)?,
+            context_limit: entry.context_limit,
+            max_output_tokens: entry.max_output_tokens,
+        };
+        Ok((pinned, slot))
     }
 }

@@ -153,6 +153,18 @@ impl AnthropicWireProjector {
     }
 }
 
+/// Managed requests already carry the budget selected for this turn, including
+/// any legacy gateway cap. Only custom providers apply compatibility defaults.
+pub(crate) fn openai_max_tokens(request: &LlmRequest, compat: &ProviderCompat, managed: bool) -> Option<u32> {
+    if managed {
+        request.max_tokens.filter(|&tokens| tokens > 0)
+    } else {
+        request
+            .max_tokens
+            .or_else(|| compat.default_max_tokens_for_model(&request.model))
+    }
+}
+
 pub(crate) struct OpenAiProjector;
 
 impl OpenAiProjector {
@@ -162,27 +174,27 @@ impl OpenAiProjector {
 
     pub(crate) fn project(request: &LlmRequest, compat: &ProviderCompat) -> Result<Value, ProjectionError> {
         let messages = openai_messages::build_messages(&request.messages, &request.system, compat);
-        Self::project_with_messages(request, compat, messages, request.thinking.as_ref())
+        Self::project_with_messages(request, compat, messages, false)
     }
 
     fn project_with_messages(
         request: &LlmRequest,
         compat: &ProviderCompat,
         messages: Vec<Value>,
-        vendor_thinking: Option<&ThinkingConfig>,
+        managed_account: bool,
     ) -> Result<Value, ProjectionError> {
-        let max_tokens_field = compat.max_tokens_field();
-        let max_tokens = request
-            .max_tokens
-            .or_else(|| compat.default_max_tokens_for_model(&request.model));
-
         let mut body = json!({
             "model": request.model,
             "stream": true
         });
         body["messages"] = Value::Array(messages);
-        if let Some(max_tokens) = max_tokens {
-            body[max_tokens_field] = json!(max_tokens);
+        if let Some(tokens) = openai_max_tokens(request, compat, managed_account) {
+            let field = match compat.max_tokens_field() {
+                "max_completion_tokens" => "max_completion_tokens",
+                _ if managed_account => "max_tokens",
+                field => field,
+            };
+            body[field] = json!(tokens);
         }
 
         if compat.include_stream_options() {
@@ -212,7 +224,9 @@ impl OpenAiProjector {
             }
         }
 
-        if let Some(thinking) = vendor_thinking {
+        // Compaction sets Disabled internally, but even that vendor extension
+        // is outside the managed Chat schema.
+        if !managed_account && let Some(thinking) = &request.thinking {
             match thinking {
                 ThinkingConfig::Enabled { .. } => {
                     body["thinking"] = json!({ "type": "enabled" });
@@ -517,9 +531,7 @@ pub(crate) fn project_managed(
     }
     let input = managed_input(request, mode);
     let body = match mode {
-        // Compaction uses Disabled internally. Even a disabled vendor extension
-        // is outside the managed Chat schema. Custom providers keep their wire format.
-        OpenAiApiMode::ChatCompletions => OpenAiProjector::project_with_messages(request, compat, input, None),
+        OpenAiApiMode::ChatCompletions => OpenAiProjector::project_with_messages(request, compat, input, true),
         OpenAiApiMode::Responses => OpenAiResponsesProjector::project_with_input(request, compat, input, true),
     }
     .map_err(projection_to_provider_error)?;

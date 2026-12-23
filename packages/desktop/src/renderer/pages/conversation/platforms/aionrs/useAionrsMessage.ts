@@ -23,9 +23,17 @@ type TokenUsage = {
   output_tokens?: number;
 };
 
+type ManagedContext = {
+  conversationId: string;
+  modelId: string;
+  tokens: TokenUsageData;
+  size: number;
+};
+
 export const useAionrsMessage = (
   conversation_id: string,
   options?: {
+    managedModelId?: string;
     onError?: (message: IResponseMessage) => void;
     onConfigChanged?: (capabilities: Record<string, unknown>) => void;
   }
@@ -43,6 +51,7 @@ export const useAionrsMessage = (
     subject: '',
   });
   const [tokenUsage, setTokenUsage] = useState<TokenUsageData | null>(null);
+  const [managedContext, setManagedContext] = useState<ManagedContext>();
   // Turn start origin for the elapsed indicator; backed by the module-level
   // conversation turn clock so it survives unmount on conversation switches.
   const [turnStartedAtMs, setTurnStartedAtMs] = useState<number | null>(null);
@@ -251,6 +260,19 @@ export const useAionrsMessage = (
       }
 
       switch (message.type) {
+        case 'acp_context_usage': {
+          // Current occupancy after compaction, separate from billable turn totals.
+          const usage = message.data as { used: number; size: number; model_id: string };
+          if (usage?.model_id && usage.used >= 0 && usage.size > 0) {
+            setManagedContext({
+              conversationId: conversation_id,
+              modelId: usage.model_id,
+              tokens: { total_tokens: usage.used },
+              size: usage.size,
+            });
+          }
+          break;
+        }
         case 'thought':
           // Auto-recover streamRunning if thought arrives after finish
           if (!streamRunningRef.current) {
@@ -465,6 +487,10 @@ export const useAionrsMessage = (
     hasHydratedRunningState,
     turnStartedAtMs,
     tokenUsage,
+    managedContext:
+      managedContext?.conversationId === conversation_id && managedContext.modelId === options?.managedModelId
+        ? managedContext
+        : undefined,
     setActiveMsgId,
     setWaitingResponse,
     resetState,

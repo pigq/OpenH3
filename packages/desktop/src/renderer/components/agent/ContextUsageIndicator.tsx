@@ -19,6 +19,8 @@ interface ContextUsageIndicatorProps {
    * percentage — never a percentage against a guessed denominator.
    */
   context_limit: number;
+  /** A managed engine may estimate occupied tokens or the model's window. */
+  estimated?: boolean;
   className?: string;
   size?: number;
 }
@@ -26,6 +28,7 @@ interface ContextUsageIndicatorProps {
 const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
   tokenUsage,
   context_limit,
+  estimated = false,
   className = '',
   size = 20,
 }) => {
@@ -61,11 +64,11 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
     return {
       percentage: pct,
       displayTotal: formatTokenCount(total, locale),
-      displayLimit: formatTokenCount(context_limit, locale, true),
+      displayLimit: estimated ? formatNumber(context_limit, locale) : formatTokenCount(context_limit, locale, true),
       isWarning: pct > 70,
       isDanger: pct > 90,
     };
-  }, [tokenUsage, context_limit, hasWindow, locale]);
+  }, [tokenUsage, context_limit, hasWindow, locale, estimated]);
 
   if (!tokenUsage) {
     return null;
@@ -82,11 +85,6 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
     if (isDanger) return 'rgb(var(--danger-6))';
     if (isWarning) return 'rgb(var(--warning-6))';
     return 'rgb(var(--primary-6))';
-  };
-
-  // 背景圆环颜色 - 适配深浅主题
-  const getTrackColor = () => {
-    return 'var(--color-fill-3)';
   };
 
   const breakdown = tokenUsage.breakdown;
@@ -138,6 +136,7 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
   const popoverContent = hasWindow ? (
     <div className='p-8px min-w-160px'>
       <div className='text-14px font-medium text-t-primary'>
+        {estimated && '≈ '}
         {formatPercentage(percentage, locale)} · {displayTotal} / {displayLimit}{' '}
         {t('conversation.contextUsage.contextUsed', 'context used')}
       </div>
@@ -168,7 +167,7 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
             cy={size / 2}
             r={radius}
             fill='none'
-            stroke={getTrackColor()}
+            stroke='var(--color-fill-3)'
             strokeWidth={strokeWidth}
           />
           {/* 进度圆环 — only when the denominator is known; otherwise the hollow track alone signals "count available, window unknown" */}

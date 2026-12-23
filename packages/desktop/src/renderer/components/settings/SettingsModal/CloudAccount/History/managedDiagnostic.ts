@@ -21,6 +21,7 @@ export const MANAGED_ERROR_KEYS = {
   timeout: 'managed.timeout',
   invalid: 'managed.invalid',
   context_limit: 'codes.USER_LLM_PROVIDER_CONTEXT_TOO_LARGE',
+  output_limit: 'managed.output_limit',
   balance: 'codes.CLOUD_ACCOUNT_INSUFFICIENT_BALANCE',
   network: 'managed.network',
   storage: 'managed.storage',

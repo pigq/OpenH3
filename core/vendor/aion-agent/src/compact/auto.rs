@@ -17,6 +17,8 @@ use super::prompt::{
     format_compact_summary,
 };
 use super::state::CompactState;
+use crate::context_usage::{estimate_messages_tokens, estimate_text_tokens};
+use crate::error::AgentError;
 
 /// Maximum number of prompt-too-long retries.
 const MAX_PTL_RETRIES: u32 = 2;
@@ -29,7 +31,7 @@ pub const BOUNDARY_PREFIX: &str = "[Conversation compacted]";
 /// Result of a successful autocompact operation.
 #[derive(Debug, Clone)]
 pub struct CompactResult {
-    /// Post-compact messages that replace the original conversation.
+    /// Replaces the first `messages_summarized` messages of the conversation.
     /// Contains a boundary marker and a summary message.
     pub messages: Vec<Message>,
     /// How many original messages were summarized.
@@ -51,6 +53,18 @@ pub enum CompactError {
     StreamError(String),
     #[error("Circuit breaker tripped after {failures} consecutive failures")]
     CircuitBroken { failures: u32 },
+}
+
+impl CompactError {
+    /// Both automatic and manual compaction report through the managed host.
+    pub(crate) fn into_managed_error(self) -> AgentError {
+        match self {
+            Self::Provider(error) => AgentError::Provider(error),
+            Self::StreamError(message) => AgentError::ApiError(message),
+            Self::PromptTooLong { .. } => AgentError::Provider(ProviderError::PromptTooLong(String::new())),
+            _ => AgentError::ApiError("Managed provider response incomplete or empty".into()),
+        }
+    }
 }
 
 // ── Trigger check ───────────────────────────────────────────────────────────
@@ -99,11 +113,18 @@ pub async fn autocompact(
     }
 
     let pre_compact_tokens = state.last_input_tokens;
-    let messages_summarized = messages.len();
-
-    // Build messages for the compact LLM call: conversation + summary prompt
     let prompt = build_compact_prompt();
-    let mut conv_messages = messages.to_vec();
+    let (messages_summarized, output) = if provider.is_managed() {
+        let Some(plan) = managed_summary_plan(messages, &prompt, config) else {
+            state.record_failure();
+            return Err(CompactError::PromptTooLong { attempts: 0 });
+        };
+        plan
+    } else {
+        (messages.len(), COMPACT_MAX_OUTPUT_TOKENS)
+    };
+    let mut conv_messages = Vec::with_capacity(messages_summarized + 1);
+    conv_messages.extend_from_slice(&messages[..messages_summarized]);
     conv_messages.push(Message::new(Role::User, vec![ContentBlock::Text { text: prompt }]));
 
     let mut ptl_attempts = 0u32;
@@ -112,9 +133,9 @@ pub async fn autocompact(
         let request = LlmRequest {
             model: model.to_string(),
             system: COMPACT_SYSTEM_PROMPT.to_string(),
-            messages: conv_messages.clone(),
+            messages: conv_messages,
             tools: vec![],
-            max_tokens: Some(COMPACT_MAX_OUTPUT_TOKENS),
+            max_tokens: Some(output),
             thinking: Some(ThinkingConfig::Disabled),
             reasoning_effort: None,
         };
@@ -136,7 +157,7 @@ pub async fn autocompact(
             Err(ProviderError::PromptTooLong(_)) if ptl_attempts < MAX_PTL_RETRIES => {
                 ptl_attempts += 1;
                 // Remove the summary prompt (last msg), truncate, re-add prompt
-                let conversation_part = &conv_messages[..conv_messages.len() - 1];
+                let conversation_part = &request.messages[..request.messages.len() - 1];
                 match truncate_for_retry(conversation_part) {
                     Some(mut truncated) => {
                         truncated.push(Message::new(
@@ -209,6 +230,27 @@ pub async fn autocompact(
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+/// A smaller window after a catalog refresh can make the whole history too
+/// large even for a summary. Pack the oldest complete turns in one request.
+/// Untagged history stays together so tool calls never lose their results.
+fn managed_summary_plan(messages: &[Message], prompt: &str, config: &CompactConfig) -> Option<(usize, u32)> {
+    let mut used = estimate_text_tokens(COMPACT_SYSTEM_PROMPT) + estimate_text_tokens(prompt);
+    let mut count = 0;
+    for turn in messages.chunk_by(|a, b| a.turn_id == b.turn_id) {
+        let next = used.saturating_add(estimate_messages_tokens(turn));
+        if super::emergency::is_at_emergency_limit(next, config) {
+            break;
+        }
+        used = next;
+        count += turn.len();
+    }
+    if count == 0 {
+        return None;
+    }
+    let output = (config.context_window - used as usize).min(COMPACT_MAX_OUTPUT_TOKENS as usize);
+    Some((count, output as u32))
+}
+
 /// Collect all text from a streaming LLM response.
 async fn collect_stream_text(
     mut rx: mpsc::Receiver<LlmEvent>,
@@ -220,6 +262,14 @@ async fn collect_stream_text(
         match event {
             LlmEvent::TextDelta(delta) => text.push_str(&delta),
             LlmEvent::ToolUse { .. } if managed => return Err(CompactError::EmptyResponse),
+            LlmEvent::Done {
+                stop_reason: aion_types::message::StopReason::MaxTokens,
+                ..
+            } if managed => {
+                return Err(CompactError::StreamError(
+                    aion_providers::error::ManagedStreamFailure::output_limit(),
+                ));
+            }
             LlmEvent::Done { stop_reason, .. }
                 if managed && stop_reason != aion_types::message::StopReason::EndTurn =>
             {

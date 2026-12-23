@@ -79,6 +79,30 @@ describe('useAionrsMessage turn clock', () => {
     }
   );
 
+  it('keeps client-managed context usage scoped to the active model without reopening a finished turn', async () => {
+    vi.mocked(getConversationOrNull).mockResolvedValue(null);
+    const { result, rerender } = renderHook(({ id, model }) => useAionrsMessage(id, { managedModelId: model }), {
+      initialProps: { id: 'conversation', model: 'astra' },
+    });
+    await waitFor(() => expect(result.current.hasHydratedRunningState).toBe(true));
+    act(() =>
+      responseStreamHandlerRef.current?.({
+        type: 'acp_context_usage',
+        data: { model_id: 'astra', used: 23_000, size: 1_050_000 },
+        conversation_id: 'conversation',
+        msg_id: 'usage',
+      })
+    );
+    expect(result.current.managedContext).toMatchObject({ tokens: { total_tokens: 23_000 }, size: 1_050_000 });
+    expect(result.current.running).toBe(false);
+    expect(addOrUpdateMessageMock).not.toHaveBeenCalled();
+    expect(conversationUpdateInvokeMock).not.toHaveBeenCalled();
+    rerender({ id: 'conversation', model: 'other' });
+    expect(result.current.managedContext).toBeUndefined();
+    rerender({ id: 'other', model: 'astra' });
+    expect(result.current.managedContext).toBeUndefined();
+  });
+
   it('preserves the turn start timestamp when switching away and back to a running conversation', async () => {
     vi.mocked(getConversationOrNull).mockResolvedValue(null);
 

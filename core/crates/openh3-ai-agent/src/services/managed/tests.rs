@@ -978,6 +978,9 @@ async fn managed_tools_and_continuation_resolve_each_request_and_keep_selected_m
             for (i, (auth, body)) in calls.iter().enumerate() {
                 assert_eq!(auth, &format!("Bearer synthetic-actor-{i}"));
                 assert_eq!(body["model"], "test-model");
+                for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+                    assert!(body.get(key).is_none(), "unexpected {key} on tool continuation");
+                }
             }
         }
         let different = LlmRequest {
@@ -1003,6 +1006,117 @@ async fn managed_tools_and_continuation_resolve_each_request_and_keep_selected_m
     let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(captured.contains("provider request projected"));
     assert!(!captured.contains("synthetic-actor-"));
+}
+
+#[tokio::test]
+async fn managed_client_limits_resume_compact_and_stop_at_visible_output_limit() {
+    use crate::protocol::events::AgentStreamEvent;
+    use aion_agent::session::SessionManager;
+    use axum::{Json, Router, routing::post};
+    const MODEL: &str = "gpt-6.3-astra";
+    let mode = OpenAiApiMode::Responses;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path(), mode);
+    cfg.model = MODEL.into();
+    let sessions = SessionManager::new(cfg.session_directory.clone(), 100);
+    let mut saved = sessions
+        .create("openai", MODEL, dir.path().to_str().unwrap(), Some("limits"))
+        .unwrap();
+    // The saved usage crosses the automatic threshold. Together the turns
+    // estimate to 925k tokens: above the 922k input limit, below the window.
+    for id in ["early-turn", "recent-turn"] {
+        let mut turn = Message::new(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("{id} {}", "a".repeat(1_850_000)),
+            }],
+        );
+        turn.turn_id = Some(id.into());
+        saved.messages.push(turn);
+    }
+    saved.context_state.context_usage = 915_000;
+    sessions.save(&saved).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/v1/responses",
+        post({
+            let calls = calls.clone();
+            move |Json(body): Json<Value>| {
+                let mut sent = calls.lock().unwrap();
+                sent.push(body);
+                let data = match sent.len() {
+                    1 => format!("{}{}", text(mode, "<summary>kept fact</summary>"), done(mode)),
+                    2 => format!("{}{}", text(mode, "OK"), done(mode)),
+                    _ => format!(
+                        "{}data: {}\n\n",
+                        text(mode, "partial answer"),
+                        json!({
+                            "type":"response.incomplete", "response":{"status":"incomplete",
+                            "incomplete_details":{"reason":"max_output_tokens"}, "output":[]}
+                        })
+                    ),
+                };
+                async move { ([("content-type", "text/event-stream")], data) }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resolver = Arc::new(Resolver {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        lifetime: watch::channel(false).0,
+        resolutions: AtomicUsize::new(0),
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = ManagedProvider::bind(resolver, "owner".into(), "original-provider".into(), MODEL.into(), mode)
+        .await
+        .unwrap();
+    let manager = AionrsAgentManager::new_with_managed_provider(
+        "limits".into(),
+        dir.path().to_string_lossy().into(),
+        cfg,
+        Some(saved),
+        vec![],
+        Some(provider),
+    )
+    .await
+    .unwrap();
+    let mut events = manager.subscribe();
+    manager.send_message(message()).await.unwrap();
+    let status = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AgentStreamEvent::AcpContextUsage(value) => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(status, json!({"model_id":MODEL, "size":1_050_000, "used":11}));
+    let error = manager.send_message(message()).await.unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some(openh3_api_types::AgentErrorCode::UserLlmProviderContextTooLarge)
+    );
+    assert!(error.stream_error().detail.as_deref().unwrap().contains("output_limit"));
+    let sent = calls.lock().unwrap();
+    assert_eq!(sent.len(), 3, "must not re-submit an interrupted answer");
+    assert!(
+        sent[0]["max_output_tokens"]
+            .as_u64()
+            .is_some_and(|n| n > 0 && n < 128_000)
+    );
+    let compact_input = sent[0]["input"].to_string();
+    assert!(compact_input.contains("early-turn"));
+    assert!(!compact_input.contains("recent-turn") && !compact_input.contains("Reply OK"));
+    let next_input = sent[1]["input"].to_string();
+    assert!(next_input.contains("kept fact") && !next_input.contains("early-turn"));
+    assert!(next_input.contains("recent-turn") && next_input.contains("Reply OK"));
+    assert!(sent[1..].iter().all(|body| body.get("max_output_tokens").is_none()));
+    let persisted = sessions.load("limits").unwrap();
+    assert_eq!(persisted.context_state.compact_count, 1);
+    assert!(
+        serde_json::to_string(&persisted.messages)
+            .unwrap()
+            .contains("partial answer")
+    );
+    server.abort();
 }
 
 #[tokio::test]

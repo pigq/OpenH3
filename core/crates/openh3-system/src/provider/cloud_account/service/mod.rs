@@ -31,6 +31,13 @@ pub struct CloudAccountService {
     pub(super) lifetimes: GrantLifetimes,
 }
 
+/// Recheck retries without copying display metadata or storing budgets in provider settings.
+pub struct PinnedCloudModel {
+    pub capabilities: openh3_db::CloudModelCapabilities,
+    pub context_limit: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+}
+
 /// Core inference handoff only. Intentionally neither Debug nor serializable.
 pub struct CloudAccountInferenceCredentials {
     endpoint: String,

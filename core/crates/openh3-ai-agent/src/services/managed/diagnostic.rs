@@ -329,6 +329,27 @@ pub(crate) fn stream_error(message: &str, model: &str, mode: OpenAiApiMode) -> A
     let parsed = ManagedStreamFailure::parse(message);
     let stage = parsed.as_ref().map_or("streaming", |p| p.stage);
     let reason = parsed.as_ref().map_or("interrupted", |p| p.kind);
+    if matches!(reason, "context_limit" | "output_limit") {
+        return Failure {
+            reason,
+            stage,
+            code: Code::UserLlmProviderContextTooLarge,
+            message: if reason == "output_limit" {
+                "The model reached its output limit"
+            } else {
+                "The request exceeds the model context limit"
+            },
+            retryable: false,
+            action: Action::ReduceContext,
+            target: None,
+        }
+        .send(
+            Some(model),
+            Some(mode),
+            parsed.as_ref().and_then(|p| p.request_id.as_deref()),
+            None,
+        );
+    }
     let (code, text) = match reason {
         "timeout" => (Code::UserLlmProviderTimeout, "The account response timed out"),
         "rate_limited" => (

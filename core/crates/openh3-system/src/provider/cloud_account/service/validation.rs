@@ -177,7 +177,7 @@ pub(super) fn verified_model<'a>(catalog: &'a CloudAccountModelsResponse, id: &s
     }
 }
 
-pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse> {
+pub(super) fn validate_catalog(c: Catalog, client_limits: bool) -> Result<CloudAccountModelsResponse> {
     require(
         matches!(c.status.as_str(), "available" | "unavailable")
             && c.reason.as_ref().is_none_or(|s| text(s, 256))
@@ -187,6 +187,15 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
     let mut keys = HashSet::new();
     let mut models: Vec<CloudAccountModel> = c.models.into_iter().map(Into::into).collect();
     for m in &models {
+        // The mode is catalog-wide. Legacy numbers must fit the engine's
+        // percentage arithmetic and the outbound u32 token field.
+        require(match (client_limits, m.context_limit, m.max_output_tokens) {
+            (true, None, None) => true,
+            (false, Some(context), Some(output)) => {
+                output > 0 && output <= context && output <= u64::from(u32::MAX) && context <= (usize::MAX / 255) as u64
+            }
+            _ => false,
+        })?;
         require(
             valid_model_id(&m.model_id)
                 && text(&m.display_name, 4096)
@@ -266,13 +275,7 @@ pub(super) fn validate_catalog(c: Catalog) -> Result<CloudAccountModelsResponse>
     for m in &mut models {
         m.selection_unavailable_reason = if counts[&m.model_id] > 1 {
             Some("ambiguous_model_protocol")
-        } else if m.purpose != "text"
-            || model_capabilities(m).is_err()
-            || !supported_protocol(&m.protocol)
-            || m.context_limit <= 0
-            || m.max_output_tokens == 0
-            || m.max_output_tokens > m.context_limit as u64
-        {
+        } else if m.purpose != "text" || model_capabilities(m).is_err() || !supported_protocol(&m.protocol) {
             Some("unsupported_verification")
         } else {
             None

@@ -15,7 +15,7 @@ async fn serve_catalog(server: &MockServer, response: ResponseTemplate) {
 }
 
 #[tokio::test]
-async fn media_catalog_negotiation_is_limited_to_the_account_model_list() {
+async fn catalog_negotiation_is_limited_to_the_account_model_list() {
     let (server, _, svc, owner) = connected().await;
     let mut entry = model("opaque-vision", "Responses");
     entry["input_capabilities"] = json!(["text", "image"]);
@@ -30,10 +30,96 @@ async fn media_catalog_negotiation_is_limited_to_the_account_model_list() {
     for request in requests {
         let expected =
             (request.method == "GET" && request.url.path() == "/api/openh3/models").then_some(b"1".as_slice());
-        for header in ["x-openh3-image-input", "x-openh3-media-input"] {
+        for header in ["x-openh3-image-input", "x-openh3-media-input", "x-openh3-client-limits"] {
             assert_eq!(request.headers.get(header).map(|v| v.as_bytes()), expected);
         }
     }
+}
+
+#[tokio::test]
+async fn catalog_limits_follow_the_verified_snapshot_and_recover_a_stripped_echo_once() {
+    let (server, _, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    let mut legacy = model("new-model", "Responses");
+    legacy["input_capabilities"] = json!(["text", "image", "audio", "video", "file"]);
+    let mut managed = legacy.clone();
+    managed.as_object_mut().unwrap().remove("context_limit");
+    managed.as_object_mut().unwrap().remove("max_output_tokens");
+
+    serve_catalog(&server, ok(catalog(vec![legacy.clone()]))).await;
+    let old = svc.models(&owner).await.unwrap();
+    serve_catalog(
+        &server,
+        ok(catalog(vec![managed.clone()])).insert_header("X-OpenH3-Client-Limits", "1"),
+    )
+    .await;
+    let current = svc.models(&owner).await.unwrap();
+    assert_eq!(serde_json::to_value(&current.models[0]).unwrap(), managed);
+    assert_eq!(
+        svc.current_model(&owner, &provider, "new-model").await.unwrap(),
+        current.models[0]
+    );
+    let (pinned, permit) = svc
+        .reserve_pinned_model(&owner, &provider, "new-model", "Responses")
+        .await
+        .unwrap();
+    assert_eq!((pinned.context_limit, pinned.max_output_tokens), (None, None));
+    drop(permit);
+
+    serve_catalog(&server, ok(catalog(vec![managed]))).await;
+    serve_catalog(&server, ok(catalog(vec![legacy]))).await;
+    assert_eq!(svc.models(&owner).await.unwrap(), old);
+    let requests = server.received_requests().await.unwrap();
+    let limits: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/openh3/models")
+        .map(|r| {
+            assert_eq!(r.headers["x-openh3-media-input"], "1");
+            assert_eq!(r.headers["x-openh3-image-input"], "1");
+            r.headers.contains_key("x-openh3-client-limits")
+        })
+        .collect();
+    assert_eq!(limits, [true, true, true, false]);
+}
+
+#[tokio::test]
+async fn catalog_rejects_invalid_or_conflicting_limits_without_using_stale_values() {
+    let (server, _, svc, owner) = connected().await;
+    let provider = svc.read(&owner).await.unwrap().unwrap().provider_id;
+    let legacy = model("opaque", "ChatCompletions");
+    serve_catalog(&server, ok(catalog(vec![legacy.clone()]))).await;
+    svc.models(&owner).await.unwrap();
+    let mut partial = legacy.clone();
+    partial.as_object_mut().unwrap().remove("context_limit");
+    let mut absent = partial.clone();
+    absent.as_object_mut().unwrap().remove("max_output_tokens");
+    let mut nulls = legacy.clone();
+    nulls["context_limit"] = Value::Null;
+    nulls["max_output_tokens"] = Value::Null;
+    let mut invalid = legacy.clone();
+    invalid["max_output_tokens"] = json!(9000);
+    let mut negative = legacy.clone();
+    negative["context_limit"] = json!(-1);
+    for bad in [
+        ok(catalog(vec![partial])),
+        ok(catalog(vec![negative])),
+        ok(catalog(vec![invalid])),
+        ok(catalog(vec![absent.clone(), model("other", "Responses")])),
+        ok(catalog(vec![legacy])).insert_header("X-OpenH3-Client-Limits", "1"),
+        ok(catalog(vec![nulls])).insert_header("X-OpenH3-Client-Limits", "1"),
+    ] {
+        serve_catalog(&server, bad).await;
+        assert_eq!(svc.models(&owner).await, Err(CloudAccountError::Protocol));
+        assert_eq!(
+            svc.current_model(&owner, &provider, "opaque").await,
+            Err(CloudAccountError::Protocol)
+        );
+    }
+    // The compatibility response must include the legacy limits; never retry it.
+    for _ in 0..2 {
+        serve_catalog(&server, ok(catalog(vec![absent.clone()]))).await;
+    }
+    assert_eq!(svc.models(&owner).await, Err(CloudAccountError::Protocol));
 }
 
 #[tokio::test]
@@ -197,10 +283,11 @@ async fn media_admission_reloads_then_follows_protocol_changes_and_revocation() 
     );
     serve_catalog(&server, ok(catalog(vec![entry.clone()]))).await;
     restarted.current_model(&owner, &provider, id).await.unwrap();
-    let (caps, permit) = restarted
+    let (pinned, permit) = restarted
         .reserve_pinned_model(&owner, &provider, id, "Responses")
         .await
         .unwrap();
+    let caps = pinned.capabilities;
     assert!(caps.image_input && caps.audio_input && caps.file_input && caps.video_input && caps.supports_tools);
     drop(permit);
 
@@ -252,10 +339,15 @@ async fn pinned_retry_holds_only_local_admission_and_releases_on_error_or_drop()
     tokio::time::advance(Duration::from_secs(31)).await;
     tokio::time::resume();
     let flight = svc.catalog_flights.lock().await.get(&owner).unwrap().clone();
-    let (caps, permit) = svc
+    let (pinned, permit) = svc
         .reserve_pinned_model(&owner, &provider, "opaque", "Responses")
         .await
         .unwrap();
+    let caps = pinned.capabilities;
+    assert_eq!(
+        (pinned.context_limit, pinned.max_output_tokens),
+        (Some(8192), Some(1024))
+    );
     assert!(caps.image_input && !caps.supports_tools);
     assert!(flight.try_lock().is_err(), "retry must hold the local admission");
     drop(permit);
@@ -489,7 +581,10 @@ async fn stale_preflight_shares_one_refresh_with_ui_and_returns_verified_limits(
     assert_eq!(selected, ui.unwrap().models[0]);
     assert_eq!(selected.protocol, "Responses");
     assert!(!selected.supports_tools);
-    assert_eq!((selected.context_limit, selected.max_output_tokens), (64000, 4000));
+    assert_eq!(
+        (selected.context_limit, selected.max_output_tokens),
+        (Some(64000), Some(4000))
+    );
     assert_eq!(
         svc.current_model(&owner, provider, "new-name").await.unwrap().protocol,
         "Responses"
@@ -572,8 +667,8 @@ async fn current_model_classifies_denials_without_falling_back_to_another_id() {
     let (server, _, svc, owner) = connected().await;
     let grant = svc.read(&owner).await.unwrap().unwrap();
     let provider = grant.provider_id.as_str();
-    let mut limited = model("limits", "ChatCompletions");
-    limited["max_output_tokens"] = json!(9000);
+    let mut unsupported = model("no-text", "ChatCompletions");
+    unsupported["input_capabilities"] = json!(["image"]);
     serve_catalog(
         &server,
         ok(catalog(vec![
@@ -581,7 +676,7 @@ async fn current_model_classifies_denials_without_falling_back_to_another_id() {
             model("duplicate", "ChatCompletions"),
             model("duplicate", "Responses"),
             model("future", "UnknownMode"),
-            limited,
+            unsupported,
         ])),
     )
     .await;
@@ -589,7 +684,7 @@ async fn current_model_classifies_denials_without_falling_back_to_another_id() {
         ("missing", ModelUnavailable),
         ("duplicate", ModelAmbiguous),
         ("future", ModelUnsupported),
-        ("limits", ModelCapabilityUnsupported),
+        ("no-text", ModelCapabilityUnsupported),
         (" other ", Input),
     ] {
         assert_eq!(svc.current_model(&owner, provider, id).await, Err(error));

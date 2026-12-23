@@ -71,6 +71,7 @@ impl AgentSpawner {
     /// Spawn a single sub-agent and wait for result.
     pub async fn spawn_one(&self, sub_config: SubAgentConfig) -> SubAgentResult {
         let mut config = self.base_config.clone();
+        self.provider.configure_compaction(&mut config.compact);
         config.max_turns = Some(sub_config.max_turns);
         config.max_tokens = Some(sub_config.max_tokens);
         if let Some(sp) = sub_config.system_prompt.clone() {
@@ -159,6 +160,7 @@ impl AgentSpawner {
 impl Spawner for AgentSpawner {
     async fn spawn_fork(&self, sub_config: SubAgentConfig, overrides: ForkOverrides) -> SubAgentResult {
         let mut config = self.base_config.clone();
+        self.provider.configure_compaction(&mut config.compact);
         config.max_turns = Some(sub_config.max_turns);
         config.max_tokens = Some(sub_config.max_tokens);
         if let Some(sp) = sub_config.system_prompt.clone() {

@@ -165,7 +165,11 @@ export type CloudPriceQuote = {
   expression_semantics?: string;
   conditional_violation_surcharge?: { usd: string; condition: string };
 };
-export type CloudModel = {
+// Core validates legacy limits as a pair. A negotiated catalog omits both.
+type CloudModelLimits =
+  | { context_limit: number; max_output_tokens: number }
+  | { context_limit?: never; max_output_tokens?: never };
+export type CloudModel = CloudModelLimits & {
   model_id: string;
   display_name: string;
   provider: string;
@@ -173,8 +177,6 @@ export type CloudModel = {
   protocol: string;
   input_capabilities: string[];
   supports_tools: boolean;
-  context_limit: number;
-  max_output_tokens: number;
   compatibility_version: string;
   evidence: string;
   quotes: CloudPriceQuote[];

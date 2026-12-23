@@ -3,6 +3,89 @@ use super::*;
 const REQUEST_ID: &str = "20261214093354123000000aabbccddAb12Cd34";
 
 #[tokio::test]
+async fn managed_output_budget_is_explicit_and_protocol_specific() {
+    for (mode, field) in [
+        (OpenAiApiMode::Responses, "max_output_tokens"),
+        (OpenAiApiMode::ChatCompletions, "max_completion_tokens"),
+        (OpenAiApiMode::ChatCompletions, "max_tokens"),
+    ] {
+        let server = server(successful_stream(mode)).await;
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.transport.default_max_tokens = Some(8192);
+        compat.transport.max_tokens_field = Some(field.into());
+        let client = OpenAIProvider::new_managed("synthetic-credential", &server.uri(), mode, compat).unwrap();
+        let mut req = request();
+        for budget in [None, Some(0), Some(512)] {
+            req.max_tokens = budget;
+            let mut stream = client.stream(&req).await.unwrap();
+            while stream.recv().await.is_some() {}
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        for (index, post) in requests.iter().enumerate() {
+            let body = post.body_json::<Value>().unwrap();
+            for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+                assert_eq!(body.get(key), (index == 2 && key == field).then_some(&json!(512)));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_context_limit_is_terminal_before_and_during_streaming() {
+    let error = json!({"code":"context_length_exceeded","message":SENTINEL});
+    for (mode, status, first, last) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            400,
+            json!({"choices":[{"delta":{"content":"partial"}}]}),
+            json!({"error":error}),
+        ),
+        (
+            OpenAiApiMode::Responses,
+            200,
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+            json!({"type":"response.failed","response":{"error":error}}),
+        ),
+    ] {
+        let server = server(
+            ResponseTemplate::new(status)
+                .insert_header("x-oneapi-request-id", REQUEST_ID)
+                .set_body_json(json!({"error":error})),
+        )
+        .await;
+        let rejected = collect(&provider(&server.uri(), mode)).await.unwrap_err();
+        assert!(matches!(rejected, ProviderError::PromptTooLong(_)));
+        assert_eq!(rejected.managed_request_id(), Some(REQUEST_ID));
+        assert_safe(&format!("{rejected:?}"));
+        assert_one(&server).await;
+        let events = from_stream(mode, sse(&[first, last])).await;
+        failure(&events, "streaming", "context_limit");
+        assert_eq!(visible_text(&events), "partial");
+    }
+}
+
+#[tokio::test]
+async fn managed_output_limit_preserves_text_but_never_publishes_a_cut_off_tool() {
+    let terminal = json!({"type":"response.incomplete","response":{
+        "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"},
+        "output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}],
+        "usage":{"output_tokens":16}
+    }});
+    let events = from_stream(OpenAiApiMode::Responses, sse(std::slice::from_ref(&terminal))).await;
+    assert_eq!(visible_text(&events), "partial");
+    assert!(
+        matches!(events.last(), Some(LlmEvent::Done{stop_reason:StopReason::MaxTokens,usage}) if usage.output_tokens == 16)
+    );
+    let call = json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{"});
+    let events = from_stream(OpenAiApiMode::Responses, sse(&[call, terminal])).await;
+    failure(&events, "streaming", "output_limit");
+    let aborted = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":"length"}]});
+    let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&[aborted])).await;
+    failure(&events, "streaming", "output_limit");
+}
+
+#[tokio::test]
 async fn only_validated_gateway_headers_correlate_http_and_stream_failures() {
     for (header, expected) in [(REQUEST_ID, Some(REQUEST_ID)), (SENTINEL, None)] {
         for status in [401, 403, 429, 503] {

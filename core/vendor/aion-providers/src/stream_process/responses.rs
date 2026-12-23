@@ -69,8 +69,7 @@ impl Responses {
                 }
                 return Ok(Vec::new());
             }
-            "response.completed" => return self.complete(&mut event),
-            "response.incomplete" if !self.calls.is_empty() => return Err("interrupted"),
+            "response.completed" | "response.incomplete" => return self.complete(&mut event),
             "response.output_text.delta" | "response.refusal.delta" => {
                 self.streamed_text.push_str(event["delta"].as_str().ok_or("invalid")?);
             }
@@ -143,13 +142,23 @@ impl Responses {
     }
 
     fn complete(&mut self, event: &mut Value) -> Result<Vec<LlmEvent>, &'static str> {
+        let incomplete = event["type"] == "response.incomplete";
         let response = if event.get("response").is_some() {
             &mut event["response"]
         } else {
             &mut *event
         };
-        if !response.is_object() || (!response["status"].is_null() && response["status"] != "completed") {
+        let status = if incomplete { "incomplete" } else { "completed" };
+        if !response.is_object() || (!response["status"].is_null() && response["status"] != status) {
             return Err("invalid");
+        }
+        if incomplete {
+            if response["incomplete_details"]["reason"] != "max_output_tokens" {
+                return Err("interrupted");
+            }
+            if !self.calls.is_empty() {
+                return Err("output_limit");
+            }
         }
         if response["output"].is_null() {
             response["output"] = json!([]);
@@ -159,6 +168,9 @@ impl Responses {
         let mut snapshot = String::new();
         for (index, item) in output.iter().enumerate() {
             if is_call(item) {
+                if incomplete {
+                    return Err("output_limit");
+                }
                 self.observe_item(Some(index as u64), item, true)?;
             } else if item["type"] == "message" && (item["role"].is_null() || item["role"] == "assistant") {
                 for part in item["content"].as_array().into_iter().flatten() {

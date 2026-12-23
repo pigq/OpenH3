@@ -1561,6 +1561,8 @@
     "inputs": "Entrada",
     "contextLimit": "Contexto · Limite",
     "outputLimit": "Saída · Limite",
+    "contextAndOutput": "Contexto e saída",
+    "managedPerModel": "Gestão automática conforme o modelo",
     "billing_source": "Origem dos fundos",
     "billing_preference": "Cobrança · Preferência",
     "subscription_id": "Assinatura · ID",

@@ -802,6 +802,17 @@ impl AionrsAgentManager {
         let send_result = match result {
             Ok(Ok(result)) => {
                 let local_completion = result.turns == 0;
+                if self.managed_provider.is_some()
+                    && let Some(engine) = &engine
+                {
+                    // Report occupancy, not cumulative/billed usage across turns.
+                    let status = engine.context_status();
+                    self.runtime.emit(AgentStreamEvent::AcpContextUsage(serde_json::json!({
+                        "used": status.context_usage,
+                        "size": status.context_window,
+                        "model_id": status.model,
+                    })));
+                }
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
                     elapsed_ms,

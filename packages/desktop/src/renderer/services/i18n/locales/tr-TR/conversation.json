@@ -161,6 +161,10 @@
         "title": "İstek zaman aşımına uğradı",
         "body": "OpenH3 yanıt beklemeyi durdurdu. Yeni bir istek göndermeden önce sonuçları kontrol edin."
       },
+      "output_limit": {
+        "title": "Modelin çıktı sınırına ulaşıldı",
+        "body": "Yanıt eksik olabilir. Aldığınız yanıtı ve araç sonuçlarını kontrol edin. Gerekirse modelden devam etmesini isteyin."
+      },
       "invalid": {
         "title": "İstek veya yanıt geçersiz",
         "body": "OpenH3 bu işlemi tamamlayamadı. Sorun tekrarlanırsa tanılama bilgilerini kopyalayıp destek ekibine başvurun."

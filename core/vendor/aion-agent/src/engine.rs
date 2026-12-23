@@ -405,7 +405,6 @@ impl AgentEngine {
         mode: OpenAiApiMode,
         tools: bool,
         image_input: ImageInputCapability,
-        context_limit: Option<usize>,
         output: Option<u32>,
     ) {
         let Some(alternate) = self.alternate_tool_prompt.as_mut() else {
@@ -416,18 +415,7 @@ impl AgentEngine {
         self.compat.image_input = Some(image_input);
         self.max_tokens = output;
         self.compact_config = alternate.original_compact.clone();
-        if let Some(window) = context_limit {
-            let compact = &mut self.compact_config;
-            compact.context_window = window;
-            // The default reserves target a 200k window. Keep a usable input
-            // budget when the catalog advertises a much smaller context.
-            compact.output_reserve = compact
-                .output_reserve
-                .min(window / 8)
-                .min(output.unwrap_or(u32::MAX) as usize);
-            compact.autocompact_buffer = compact.autocompact_buffer.min(window / 16);
-            compact.emergency_buffer = compact.emergency_buffer.min(window / 64);
-        }
+        self.provider.configure_compaction(&mut self.compact_config);
         let tools_changed = alternate.enabled == tools;
         if tools_changed {
             alternate.enabled = !tools;
@@ -721,6 +709,13 @@ impl AgentEngine {
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
                     self.save_session();
+                    if self.provider.is_managed() {
+                        // The partial answer has already streamed. Preserve it without
+                        // issuing another billable generation or running a cut-off tool.
+                        return Err(AgentError::ApiError(
+                            aion_providers::error::ManagedStreamFailure::output_limit(),
+                        ));
+                    }
                     return self
                         .finalize_once(
                             FinalizationReason::MaxTokens,
@@ -850,12 +845,21 @@ impl AgentEngine {
             project_image_input(&mut messages, image_input, &self.model);
         }
 
+        let max_tokens = self.max_tokens.map(|requested| {
+            if self.provider.is_managed() {
+                let remaining =
+                    (self.compact_config.context_window as u64).saturating_sub(self.context_state.context_usage);
+                u64::from(requested).min(remaining) as u32
+            } else {
+                requested
+            }
+        });
         LlmRequest {
             model: self.model.clone(),
             system,
             messages,
             tools,
-            max_tokens: self.max_tokens,
+            max_tokens,
             thinking: self.thinking.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
         }
@@ -1465,9 +1469,9 @@ impl AgentEngine {
         }
         if should_compact && !self.compact_state.is_circuit_broken(&self.compact_config) {
             let provider = Arc::clone(&self.provider);
-            let mut compact_messages = self.messages[..active_start].to_vec();
-            if !provider.is_managed() {
-                project_image_input(&mut compact_messages, self.compat.image_input(), &self.model);
+            let mut compact_messages = std::borrow::Cow::Borrowed(&self.messages[..active_start]);
+            if !managed {
+                project_image_input(compact_messages.to_mut(), self.compat.image_input(), &self.model);
             }
             match autocompact(
                 provider.as_ref(),
@@ -1480,8 +1484,9 @@ impl AgentEngine {
             {
                 Ok(mut result) => {
                     if managed_compaction {
-                        self.check_active_context(active_start, &result.messages)?;
-                        result.messages.extend(self.messages.drain(active_start..));
+                        let keep_from = result.messages_summarized;
+                        self.check_active_context(keep_from, &result.messages)?;
+                        result.messages.extend(self.messages.drain(keep_from..));
                     }
                     self.output.emit_info(&format!(
                         "Autocompact: summarized {} messages ({} tokens → compact)",
@@ -1499,15 +1504,7 @@ impl AgentEngine {
                 Err(error) if managed_compaction => {
                     // The native host is the sole terminal emitter. Never
                     // publish a legacy error and then issue a main request.
-                    return Err(match error {
-                        CompactError::Provider(error) => AgentError::Provider(error),
-                        CompactError::StreamError(message) => AgentError::ApiError(message),
-                        CompactError::PromptTooLong { .. } => AgentError::ContextTooLong {
-                            input_tokens: self.compact_state.last_input_tokens,
-                            limit: self.compact_config.context_window,
-                        },
-                        _ => AgentError::ApiError("Managed provider response incomplete or empty".into()),
-                    });
+                    return Err(error.into_managed_error());
                 }
                 Err(e) => {
                     self.output.emit_error(&format!("Autocompact failed: {}", e));
@@ -1739,6 +1736,11 @@ impl AgentEngine {
                 Err(AgentError::UserAborted)
             }
             Err(e) => {
+                if self.provider.is_managed() {
+                    return Err(e
+                        .downcast::<AgentError>()
+                        .unwrap_or_else(|err| AgentError::ApiError(err.to_string())));
+                }
                 error!(command = command.display_name, error = %e, "Slash command failed");
                 Err(AgentError::ApiError(e.to_string()))
             }

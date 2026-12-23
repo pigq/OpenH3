@@ -1559,6 +1559,8 @@
     "inputs": "支持的输入",
     "contextLimit": "上下文上限",
     "outputLimit": "输出上限",
+    "contextAndOutput": "上下文与输出",
+    "managedPerModel": "按模型能力自动管理",
     "billing_source": "扣费来源",
     "billing_preference": "扣费顺序",
     "subscription_id": "订阅 · 标识",

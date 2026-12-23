@@ -178,6 +178,10 @@
         "title": "Request timed out",
         "body": "OpenH3 stopped waiting for a reply. Check for results before sending another request."
       },
+      "output_limit": {
+        "title": "Model output limit reached",
+        "body": "The reply may be incomplete. Review the partial reply and any tool results, then ask the model to continue if needed."
+      },
       "invalid": {
         "title": "Invalid request or response",
         "body": "OpenH3 couldn’t process this exchange. If it happens again, copy the diagnostics and contact support."

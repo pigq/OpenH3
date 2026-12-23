@@ -1573,6 +1573,8 @@
     "inputs": "Ввід",
     "contextLimit": "Контекст · Ліміт",
     "outputLimit": "Вивід · Ліміт",
+    "contextAndOutput": "Контекст і вивід",
+    "managedPerModel": "Автоматично залежно від моделі",
     "billing_source": "Джерело коштів",
     "billing_preference": "Оплата · Пріоритет",
     "subscription_id": "Підписка · ID",

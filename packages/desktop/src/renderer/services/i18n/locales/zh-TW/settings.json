@@ -1560,6 +1560,8 @@
     "inputs": "輸入",
     "contextLimit": "上下文 · 限額",
     "outputLimit": "輸出 · 限額",
+    "contextAndOutput": "上下文與輸出",
+    "managedPerModel": "依模型能力自動管理",
     "billing_source": "資金來源",
     "billing_preference": "計費 · 優先策略",
     "subscription_id": "訂閱 · 識別碼",

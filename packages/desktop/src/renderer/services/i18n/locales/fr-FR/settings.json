@@ -1558,6 +1558,8 @@
     "inputs": "Entrée",
     "contextLimit": "Contexte · Limite",
     "outputLimit": "Sortie · Limite",
+    "contextAndOutput": "Contexte et sortie",
+    "managedPerModel": "Gestion automatique selon le modèle",
     "billing_source": "Source de financement",
     "billing_preference": "Facturation · Préférence",
     "subscription_id": "Abonnement · Identifiant",

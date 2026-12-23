@@ -22,6 +22,10 @@ pub trait LlmProvider: Send + Sync {
         false
     }
 
+    /// Apply the current model's context policy to the host's baseline.
+    /// Invoked at turn binding and child creation, never per streamed event.
+    fn configure_compaction(&self, _config: &mut aion_config::compact::CompactConfig) {}
+
     /// Optional local revalidation immediately before executing tools. A
     /// managed host can withdraw access while a request awaits approval.
     async fn authorize_tool(&self, _requires_images: bool) -> Result<(), ProviderError> {

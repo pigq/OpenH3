@@ -1,5 +1,8 @@
-use super::{CloudAccountError as Error, Result, wire::Envelope};
-use reqwest::{Client, Method, Url};
+use super::{
+    CloudAccountError as Error, Result,
+    wire::{Catalog, Envelope},
+};
+use reqwest::{Client, Method, RequestBuilder, Response, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::{Duration, SystemTime};
 
@@ -48,32 +51,38 @@ impl Gateway {
     pub fn issuer(&self) -> &str {
         self.endpoint.as_str()
     }
-    pub async fn call<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&impl Serialize>,
-        bearer: Option<&str>,
-    ) -> Result<T> {
+    fn request(&self, method: Method, path: &str, bearer: Option<&str>) -> Result<RequestBuilder> {
         let url = self
             .endpoint
             .join(&format!("api/openh3/{path}"))
             .map_err(|_| Error::Protocol)?;
-        let catalog = method == Method::GET && path == "models";
         let mut request = self.client.request(method, url);
-        if catalog {
-            // Negotiate media with current gateways and images with older ones.
-            request = request
-                .header("X-OpenH3-Media-Input", "1")
-                .header("X-OpenH3-Image-Input", "1");
-        }
-        if let Some(body) = body {
-            request = request.json(body);
-        }
         if let Some(bearer) = bearer {
             request = request.bearer_auth(bearer);
         }
+        Ok(request)
+    }
+
+    /// Keep the acknowledgment with the response it applies to, never on the shared client.
+    pub async fn catalog(&self, bearer: &str, negotiate_limits: bool) -> Result<(Catalog, bool)> {
+        const LIMITS_HEADER: &str = "X-OpenH3-Client-Limits";
+        let mut request = self
+            .request(Method::GET, "models", Some(bearer))?
+            .header("X-OpenH3-Media-Input", "1")
+            .header("X-OpenH3-Image-Input", "1");
+        if negotiate_limits {
+            request = request.header(LIMITS_HEADER, "1");
+        }
         let response = request.send().await.map_err(|_| Error::Transport)?;
+        let echoed = response.headers().get(LIMITS_HEADER).is_some_and(|v| v == "1");
+        let catalog = Self::decode("models", response).await?;
+        if echoed && !negotiate_limits {
+            return Err(Error::Protocol);
+        }
+        Ok((catalog, echoed))
+    }
+
+    async fn decode<T: DeserializeOwned>(path: &str, response: Response) -> Result<T> {
         let status = response.status().as_u16();
         // Older gateways may respond with the SPA's HTML fallback.
         if path == "media-models"
@@ -173,7 +182,8 @@ impl Gateway {
         envelope.data.ok_or(Error::Protocol)
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str, bearer: Option<&str>) -> Result<T> {
-        self.call(Method::GET, path, None::<&()>, bearer).await
+        let request = self.request(Method::GET, path, bearer)?;
+        Self::decode(path, request.send().await.map_err(|_| Error::Transport)?).await
     }
     pub async fn post<T: DeserializeOwned>(
         &self,
@@ -181,7 +191,8 @@ impl Gateway {
         body: &impl Serialize,
         bearer: Option<&str>,
     ) -> Result<T> {
-        self.call(Method::POST, path, Some(body), bearer).await
+        let request = self.request(Method::POST, path, bearer)?.json(body);
+        Self::decode(path, request.send().await.map_err(|_| Error::Transport)?).await
     }
 
     /// Inference uses the device key and a fixed route on the configured issuer.

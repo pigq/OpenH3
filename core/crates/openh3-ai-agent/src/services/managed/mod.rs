@@ -18,6 +18,8 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) mod diagnostic;
+mod limits;
+pub use limits::input_budget;
 
 const OPENAI_RESPONSES_ITEM_OWNER: &str = "openai_responses";
 // The account gateway caps a JSON request at 32 MiB. Keep encoded media below
@@ -407,8 +409,8 @@ impl ManagedProvider {
             return Err(reject(cancelled_error()));
         }
         if previous != next {
-            self.engine_selection(next).apply(engine);
             self.selected.send_replace(next);
+            self.engine_selection(next).apply(engine);
             tracing::info!(
                 protocol = protocol_name(next.mode),
                 supports_tools = next.supports_tools,
@@ -463,9 +465,10 @@ impl ManagedModelSelection {
     fn checked(self) -> Result<Self, ProviderError> {
         // Token arithmetic in the embedded engine uses usize percentages,
         // while the outbound protocol accepts a u32 budget.
-        if self
-            .context_limit
-            .is_some_and(|n| n == 0 || n > (usize::MAX / 255) as u64)
+        if self.context_limit.is_some() != self.max_output_tokens.is_some()
+            || self
+                .context_limit
+                .is_some_and(|n| n == 0 || n > (usize::MAX / 255) as u64)
             || self.max_output_tokens.is_some_and(|n| {
                 n == 0 || n > u64::from(u32::MAX) || self.context_limit.is_some_and(|context| n > context)
             })
@@ -483,8 +486,7 @@ impl ManagedModelSelection {
             self.mode,
             self.supports_tools,
             self.image_input(),
-            self.context_limit.and_then(|limit| usize::try_from(limit).ok()),
-            self.max_output_tokens.and_then(|limit| u32::try_from(limit).ok()),
+            self.max_output_tokens.map(|limit| limit as u32),
         );
     }
 }
@@ -558,6 +560,10 @@ async fn cancelled(mut lifetime: watch::Receiver<bool>) {
 impl LlmProvider for ManagedProvider {
     fn is_managed(&self) -> bool {
         true
+    }
+
+    fn configure_compaction(&self, config: &mut aion_config::compact::CompactConfig) {
+        self.selected().configure_compaction(&self.model, config);
     }
 
     async fn authorize_tool(&self, requires_images: bool) -> Result<(), ProviderError> {
@@ -743,10 +749,9 @@ impl LlmProvider for ManagedProvider {
             .with_managed_retry_guard(renew.clone());
         drop(credentials);
         // Child agents and compaction can supply their own output budgets.
-        if let Some(limit) = selection.max_output_tokens.and_then(|n| u32::try_from(n).ok())
-            && request.max_tokens.is_none_or(|max| max > limit)
-        {
-            request.to_mut().max_tokens = Some(limit);
+        let output = selection.output_budget(&self.model, request.max_tokens);
+        if output != request.max_tokens {
+            request.to_mut().max_tokens = output;
         }
         let upstream = tokio::select! {
             biased;

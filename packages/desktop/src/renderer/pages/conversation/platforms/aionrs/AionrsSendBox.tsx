@@ -19,6 +19,7 @@ import type { IConversationMcpStatus } from '@/common/config/storage';
 import type { CreationRequest } from '@/common/chat/document/creation/creation';
 import { mergeLoadedSkillNames } from '@/common/chat/slash/mergeSlashCommands';
 import AgentModeSelector from '@/renderer/components/agent/AgentModeSelector';
+import ContextUsageIndicator from '@/renderer/components/agent/ContextUsageIndicator';
 import CommandQueuePanel from '@/renderer/components/chat/CommandQueuePanel';
 import WorkProgressBar from '@/renderer/pages/conversation/PlanBar/WorkProgressBar';
 import MobileActionSheet, {
@@ -223,17 +224,16 @@ const AionrsSendBox: React.FC<{
   const teamPermission = useTeamPermission();
   const propagateMode = teamPermission?.propagateMode;
 
-  const { thought, running, turnStartedAtMs, setActiveMsgId, setWaitingResponse, resetState } = useAionrsMessage(
-    conversation_id,
-    {
+  const { thought, running, turnStartedAtMs, setActiveMsgId, setWaitingResponse, resetState, managedContext } =
+    useAionrsMessage(conversation_id, {
+      managedModelId: current_model?.managed_by === 'cloud_account' ? current_model.use_model : undefined,
       onConfigChanged: (capabilities) => {
         const modes = (capabilities as { modes?: string[] })?.modes;
         if (modes && modes.length > 0) {
           setDynamicModes(modeOptionsFromCapabilities(modes));
         }
       },
-    }
-  );
+    });
   const runtimeView = useConversationRuntimeView(conversation_id);
   const { markSendStarted, markSendAccepted, markSendFailed } = runtimeView;
 
@@ -1015,6 +1015,9 @@ const AionrsSendBox: React.FC<{
         }
         rightTools={
           <div className='flex items-center gap-8px min-w-0'>
+            {managedContext && (
+              <ContextUsageIndicator tokenUsage={managedContext.tokens} context_limit={managedContext.size} estimated />
+            )}
             <AgentModeSelector
               backend='aionrs'
               conversation_id={conversation_id}

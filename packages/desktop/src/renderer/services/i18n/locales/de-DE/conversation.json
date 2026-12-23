@@ -178,6 +178,10 @@
         "title": "Zeitüberschreitung",
         "body": "OpenH3 wartet nicht mehr auf eine Antwort. Prüfe die Ergebnisse, bevor du eine weitere Anfrage sendest."
       },
+      "output_limit": {
+        "title": "Ausgabelimit des Modells erreicht",
+        "body": "Die Antwort ist möglicherweise unvollständig. Prüfe die bisherige Antwort und die Werkzeugergebnisse. Bitte das Modell bei Bedarf, fortzufahren."
+      },
       "invalid": {
         "title": "Ungültige Anfrage oder Antwort",
         "body": "OpenH3 konnte die Anfrage oder Antwort nicht verarbeiten. Falls das Problem erneut auftritt, kopiere die Diagnosedaten und kontaktiere den Support."
