@@ -283,6 +283,11 @@ pub(crate) fn parse_sse_value(json: &Value, raw: &[u8], state: &mut StreamState,
     // Check finish_reason — defer Done until [DONE] so the trailing usage
     // chunk (choices:[]) can update token counts first.
     if let Some(finish_reason) = choice["finish_reason"].as_str() {
+        // A length stop can cut through any call, including a later parallel
+        // one. Keep this frame's text and wait for usage, but discard all calls.
+        if state.managed && finish_reason == "length" {
+            state.tool_calls.clear();
+        }
         // Validate only the completed accumulation: arguments may be fragmented
         // across deltas. Do this before BYOK's ID/default-object normalization.
         let mut call_ids = std::collections::HashSet::new();

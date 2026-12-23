@@ -1,4 +1,5 @@
 use aion_config::compact::CompactConfig;
+use aion_types::message::TokenUsage;
 
 /// Runtime state for the compaction circuit breaker.
 ///
@@ -15,6 +16,9 @@ pub struct CompactState {
     /// such as tool results, is added using a local estimate.
     /// The historical field name is retained for source compatibility.
     pub last_input_tokens: u64,
+    /// Managed summary usage awaiting collection by the engine, even if
+    /// the summary was rejected. This is independent of context occupancy.
+    pub pending_summary_usage: Option<TokenUsage>,
 }
 
 impl CompactState {
@@ -22,6 +26,7 @@ impl CompactState {
         Self {
             consecutive_failures: 0,
             last_input_tokens: 0,
+            pending_summary_usage: None,
         }
     }
 

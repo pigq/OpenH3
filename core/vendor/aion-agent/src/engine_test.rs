@@ -69,6 +69,8 @@ mod tests_set_config {
             session_manager: None,
             current_session: None,
             tool_progress: None,
+            tool_outputs: Default::default(),
+            user_input: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -452,6 +454,8 @@ mod tests_phase6 {
             session_manager: None,
             current_session: None,
             tool_progress: None,
+            tool_outputs: Default::default(),
+            user_input: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -744,6 +748,8 @@ mod tests_compact {
             session_manager: None,
             current_session: None,
             tool_progress: None,
+            tool_outputs: Default::default(),
+            user_input: None,
             output,
             approval_manager: None,
             approval_lookup: None,
@@ -1357,6 +1363,32 @@ mod tests_compact {
         assert_eq!(engine.compact_state.last_input_tokens, 54_321);
     }
 
+    #[test]
+    fn managed_questions_close_when_a_progress_write_fails() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Waiting(AtomicBool);
+        #[async_trait::async_trait]
+        impl crate::engine::UserInput for Waiting {
+            async fn take_input(&self, _: bool) -> Option<String> {
+                panic!("a failed save must not enter a wait")
+            }
+            fn cancel_pending(&self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let directory = tempdir().unwrap();
+        let sessions = SessionManager::new(directory.path().to_owned(), 10);
+        let session = sessions.create("openai", "managed", ".", Some("pending")).unwrap();
+        let invalid_dir = tempfile::NamedTempFile::new().unwrap();
+        let mut engine = make_compact_engine(Default::default(), CompactState::new(), vec![]);
+        engine.session_manager = Some(SessionManager::new(invalid_dir.path().to_owned(), 10));
+        engine.current_session = Some(session);
+        let waiting = Arc::new(Waiting(AtomicBool::new(false)));
+        engine.user_input = Some(waiting.clone());
+        assert!(engine.save_progress().is_err());
+        assert!(waiting.0.load(Ordering::SeqCst));
+    }
+
     #[tokio::test]
     async fn user_message_and_local_projection_are_saved_before_provider_failure() {
         let directory = tempdir().unwrap();
@@ -1658,7 +1690,12 @@ mod tests_compact {
                 tx.send(LlmEvent::TextDelta(self.text.into())).await.unwrap();
                 tx.send(LlmEvent::Done {
                     stop_reason: self.stop,
-                    usage: Default::default(),
+                    usage: TokenUsage {
+                        input_tokens: 42,
+                        output_tokens: 7,
+                        cache_read_tokens: 6,
+                        cache_creation_tokens: 2,
+                    },
                 })
                 .await
                 .unwrap();
@@ -1716,6 +1753,10 @@ mod tests_compact {
             engine.current_turn_id = Some("live".into());
             engine.provider = provider.clone();
             let result = engine.run_compaction().await;
+            let usage = &engine.total_usage;
+            assert_eq!((usage.input_tokens, usage.output_tokens), (42, 7));
+            assert_eq!((usage.cache_read_tokens, usage.cache_creation_tokens), (6, 2));
+            assert!(engine.compact_state.pending_summary_usage.is_none());
             let requests = provider.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             assert_eq!(
@@ -1830,14 +1871,16 @@ mod tests_compact {
                 managed,
                 sizes: Default::default(),
             });
+            // Leave room for the summarization prompt. Exercise the provider's
+            // rejection, not the managed preflight for an impossible window.
             let config = CompactConfig {
-                context_window: 100,
+                context_window: 10_000,
                 autocompact_threshold_pct: Some(50),
                 emergency_buffer: 10,
                 ..Default::default()
             };
             let mut state = CompactState::new();
-            state.last_input_tokens = 60;
+            state.last_input_tokens = 6_000;
             let messages = (0..10)
                 .map(|i| Message::new(Role::User, vec![ContentBlock::Text { text: i.to_string() }]))
                 .collect();
@@ -2093,6 +2136,8 @@ mod tests_plan_mode {
             session_manager: None,
             current_session: None,
             tool_progress: None,
+            tool_outputs: Default::default(),
+            user_input: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -2320,6 +2365,8 @@ mod tests_handle_command {
             session_manager: None,
             current_session: None,
             tool_progress: None,
+            tool_outputs: Default::default(),
+            user_input: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,
@@ -2851,6 +2898,34 @@ mod tests_loop_helpers {
         }
     }
 
+    #[test]
+    fn managed_reads_only_stop_for_identical_local_data() {
+        let mut guards = TurnGuards::new(None, 3, 3);
+        let mut read = |id, page, value| {
+            guards.check_reads(
+                &[tool_use_with_input(id, "Read", json!({"offset":page}))],
+                &[executed_result(value)],
+            )
+        };
+        assert!(matches!(read("a", 0, "x"), TurnGuardAction::Continue));
+        assert!(matches!(read("b", 1, "x"), TurnGuardAction::Continue));
+        assert!(matches!(read("c", 1, "y"), TurnGuardAction::Continue));
+        assert!(matches!(
+            read("d", 1, "y"),
+            TurnGuardAction::Warn(ToolLoopWarning::UnchangedRead)
+        ));
+        assert!(matches!(
+            read("e", 1, "y"),
+            TurnGuardAction::Finalize(FinalizationReason::UnchangedReads)
+        ));
+        for _ in 0..4 {
+            assert!(matches!(
+                guards.check_reads(&[tool_use("x", "Write")], &[executed_result("x")]),
+                TurnGuardAction::Continue
+            ));
+        }
+    }
+
     /// Mixed malformed + executable calls must re-interleave so each result
     /// lands at its originating call's index, with executed results consumed
     /// in order for the non-malformed slots.
@@ -3352,6 +3427,8 @@ mod tests_tool_policy_enforcement {
             session_manager: None,
             current_session: None,
             tool_progress: None,
+            tool_outputs: Default::default(),
+            user_input: None,
             output: Arc::new(NullOutput),
             approval_manager: None,
             approval_lookup: None,

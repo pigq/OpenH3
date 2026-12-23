@@ -411,3 +411,86 @@ fn case_8_toon_system_prompt_injection() {
 
     eprintln!("[compaction:B] ✓ TOON system prompt injection verified");
 }
+
+#[tokio::test]
+async fn managed_engine_reserves_reply_space_and_loads_the_reader_only_for_live_overflow() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Playback(AtomicUsize);
+
+    #[async_trait]
+    impl LlmProvider for Playback {
+        fn is_managed(&self) -> bool {
+            true
+        }
+
+        async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+            let step = self.0.fetch_add(1, Ordering::SeqCst);
+            let reader = request
+                .tools
+                .iter()
+                .filter(|tool| tool.name == "ReadToolOutput")
+                .count();
+            assert_eq!(reader, usize::from(matches!(step, 1 | 2)));
+            let last = &request.messages.last().unwrap().content;
+            let response = match step {
+                0 => MockLlmProvider::with_events(vec![
+                    LlmEvent::ToolUse {
+                        id: "original".into(),
+                        name: "Report".into(),
+                        input: json!({}),
+                        extra: None,
+                    },
+                    LlmEvent::Done {
+                        stop_reason: StopReason::ToolUse,
+                        usage: TokenUsage {
+                            input_tokens: 14_900,
+                            output_tokens: 100,
+                            ..Default::default()
+                        },
+                    },
+                ]),
+                1 => {
+                    let preview = extract_tool_result_content(last);
+                    // 20,000 - 4,000 (reserved) - 15,000 (actual) leaves 1,000 tokens.
+                    assert!(preview.len() <= 2000 && !preview.contains("chosen-row"));
+                    let (_, handle) = preview.split_once("ReadToolOutput id=").unwrap();
+                    MockLlmProvider::with_tool_use(
+                        "page",
+                        "ReadToolOutput",
+                        json!({"id":&handle[..32],"find":"chosen-row","limit":10}),
+                    )
+                }
+                2 => {
+                    let page: serde_json::Value = serde_json::from_str(extract_tool_result_content(last)).unwrap();
+                    assert_eq!(page["text"], "chosen-row");
+                    MockLlmProvider::with_text_response("retrieved")
+                }
+                3 => {
+                    assert_eq!(request.messages.len(), 1);
+                    MockLlmProvider::with_text_response("cleared")
+                }
+                _ => panic!("unexpected provider request"),
+            };
+            response.stream(request).await
+        }
+    }
+
+    let mut config = test_config();
+    // Default read approval should cover paging the result that was just
+    // produced, without granting blanket permission to other tools.
+    config.tools.auto_approve = false;
+    config.tools.allow_list = vec!["Read".into(), "Report".into()];
+    config.compact.context_window = 20_000;
+    config.compact.output_reserve = 4000;
+    config.compact.emergency_buffer = 500;
+    config.compact.autocompact_threshold_pct = Some(95);
+    let mut tools = ToolRegistry::new();
+    let text = format!("{}chosen-row{}", "prefix\n".repeat(6000), "suffix\n".repeat(6000));
+    tools.register(Box::new(MockTool::new("Report", &text, false)));
+    let provider = Arc::new(Playback(AtomicUsize::new(0)));
+    let mut engine = AgentEngine::new_with_provider(provider, config, tools, Arc::new(NullSink), std::env::temp_dir());
+    assert_eq!(engine.run("find a row", "one").await.unwrap().text, "retrieved");
+    engine.run("/clear", "two").await.unwrap();
+    assert_eq!(engine.run("new task", "three").await.unwrap().text, "cleared");
+}

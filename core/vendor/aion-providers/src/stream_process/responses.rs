@@ -20,6 +20,7 @@ pub(super) fn is_tool_event(event: &LlmEvent) -> bool {
 pub(super) struct Responses {
     state: openai_responses::StreamState,
     calls: Vec<Call>,
+    saw_incomplete_call: bool,
     // Includes whitespace and refusal text, exactly as delivered to the consumer.
     streamed_text: String,
 }
@@ -42,6 +43,7 @@ impl Responses {
         Self {
             state,
             calls: Vec::new(),
+            saw_incomplete_call: false,
             streamed_text: String::new(),
         }
     }
@@ -51,7 +53,14 @@ impl Responses {
         let kind = event["type"].as_str().ok_or("invalid")?;
         match kind {
             "response.output_item.added" | "response.output_item.done" if is_call(&event["item"]) => {
-                self.observe_item(index, &event["item"], kind == "response.output_item.done")?;
+                let done = kind == "response.output_item.done";
+                if done && event["item"]["status"] == "incomplete" {
+                    // The terminal frame supplies the reason and usage. Never
+                    // let a later completed snapshot turn this into a live call.
+                    self.saw_incomplete_call = true;
+                } else {
+                    self.observe_item(index, &event["item"], done)?;
+                }
                 return Ok(Vec::new());
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
@@ -156,9 +165,11 @@ impl Responses {
             if response["incomplete_details"]["reason"] != "max_output_tokens" {
                 return Err("interrupted");
             }
-            if !self.calls.is_empty() {
-                return Err("output_limit");
-            }
+            // A cap invalidates the whole set, including any finished calls.
+            // Reconcile visible text normally and strip snapshot calls below.
+            self.calls.clear();
+        } else if self.saw_incomplete_call {
+            return Err("interrupted");
         }
         if response["output"].is_null() {
             response["output"] = json!([]);
@@ -167,10 +178,7 @@ impl Responses {
         let mut events = Vec::new();
         let mut snapshot = String::new();
         for (index, item) in output.iter().enumerate() {
-            if is_call(item) {
-                if incomplete {
-                    return Err("output_limit");
-                }
+            if !incomplete && is_call(item) {
                 self.observe_item(Some(index as u64), item, true)?;
             } else if item["type"] == "message" && (item["role"].is_null() || item["role"] == "assistant") {
                 for part in item["content"].as_array().into_iter().flatten() {

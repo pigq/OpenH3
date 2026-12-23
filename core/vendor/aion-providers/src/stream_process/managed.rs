@@ -128,10 +128,10 @@ impl Progress {
             return Err("invalid");
         };
         let expects_tools = stop_reason == StopReason::ToolUse;
-        if expects_tools == self.tools.is_empty() || (!self.text && !expects_tools) {
-            if stop_reason == StopReason::MaxTokens {
-                return Err("output_limit");
-            }
+        if stop_reason == StopReason::MaxTokens {
+            // Even a tool-only or reasoning-only cutoff carries terminal usage.
+            self.tools.clear();
+        } else if expects_tools == self.tools.is_empty() || (!self.text && !expects_tools) {
             return Err("invalid");
         }
         for tool in self.tools.drain(..) {
@@ -167,9 +167,6 @@ impl Parser {
                     .is_some_and(|a| !a.is_empty());
                 let events = openai::parse_sse_value(&json, frame.data.as_bytes(), state, false);
                 if state.take_stream_error().is_some() {
-                    if json["choices"][0]["finish_reason"] == "length" {
-                        return Err("output_limit");
-                    }
                     return Err("invalid");
                 }
                 Ok(events)

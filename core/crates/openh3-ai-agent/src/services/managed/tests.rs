@@ -1047,12 +1047,25 @@ async fn managed_client_limits_resume_compact_and_stop_at_visible_output_limit()
                 let data = match sent.len() {
                     1 => format!("{}{}", text(mode, "<summary>kept fact</summary>"), done(mode)),
                     2 => format!("{}{}", text(mode, "OK"), done(mode)),
-                    _ => format!(
-                        "{}data: {}\n\n",
+                    3 => format!(
+                        "{}data: {}\n\ndata: {}\n\n",
                         text(mode, "partial answer"),
+                        json!({"type":"response.output_item.done","item":{
+                            "type":"function_call","name":"Write","id":"unfinished-item","call_id":"never-run",
+                            "arguments":"{\"file_path\":"
+                        }}),
                         json!({
                             "type":"response.incomplete", "response":{"status":"incomplete",
-                            "incomplete_details":{"reason":"max_output_tokens"}, "output":[]}
+                            "incomplete_details":{"reason":"max_output_tokens"}, "output":[],
+                            "usage":{"input_tokens":21,"output_tokens":8}}
+                        })
+                    ),
+                    _ => format!(
+                        "data: {}\n\n",
+                        json!({
+                            "type":"response.incomplete","response":{"status":"incomplete",
+                            "incomplete_details":{"reason":"max_output_tokens"},"output":[],
+                            "usage":{"input_tokens":25,"output_tokens":4}}
                         })
                     ),
                 };
@@ -1095,8 +1108,21 @@ async fn managed_client_limits_resume_compact_and_stop_at_visible_output_limit()
         Some(openh3_api_types::AgentErrorCode::UserLlmProviderContextTooLarge)
     );
     assert!(error.stream_error().detail.as_deref().unwrap().contains("output_limit"));
+    let partial = sessions.load("limits").unwrap();
+    assert_eq!(
+        (partial.total_usage.input_tokens, partial.total_usage.output_tokens),
+        (41, 10)
+    );
+    assert!(
+        partial.context_state.context_usage < 29,
+        "abandoned tools do not occupy context"
+    );
+    let empty = manager.send_message(message()).await.unwrap_err();
+    assert!(empty.stream_error().detail.as_deref().unwrap().contains("output_limit"));
     let sent = calls.lock().unwrap();
-    assert_eq!(sent.len(), 3, "must not re-submit an interrupted answer");
+    assert_eq!(sent.len(), 4, "never resubmit capped responses, including empty ones");
+    let resumed = sent[3]["input"].to_string();
+    assert!(resumed.contains("partial answer") && !resumed.contains("never-run"));
     assert!(
         sent[0]["max_output_tokens"]
             .as_u64()
@@ -1110,6 +1136,15 @@ async fn managed_client_limits_resume_compact_and_stop_at_visible_output_limit()
     assert!(next_input.contains("recent-turn") && next_input.contains("Reply OK"));
     assert!(sent[1..].iter().all(|body| body.get("max_output_tokens").is_none()));
     let persisted = sessions.load("limits").unwrap();
+    assert_eq!(
+        (persisted.total_usage.input_tokens, persisted.total_usage.output_tokens),
+        (66, 14)
+    );
+    assert_eq!(
+        persisted.messages.len(),
+        partial.messages.len() + 1,
+        "no empty assistant"
+    );
     assert_eq!(persisted.context_state.compact_count, 1);
     assert!(
         serde_json::to_string(&persisted.messages)

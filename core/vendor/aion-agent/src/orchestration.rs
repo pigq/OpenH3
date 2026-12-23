@@ -12,6 +12,12 @@ use aion_types::tool::ToolResult;
 
 use aion_tools::registry::ToolRegistry;
 
+mod budget;
+mod preview;
+
+use budget::RoundBudget;
+pub(crate) use budget::{READ_OUTPUT, ToolOutputs};
+
 /// The combined output of a tool execution batch: protocol content blocks
 /// paired with per-call context modifiers (None for non-skill tools).
 pub struct ToolCallOutcome {
@@ -50,10 +56,12 @@ pub async fn execute_tool_calls(
         compaction_level,
         toon_enabled,
         None,
+        None,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_authorized_calls(
     registry: &ToolRegistry,
     tool_calls: &[ContentBlock],
@@ -62,6 +70,7 @@ pub(crate) async fn execute_authorized_calls(
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
     authorization: Option<&dyn aion_providers::LlmProvider>,
+    budget: Option<&RoundBudget>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
@@ -74,7 +83,7 @@ pub(crate) async fn execute_authorized_calls(
             // so no skill hooks merging is needed here.
             let mut approved = Vec::new();
             for call in &batch.calls {
-                match confirm_call(confirmer, call)? {
+                match confirm_call(confirmer, call, budget)? {
                     Some(denied) => {
                         results.push(denied);
                         modifiers.push(None);
@@ -94,7 +103,7 @@ pub(crate) async fn execute_authorized_calls(
             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
             let futures: Vec<_> = approved
                 .iter()
-                .map(|call| execute_single(registry, call, hooks_shared, compaction_level, toon_enabled))
+                .map(|call| execute_single(registry, call, hooks_shared, compaction_level, toon_enabled, budget))
                 .collect();
             let batch_results = futures::future::join_all(futures).await;
             for (block, modifier, blocks) in batch_results {
@@ -104,7 +113,7 @@ pub(crate) async fn execute_authorized_calls(
             }
         } else {
             for call in &batch.calls {
-                match confirm_call(confirmer, call)? {
+                match confirm_call(confirmer, call, budget)? {
                     Some(denied) => {
                         results.push(denied);
                         modifiers.push(None);
@@ -122,7 +131,8 @@ pub(crate) async fn execute_authorized_calls(
                         {
                             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
                             (block, modifier, blocks) =
-                                execute_single(registry, call, hooks_shared, compaction_level, toon_enabled).await;
+                                execute_single(registry, call, hooks_shared, compaction_level, toon_enabled, budget)
+                                    .await;
                         }
                         // Merge skill hooks after a successful sequential execution.
                         if !block_is_error(&block) {
@@ -167,6 +177,7 @@ impl From<std::io::Error> for ExecutionControl {
 fn confirm_call(
     confirmer: &Arc<Mutex<ToolConfirmer>>,
     call: &ContentBlock,
+    budget: Option<&RoundBudget>,
 ) -> Result<Option<ContentBlock>, ExecutionControl> {
     let ContentBlock::ToolUse { id, name, input, .. } = call else {
         return Ok(None);
@@ -180,12 +191,19 @@ fn confirm_call(
 
     match result {
         ConfirmResult::Approved => Ok(None),
-        ConfirmResult::Denied => Ok(Some(ContentBlock::ToolResult {
-            tool_use_id: id.clone(),
-            content: "Tool execution denied by user".to_string(),
-            is_error: true,
-        })),
+        ConfirmResult::Denied => Ok(Some(blocked(id, "Tool execution denied by user".into(), budget))),
         ConfirmResult::Quit => Err(ExecutionControl::Quit),
+    }
+}
+
+fn blocked(id: &str, mut content: String, budget: Option<&RoundBudget>) -> ContentBlock {
+    if let Some(budget) = budget {
+        budget.notice(&mut content);
+    }
+    ContentBlock::ToolResult {
+        tool_use_id: id.to_owned(),
+        content,
+        is_error: true,
     }
 }
 
@@ -195,6 +213,7 @@ async fn execute_single(
     hooks: Option<&HookEngine>,
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
+    budget: Option<&RoundBudget>,
 ) -> (ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) {
     execute_and_record(
         registry,
@@ -202,6 +221,7 @@ async fn execute_single(
         hooks,
         compaction_level,
         toon_enabled,
+        budget,
         |result, modifier, blocks| (result, modifier, blocks),
     )
     .await
@@ -215,6 +235,7 @@ async fn execute_and_record<R>(
     hooks: Option<&HookEngine>,
     compaction_level: aion_compact::CompactLevel,
     toon_enabled: bool,
+    budget: Option<&RoundBudget>,
     record: impl FnOnce(ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) -> R,
 ) -> R {
     let ContentBlock::ToolUse { id, name, input, .. } = call else {
@@ -228,15 +249,7 @@ async fn execute_and_record<R>(
     if let Some(hook_engine) = hooks
         && let Err(e) = hook_engine.run_pre_tool_use(name, input).await
     {
-        return record(
-            ContentBlock::ToolResult {
-                tool_use_id: id.clone(),
-                content: format!("Blocked by hook: {}", e),
-                is_error: true,
-            },
-            None,
-            Vec::new(),
-        );
+        return record(blocked(id, format!("Blocked by hook: {}", e), budget), None, Vec::new());
     }
 
     let (result, modifier, follow_up_blocks) = match registry.get(name) {
@@ -271,12 +284,23 @@ async fn execute_and_record<R>(
             } else {
                 r.content
             };
-            let content = truncate_result(&error_content, max_size);
-            let content = aion_compact::compact_output(&content, compaction_level);
-            let content = if toon_enabled {
-                aion_compact::compact_output_toon(&content)
+            // Project before hooks, checkpoints, protocol events or history
+            // can copy a large output. Only the live reader keeps the source.
+            let content = if let Some(budget) = budget {
+                budget.fit(
+                    name,
+                    error_content,
+                    max_size,
+                    &follow_up_blocks,
+                    compaction_level,
+                    toon_enabled,
+                )
             } else {
-                content
+                compact(
+                    &truncate_result(&error_content, max_size),
+                    compaction_level,
+                    toon_enabled,
+                )
             };
             (
                 ToolResult {
@@ -362,6 +386,7 @@ pub async fn execute_tool_calls_with_approval(
         toon_enabled,
         &mut ToolProgress::default(),
         None,
+        None,
     )
     .await
 }
@@ -382,6 +407,7 @@ pub(crate) async fn execute_tool_calls_with_progress(
     toon_enabled: bool,
     progress: &mut ToolProgress,
     authorization: Option<&dyn aion_providers::LlmProvider>,
+    budget: Option<&RoundBudget>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut modifiers = Vec::new();
 
@@ -400,9 +426,8 @@ pub(crate) async fn execute_tool_calls_with_progress(
         let description = tool.map(|t| t.describe(input)).unwrap_or_default();
 
         // Check if approval is needed
-        let needs_approval = !auto_approve
-            && !allow_list.contains(&name.to_string())
-            && !approval_manager.is_auto_approved(&category.to_string());
+        let needs_approval =
+            !auto_approve && !allow_list.contains(name) && !approval_manager.is_auto_approved(&category.to_string());
 
         if needs_approval {
             let tool = ToolInfo {
@@ -440,11 +465,7 @@ pub(crate) async fn execute_tool_calls_with_progress(
                 Ok(ToolApprovalResult::Approved) => { /* continue to execute */ }
                 Ok(ToolApprovalResult::Denied { reason }) => {
                     progress.record(ToolStep::Finished(
-                        ContentBlock::ToolResult {
-                            tool_use_id: id.clone(),
-                            content: format!("Tool denied: {reason}"),
-                            is_error: true,
-                        },
+                        blocked(id, format!("Tool denied: {reason}"), budget),
                         Vec::new(),
                     ))?;
                     let _ = writer.emit(&ProtocolEvent::ToolCancelled {
@@ -482,6 +503,7 @@ pub(crate) async fn execute_tool_calls_with_progress(
             hooks.as_deref(),
             compaction_level,
             toon_enabled,
+            budget,
             |result, modifier, blocks| progress.record(ToolStep::Finished(result, blocks)).map(|()| modifier),
         )
         .await?;
@@ -565,6 +587,15 @@ fn maybe_append_deferred_hint(original_error: &str, schema: serde_json::Value, i
     format!("{original_error}\n\nMissing required fields: {}.", missing.join(", "))
 }
 
+fn compact(content: &str, level: aion_compact::CompactLevel, toon_enabled: bool) -> String {
+    let content = aion_compact::compact_output(content, level);
+    if toon_enabled {
+        aion_compact::compact_output_toon(&content)
+    } else {
+        content
+    }
+}
+
 fn truncate_result(content: &str, max_bytes: usize) -> String {
     if content.len() <= max_bytes {
         return content.to_string();
@@ -623,5 +654,7 @@ fn partition<'a>(registry: &ToolRegistry, calls: &'a [ContentBlock]) -> Vec<Batc
 }
 
 #[cfg(test)]
-#[path = "orchestration_test.rs"]
 mod orchestration_test;
+
+#[cfg(test)]
+mod budget_test;

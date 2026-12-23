@@ -227,7 +227,8 @@ mod tests {
                 }),
                 extra: None,
             };
-            let (result, _, _) = execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            let (result, _, _) =
+                execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false, None).await;
             let ContentBlock::ToolResult { content, is_error, .. } = result else {
                 panic!("missing result")
             };
@@ -297,7 +298,7 @@ mod tests {
             extra: None,
         };
         let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false, None).await;
         assert!(follow_up_blocks.is_empty());
         if let ContentBlock::ToolResult { content, is_error, .. } = &result {
             assert!(is_error);
@@ -320,7 +321,7 @@ mod tests {
             extra: None,
         };
         let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false, None).await;
         assert!(follow_up_blocks.is_empty());
         if let ContentBlock::ToolResult { content, is_error, .. } = &result {
             // Tool succeeds because input.get("tasks") is Some
@@ -341,7 +342,7 @@ mod tests {
             extra: None,
         };
         let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false, None).await;
         assert!(follow_up_blocks.is_empty());
         if let ContentBlock::ToolResult { content, is_error, .. } = &result {
             assert!(!is_error);
@@ -361,7 +362,7 @@ mod tests {
             extra: None,
         };
         let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false).await;
+            execute_single(&registry, &call, None, aion_compact::CompactLevel::Off, false, None).await;
         assert!(follow_up_blocks.is_empty());
         if let ContentBlock::ToolResult { content, is_error, .. } = &result {
             assert!(is_error);

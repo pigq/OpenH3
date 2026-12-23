@@ -65,24 +65,94 @@ async fn managed_context_limit_is_terminal_before_and_during_streaming() {
     }
 }
 
-#[tokio::test]
-async fn managed_output_limit_preserves_text_but_never_publishes_a_cut_off_tool() {
-    let terminal = json!({"type":"response.incomplete","response":{
-        "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"},
-        "output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}],
-        "usage":{"output_tokens":16}
-    }});
-    let events = from_stream(OpenAiApiMode::Responses, sse(std::slice::from_ref(&terminal))).await;
-    assert_eq!(visible_text(&events), "partial");
-    assert!(
-        matches!(events.last(), Some(LlmEvent::Done{stop_reason:StopReason::MaxTokens,usage}) if usage.output_tokens == 16)
+fn assert_output_limit(events: &[LlmEvent], expected: &str) {
+    let Some((LlmEvent::Done { stop_reason, usage }, deltas)) = events.split_last() else {
+        panic!("missing output limit: {events:?}");
+    };
+    assert_eq!(*stop_reason, StopReason::MaxTokens);
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens),
+        (24, 16, 5)
     );
-    let call = json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{"});
-    let events = from_stream(OpenAiApiMode::Responses, sse(&[call, terminal])).await;
-    failure(&events, "streaming", "output_limit");
-    let aborted = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":"length"}]});
-    let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&[aborted])).await;
-    failure(&events, "streaming", "output_limit");
+    assert!(deltas.iter().all(|e| matches!(e, LlmEvent::TextDelta(_))), "{events:?}");
+    assert_eq!(visible_text(deltas), expected);
+}
+
+#[tokio::test]
+async fn responses_output_limit_keeps_only_unseen_text_and_usage_even_with_cut_tools() {
+    let cut = json!({"type":"function_call","id":"fc_2","status":"incomplete","arguments":"{"});
+    let message = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]});
+    let video = json!({"type":"video_metadata_call","id":"i1","call_id":"m","video_id":"v"});
+    let terminal = |output: Value| {
+        json!({"type":"response.incomplete","response":{
+            "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"}, "output":output,
+            "usage":{"input_tokens":24,"output_tokens":16,"input_tokens_details":{"cached_tokens":5}}
+        }})
+    };
+    let text = json!({"type":"response.output_text.delta","delta":"par"});
+    let call = json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":"{"});
+    let finished = json!({"type":"response.output_item.done","output_index":2,"item":video});
+    let unfinished = json!({"type":"response.output_item.done","output_index":1,"item":cut});
+    for (frames, expected) in [
+        (vec![terminal(json!([message]))], "partial"),
+        (vec![call.clone(), terminal(json!([message]))], "partial"),
+        (vec![terminal(json!([cut, message, video]))], "partial"),
+        (vec![text.clone(), call.clone(), terminal(json!([]))], "par"),
+        (
+            vec![text, call, unfinished, finished, terminal(json!([message, cut, video]))],
+            "partial",
+        ),
+        (vec![terminal(json!([cut]))], ""),
+        (vec![terminal(json!([]))], ""),
+    ] {
+        let events = from_stream(OpenAiApiMode::Responses, sse(&frames)).await;
+        assert_output_limit(&events, expected);
+    }
+}
+
+#[tokio::test]
+async fn chat_output_limit_keeps_last_delta_and_trailing_usage_without_any_parallel_tools() {
+    let first = json!({"choices":[{"delta":{"content":"par","tool_calls":[
+        {"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}},
+        {"index":1,"id":"call_2","function":{"name":"read","arguments":"{"}}
+    ]}}]});
+    let last = json!({"choices":[{"delta":{"content":"tial","tool_calls":[
+        {"index":1,"function":{"arguments":"\"path\":"}}
+    ]},"finish_reason":"length"}]});
+    let cut = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":"length"}]});
+    let empty = json!({"choices":[{"delta":{},"finish_reason":"length"}]});
+    let usage = json!({"choices":[],"usage":{"prompt_tokens":24,"completion_tokens":16,"prompt_tokens_details":{"cached_tokens":5}}});
+    for (frames, expected) in [
+        (vec![first, last, usage.clone()], "partial"),
+        (vec![cut, usage.clone()], ""),
+        (vec![empty, usage], ""),
+    ] {
+        for end in ["", "data: [DONE]\n\n"] {
+            let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&frames) + end).await;
+            assert_output_limit(&events, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_failed_terminals_do_not_become_output_limits() {
+    let cut = json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","status":"incomplete"}});
+    for end in [
+        json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"c","name":"read","arguments":"{}"}]}}),
+        json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}),
+    ] {
+        let events = from_stream(OpenAiApiMode::Responses, sse(&[cut.clone(), end])).await;
+        failure(&events, "streaming", "interrupted");
+    }
+    let last = json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]});
+    for (end, kind) in [
+        (last.clone(), "invalid"),
+        (json!({"error":{"code":503,"message":SENTINEL}}), "gateway"),
+    ] {
+        let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&[last.clone(), end])).await;
+        failure(&events, "streaming", kind);
+        assert_eq!(visible_text(&events), "partial");
+    }
 }
 
 #[tokio::test]

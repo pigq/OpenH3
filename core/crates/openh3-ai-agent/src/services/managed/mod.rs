@@ -943,14 +943,16 @@ async fn forward_managed_stream<F>(
             return;
         };
         total_usage = add_usage(total_usage, usage);
-        if video_calls.is_empty() {
+        // A length terminal may contain only a cut call. Forward usage even
+        // then, without starting video reads or another generation.
+        if stop_reason == StopReason::MaxTokens || video_calls.is_empty() {
             if stop_reason == StopReason::ToolUse && !saw_function {
                 let _ = tx
                     .send(LlmEvent::Error("Managed provider tool response is empty".into()))
                     .await;
                 return;
             }
-            if !saw_text && !saw_function {
+            if stop_reason != StopReason::MaxTokens && !saw_text && !saw_function {
                 let _ = tx
                     .send(LlmEvent::Error("Managed provider response incomplete or empty".into()))
                     .await;
