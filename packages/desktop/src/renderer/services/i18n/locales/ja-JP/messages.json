@@ -97,6 +97,7 @@
   "askDecline": "回答しない",
   "askAnswered": "回答済み",
   "askDeclined": "スキップ済み",
+  "askInterrupted": "質問を保存しました。チャットで回答できます。",
   "askOther": "その他",
   "askOtherPlaceholder": "回答を入力",
   "requestDetails": "リクエスト内容:",

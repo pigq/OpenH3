@@ -17,7 +17,12 @@ import { collectAiCopyRows, type TurnCopyItem } from '@/renderer/utils/chat/turn
 import { Image } from '@arco-design/web-react';
 import { Down } from '@icon-park/react';
 import MessageAcpPermission from '@renderer/pages/conversation/Messages/acp/MessageAcpPermission';
-import MessageQuestion from './MessageQuestion';
+import MessageQuestion, { QuestionHistory } from './MessageQuestion';
+import {
+  isManagedQuestionTool,
+  managedQuestionHistory,
+  type ManagedQuestionHistory,
+} from '../platforms/aionrs/managedQuestions';
 import MessagePermission from './components/MessagePermission';
 import MessageAcpTerminalOutput from '@renderer/pages/conversation/Messages/acp/MessageAcpTerminalOutput';
 import MessageAcpToolCall from '@renderer/pages/conversation/Messages/acp/MessageAcpToolCall';
@@ -67,6 +72,7 @@ import SelectionReplyButton from './components/SelectionReplyButton';
 
 type IMessageVO =
   | TMessage
+  | { type: 'question_history'; id: string; history: ManagedQuestionHistory; canReply: boolean; created_at: number }
   | { type: 'file_summary'; id: string; diffs: FileChangeInfo[]; sourceMessageIds: string[]; created_at: number }
   | {
       type: 'tool_summary';
@@ -495,7 +501,7 @@ const MessageList: React.FC<{
       diffsChanges = [];
       diffsSourceMessageIds = [];
     };
-    const pushStandaloneMessage = (message: TMessage) => {
+    const pushStandaloneMessage = (message: IMessageVO) => {
       toolList = [];
       toolSourceMessageIds = [];
       diffsChanges = [];
@@ -503,6 +509,8 @@ const MessageList: React.FC<{
       result.push(message);
     };
 
+    const native = conversationContext?.type === 'aionrs';
+    const lastInput = native ? layout.findLastIndex((item) => item.type === 'text' && item.position === 'right') : -1;
     for (let i = 0, len = layout.length; i < len; i++) {
       const message = layout[i];
       // Skip hidden and available_commands messages
@@ -544,6 +552,21 @@ const MessageList: React.FC<{
         continue;
       }
       if (message.type === 'tool_call') {
+        // A running AskUser has its own live card. Only the durable transcript
+        // belongs here, including the last unanswered prompt after a restart.
+        if (native && isManagedQuestionTool(message)) {
+          const history = managedQuestionHistory(message);
+          if (history) {
+            pushStandaloneMessage({
+              type: 'question_history',
+              id: message.id,
+              history,
+              canReply: i > lastInput && !pagination.hasMoreAfter && !pagination.isLoadingAnchor,
+              created_at: message.created_at ?? 0,
+            });
+          }
+          continue;
+        }
         pushToolList(message);
         continue;
       }
@@ -565,7 +588,14 @@ const MessageList: React.FC<{
     return [...result, ...visibleArtifacts].toSorted(
       (a, b) => getProcessedItemCreatedAt(a) - getProcessedItemCreatedAt(b)
     );
-  }, [artifacts, layout, supersededTipIds]);
+  }, [
+    artifacts,
+    layout,
+    supersededTipIds,
+    conversationContext?.type,
+    pagination.hasMoreAfter,
+    pagination.isLoadingAnchor,
+  ]);
 
   const media = useMemo(() => collectMedia(processedList, layout), [processedList, layout]);
   const timeline = useMemo(() => {
@@ -595,7 +625,10 @@ const MessageList: React.FC<{
       const item = processedList[i];
       if (
         'type' in item &&
-        (item.type === 'file_summary' || item.type === 'tool_summary' || item.type === 'artifact')
+        (item.type === 'file_summary' ||
+          item.type === 'tool_summary' ||
+          item.type === 'artifact' ||
+          item.type === 'question_history')
       ) {
         continue;
       }
@@ -614,7 +647,10 @@ const MessageList: React.FC<{
     for (const item of processedList) {
       if (
         'type' in item &&
-        (item.type === 'file_summary' || item.type === 'tool_summary' || item.type === 'artifact')
+        (item.type === 'file_summary' ||
+          item.type === 'tool_summary' ||
+          item.type === 'artifact' ||
+          item.type === 'question_history')
       ) {
         continue;
       }
@@ -949,7 +985,7 @@ const MessageTurn = React.memo(function MessageTurn({
         </div>
       );
     }
-    if ('type' in item && ['file_summary', 'tool_summary'].includes(item.type)) {
+    if ('type' in item && ['file_summary', 'tool_summary', 'question_history'].includes(item.type)) {
       const toolCount =
         creationRequest && item.type === 'tool_summary' ? summarizeToolMessages(item.messages).tools.length : 0;
       return (
@@ -959,6 +995,7 @@ const MessageTurn = React.memo(function MessageTurn({
           className={`${rowWidthClass} min-w-0 message-item px-8px m-t-10px ${item.type}`}
           style={highlighted ? highlightStyle : undefined}
         >
+          {item.type === 'question_history' && <QuestionHistory history={item.history} canReply={item.canReply} />}
           {item.type === 'file_summary' &&
             (creationRequest ? (
               <CollapsibleNoise label={t('conversation.noiseCollapse.fileChanges', { count: item.diffs.length })}>

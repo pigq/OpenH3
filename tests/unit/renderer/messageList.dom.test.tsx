@@ -58,6 +58,7 @@ vi.mock('react-router-dom', () => ({
 }));
 
 vi.mock('@arco-design/web-react', () => ({
+  Card: ({ children }: PropsWithChildren) => <div>{children}</div>,
   Button: ({
     children,
     onClick,
@@ -346,6 +347,41 @@ describe('MessageList', () => {
       diff: 'diff',
     });
     useTeamPermissionMock.mockReturnValue(null);
+  });
+
+  it('shows saved questions after a restart as static history and removes the hint after the next user turn', () => {
+    const questions = [{ question: 'Which format?', options: [{ label: 'Portrait' }, { label: 'Square' }] }];
+    const interrupted = {
+      id: 'question-history',
+      type: 'tool_call',
+      conversation_id: 'conversation-1',
+      position: 'left',
+      created_at: 10,
+      content: {
+        call_id: 'ask_one',
+        name: 'AskUser',
+        status: 'canceled',
+        args: { questions },
+        _openh3_restart_recovery: { at_ms: 20 },
+      },
+    } as TMessage;
+    const reply = { ...createTextMessage(), position: 'right' as const, created_at: 30 };
+    render(
+      <Wrapper messages={[interrupted]}>
+        <MessageList />
+        <ReplaceMessagesButton messages={[interrupted, reply]} />
+      </Wrapper>
+    );
+    expect(screen.getByText('Which format?')).toBeInTheDocument();
+    expect(screen.getByText('Portrait')).toBeInTheDocument();
+    expect(screen.getByText('Square')).toBeInTheDocument();
+    expect(screen.getByText('messages.askInterrupted')).toBeInTheDocument();
+    expect(screen.queryByTestId('tool-summary')).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByText('messages.askSubmit')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'replace messages' }));
+    expect(screen.queryByText('messages.askInterrupted')).toBeNull();
+    expect(screen.getByText('Which format?')).toBeInTheDocument();
   });
 
   it('reuses completed turns during streaming and copies the latest text even when timestamps reorder rows', () => {

@@ -1802,6 +1802,7 @@ export type I18nKey =
   | 'messages.askAnswered'
   | 'messages.askDecline'
   | 'messages.askDeclined'
+  | 'messages.askInterrupted'
   | 'messages.askOther'
   | 'messages.askOtherPlaceholder'
   | 'messages.askSubmit'

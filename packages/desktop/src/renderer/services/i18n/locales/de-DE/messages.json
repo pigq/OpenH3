@@ -97,6 +97,7 @@
   "askDecline": "Nicht beantworten",
   "askAnswered": "Beantwortet",
   "askDeclined": "Übersprungen",
+  "askInterrupted": "Die Frage wurde gespeichert. Du kannst sie im Chat beantworten.",
   "askOther": "Andere",
   "askOtherPlaceholder": "Antwort eingeben",
   "requestDetails": "Anfragedetails:",

@@ -78,6 +78,7 @@ import useSWR, { mutate as mutateActivity } from 'swr';
 import { useTranslation } from 'react-i18next';
 import { classifyConversationBusyError } from '../conversationBusyError';
 import { useAionrsMessage } from './useAionrsMessage';
+import { ManagedQuestionsContext } from './managedQuestions';
 import type { AionrsModelSelection } from './useAionrsModelSelection';
 import { MANAGED_ERROR_KEYS } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/managedDiagnostic';
 
@@ -235,6 +236,7 @@ const AionrsSendBox: React.FC<{
       },
     });
   const runtimeView = useConversationRuntimeView(conversation_id);
+  const questions = React.useContext(ManagedQuestionsContext);
   const { markSendStarted, markSendAccepted, markSendFailed } = runtimeView;
 
   const { atPath, uploadFile, setAtPath, setUploadFile, content, setContent, restoreFailedInitial } =
@@ -887,6 +889,7 @@ const AionrsSendBox: React.FC<{
     runtimeView.markStopRequested(turnId);
     try {
       const result = await ipcBridge.conversation.stop.invoke({ conversation_id, turn_id: turnId });
+      questions?.endTurn(turnId);
       runtimeView.markStopAcknowledged(turnId, result.runtime);
     } catch (error) {
       console.warn('[AionrsSendBox] stop request failed', error);

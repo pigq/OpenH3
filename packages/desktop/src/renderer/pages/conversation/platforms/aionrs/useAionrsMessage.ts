@@ -15,8 +15,9 @@ import { logStreamTerminalObserved } from '@/renderer/pages/conversation/runtime
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
 import { isConversationProcessing } from '@/renderer/pages/conversation/utils/conversationRuntime';
 import { beginConversationTurn, endConversationTurn } from '@/renderer/pages/conversation/utils/conversationTurnClock';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { processLocalCronResponse } from './localCronCommands';
+import { isManagedQuestionTool, ManagedQuestionsContext } from './managedQuestions';
 
 type TokenUsage = {
   input_tokens?: number;
@@ -42,6 +43,7 @@ export const useAionrsMessage = (
   const onConfigChanged = options?.onConfigChanged;
   const onConfigChangedRef = useRef(onConfigChanged);
   const mergeLiveMessage = useMergeLiveMessage();
+  const questions = useContext(ManagedQuestionsContext);
   const [streamRunning, setStreamRunning] = useState(false);
   const [hasActiveTools, setHasActiveTools] = useState(false);
   const [waitingResponse, setWaitingResponse] = useState(false);
@@ -218,6 +220,7 @@ export const useAionrsMessage = (
       }
 
       if (isErrorTipMessage(message)) {
+        questions?.endTurn(message.turn_id);
         setStreamRunning(false);
         streamRunningRef.current = false;
         setWaitingResponse(false);
@@ -288,6 +291,7 @@ export const useAionrsMessage = (
           break;
         case 'finish':
           {
+            questions?.endTurn(message.turn_id);
             logStreamTerminalObserved(conversation_id, message.turn_id, 'aionrs', message.type);
             // aionrs stream_end carries usage in data field
             const usageData = message.data as TokenUsage | undefined;
@@ -363,6 +367,13 @@ export const useAionrsMessage = (
             mergeLiveMessage(transformMessage(message));
           }
           break;
+        case 'ask': {
+          // A question can stay open while the agent keeps working. Keep it out
+          // of the buffered text/tool merge, even if the turn msg_id is shared.
+          const ask = transformMessage(message);
+          if (ask?.type === 'ask') questions?.receive(ask, message.turn_id);
+          break;
+        }
         case 'permission':
         case 'acp_permission':
           if (!streamRunningRef.current) {
@@ -379,6 +390,7 @@ export const useAionrsMessage = (
           break;
         default: {
           if (message.type === 'error') {
+            questions?.endTurn(message.turn_id);
             logStreamTerminalObserved(conversation_id, message.turn_id, 'aionrs', message.type);
             setStreamRunning(false);
             streamRunningRef.current = false;
@@ -401,13 +413,17 @@ export const useAionrsMessage = (
             }
           }
           // Backend handles persistence, Frontend only updates UI
-          mergeLiveMessage(transformMessage(message));
+          const row = transformMessage(message);
+          if (row?.type === 'tool_call' && isManagedQuestionTool(row) && row.content.status !== 'running') {
+            questions?.resolve(row.content.call_id);
+          }
+          mergeLiveMessage(row);
           break;
         }
       }
     });
     // Note: hasActiveTools and streamRunning are accessed via refs to avoid re-subscription
-  }, [conversation_id, mergeLiveMessage, onError, processCompletedAssistantMessage]);
+  }, [conversation_id, mergeLiveMessage, onError, processCompletedAssistantMessage, questions]);
 
   useEffect(() => {
     let cancelled = false;

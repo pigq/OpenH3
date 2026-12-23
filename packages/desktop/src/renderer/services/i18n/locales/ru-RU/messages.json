@@ -101,6 +101,7 @@
   "askDecline": "Не отвечать",
   "askAnswered": "Отвечено",
   "askDeclined": "Пропущено",
+  "askInterrupted": "Вопрос сохранён. Ответить на него можно в чате.",
   "askOther": "Другое",
   "askOtherPlaceholder": "Введите свой ответ",
   "requestDetails": "Детали запроса:",

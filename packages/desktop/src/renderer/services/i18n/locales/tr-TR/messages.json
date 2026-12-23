@@ -97,6 +97,7 @@
   "askDecline": "Yanıtlama",
   "askAnswered": "Yanıtlandı",
   "askDeclined": "Atlandı",
+  "askInterrupted": "Soru kaydedildi. Sohbette yanıtlayabilirsiniz.",
   "askOther": "Diğer",
   "askOtherPlaceholder": "Yanıtınızı yazın",
   "requestDetails": "İstek ayrıntıları:",
