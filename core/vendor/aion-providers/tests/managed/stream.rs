@@ -3,6 +3,159 @@ use super::*;
 const REQUEST_ID: &str = "20261214093354123000000aabbccddAb12Cd34";
 
 #[tokio::test]
+async fn managed_output_budget_is_explicit_and_protocol_specific() {
+    for (mode, field) in [
+        (OpenAiApiMode::Responses, "max_output_tokens"),
+        (OpenAiApiMode::ChatCompletions, "max_completion_tokens"),
+        (OpenAiApiMode::ChatCompletions, "max_tokens"),
+    ] {
+        let server = server(successful_stream(mode)).await;
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.transport.default_max_tokens = Some(8192);
+        compat.transport.max_tokens_field = Some(field.into());
+        let client = OpenAIProvider::new_managed("synthetic-credential", &server.uri(), mode, compat).unwrap();
+        let mut req = request();
+        for budget in [None, Some(0), Some(512)] {
+            req.max_tokens = budget;
+            let mut stream = client.stream(&req).await.unwrap();
+            while stream.recv().await.is_some() {}
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        for (index, post) in requests.iter().enumerate() {
+            let body = post.body_json::<Value>().unwrap();
+            for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+                assert_eq!(body.get(key), (index == 2 && key == field).then_some(&json!(512)));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_context_limit_is_terminal_before_and_during_streaming() {
+    let error = json!({"code":"context_length_exceeded","message":SENTINEL});
+    for (mode, status, first, last) in [
+        (
+            OpenAiApiMode::ChatCompletions,
+            400,
+            json!({"choices":[{"delta":{"content":"partial"}}]}),
+            json!({"error":error}),
+        ),
+        (
+            OpenAiApiMode::Responses,
+            200,
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+            json!({"type":"response.failed","response":{"error":error}}),
+        ),
+    ] {
+        let server = server(
+            ResponseTemplate::new(status)
+                .insert_header("x-oneapi-request-id", REQUEST_ID)
+                .set_body_json(json!({"error":error})),
+        )
+        .await;
+        let rejected = collect(&provider(&server.uri(), mode)).await.unwrap_err();
+        assert!(matches!(rejected, ProviderError::PromptTooLong(_)));
+        assert_eq!(rejected.managed_request_id(), Some(REQUEST_ID));
+        assert_safe(&format!("{rejected:?}"));
+        assert_one(&server).await;
+        let events = from_stream(mode, sse(&[first, last])).await;
+        failure(&events, "streaming", "context_limit");
+        assert_eq!(visible_text(&events), "partial");
+    }
+}
+
+fn assert_output_limit(events: &[LlmEvent], expected: &str) {
+    let Some((LlmEvent::Done { stop_reason, usage }, deltas)) = events.split_last() else {
+        panic!("missing output limit: {events:?}");
+    };
+    assert_eq!(*stop_reason, StopReason::MaxTokens);
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens),
+        (24, 16, 5)
+    );
+    assert!(deltas.iter().all(|e| matches!(e, LlmEvent::TextDelta(_))), "{events:?}");
+    assert_eq!(visible_text(deltas), expected);
+}
+
+#[tokio::test]
+async fn responses_output_limit_keeps_only_unseen_text_and_usage_even_with_cut_tools() {
+    let cut = json!({"type":"function_call","id":"fc_2","status":"incomplete","arguments":"{"});
+    let message = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]});
+    let video = json!({"type":"video_metadata_call","id":"i1","call_id":"m","video_id":"v"});
+    let terminal = |output: Value| {
+        json!({"type":"response.incomplete","response":{
+            "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"}, "output":output,
+            "usage":{"input_tokens":24,"output_tokens":16,"input_tokens_details":{"cached_tokens":5}}
+        }})
+    };
+    let text = json!({"type":"response.output_text.delta","delta":"par"});
+    let call = json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":"{"});
+    let finished = json!({"type":"response.output_item.done","output_index":2,"item":video});
+    let unfinished = json!({"type":"response.output_item.done","output_index":1,"item":cut});
+    for (frames, expected) in [
+        (vec![terminal(json!([message]))], "partial"),
+        (vec![call.clone(), terminal(json!([message]))], "partial"),
+        (vec![terminal(json!([cut, message, video]))], "partial"),
+        (vec![text.clone(), call.clone(), terminal(json!([]))], "par"),
+        (
+            vec![text, call, unfinished, finished, terminal(json!([message, cut, video]))],
+            "partial",
+        ),
+        (vec![terminal(json!([cut]))], ""),
+        (vec![terminal(json!([]))], ""),
+    ] {
+        let events = from_stream(OpenAiApiMode::Responses, sse(&frames)).await;
+        assert_output_limit(&events, expected);
+    }
+}
+
+#[tokio::test]
+async fn chat_output_limit_keeps_last_delta_and_trailing_usage_without_any_parallel_tools() {
+    let first = json!({"choices":[{"delta":{"content":"par","tool_calls":[
+        {"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}},
+        {"index":1,"id":"call_2","function":{"name":"read","arguments":"{"}}
+    ]}}]});
+    let last = json!({"choices":[{"delta":{"content":"tial","tool_calls":[
+        {"index":1,"function":{"arguments":"\"path\":"}}
+    ]},"finish_reason":"length"}]});
+    let cut = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]},"finish_reason":"length"}]});
+    let empty = json!({"choices":[{"delta":{},"finish_reason":"length"}]});
+    let usage = json!({"choices":[],"usage":{"prompt_tokens":24,"completion_tokens":16,"prompt_tokens_details":{"cached_tokens":5}}});
+    for (frames, expected) in [
+        (vec![first, last, usage.clone()], "partial"),
+        (vec![cut, usage.clone()], ""),
+        (vec![empty, usage], ""),
+    ] {
+        for end in ["", "data: [DONE]\n\n"] {
+            let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&frames) + end).await;
+            assert_output_limit(&events, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_failed_terminals_do_not_become_output_limits() {
+    let cut = json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","status":"incomplete"}});
+    for end in [
+        json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"c","name":"read","arguments":"{}"}]}}),
+        json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}),
+    ] {
+        let events = from_stream(OpenAiApiMode::Responses, sse(&[cut.clone(), end])).await;
+        failure(&events, "streaming", "interrupted");
+    }
+    let last = json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]});
+    for (end, kind) in [
+        (last.clone(), "invalid"),
+        (json!({"error":{"code":503,"message":SENTINEL}}), "gateway"),
+    ] {
+        let events = from_stream(OpenAiApiMode::ChatCompletions, sse(&[last.clone(), end])).await;
+        failure(&events, "streaming", kind);
+        assert_eq!(visible_text(&events), "partial");
+    }
+}
+
+#[tokio::test]
 async fn only_validated_gateway_headers_correlate_http_and_stream_failures() {
     for (header, expected) in [(REQUEST_ID, Some(REQUEST_ID)), (SENTINEL, None)] {
         for status in [401, 403, 429, 503] {

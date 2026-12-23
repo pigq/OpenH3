@@ -178,6 +178,10 @@
         "title": "Tiempo de espera agotado",
         "body": "OpenH3 ha dejado de esperar la respuesta. Revisa los resultados antes de enviar otra solicitud."
       },
+      "output_limit": {
+        "title": "Se alcanzó el límite de salida del modelo",
+        "body": "La respuesta puede estar incompleta. Revisa lo que recibiste y los resultados de las herramientas. Si es necesario, pide al modelo que continúe."
+      },
       "invalid": {
         "title": "Solicitud o respuesta no válida",
         "body": "OpenH3 no pudo procesar la solicitud o la respuesta. Si vuelve a ocurrir, copia el diagnóstico y contacta con el equipo de soporte."

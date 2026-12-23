@@ -3,10 +3,106 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compact::emergency::is_at_emergency_limit;
     use aion_types::compact::CompactTrigger;
 
     fn default_config() -> CompactConfig {
         CompactConfig::default()
+    }
+
+    #[test]
+    fn managed_compaction_plans_only_whole_steps_that_fit_both_requests() {
+        let config = CompactConfig {
+            context_window: 4096,
+            emergency_buffer: 160,
+            ..default_config()
+        };
+        let task = |role, block| {
+            let mut message = Message::new(role, vec![block]);
+            message.turn_id = Some("active".into());
+            message
+        };
+        let user = |s: &str| task(Role::User, ContentBlock::Text { text: s.into() });
+        let call = |name: &str| {
+            task(
+                Role::Assistant,
+                ContentBlock::ToolUse {
+                    name: name.into(),
+                    id: "reused".into(),
+                    input: serde_json::json!({"file_path":"src/中.rs", "body":"do not copy"}),
+                    extra: None,
+                },
+            )
+        };
+        let result = |content| {
+            task(
+                Role::User,
+                ContentBlock::ToolResult {
+                    tool_use_id: "reused".into(),
+                    content,
+                    is_error: false,
+                },
+            )
+        };
+        let reference = "ReadToolOutput id=0123456789abcdef0123456789abcdef";
+        let messages = vec![
+            user("Original task"),
+            call("Read"),
+            result(format!("[truncated (32768 bytes, {reference})]\n{}", "x".repeat(8_000))),
+            call("AskUser"),
+            result("Awaiting input".into()),
+            user("Host reply"),
+            call("Read"),
+            result("y".repeat(8_000)),
+            call("Read"),
+            result("z".repeat(512)),
+            user("Follow-up"),
+        ];
+        let tokens = estimate_messages_tokens(&messages);
+        assert!(is_at_emergency_limit(tokens, &config));
+        let plan = TaskPlan::prepare(&messages, 0, 100, tokens, &config).unwrap();
+        assert_eq!(plan.selected.len(), 1);
+        assert_eq!(plan.selected[0], 1..3);
+        let input = estimate_text_tokens(COMPACT_SYSTEM_PROMPT)
+            + estimate_text_tokens(TASK_SUMMARY_PROMPT)
+            + estimate_messages_tokens(&messages[1..3]);
+        assert!(input + u64::from(plan.output) <= config.context_window as u64);
+        let retained = 100 + estimate_messages_tokens(&messages[..1]) + estimate_messages_tokens(&messages[3..]);
+        assert!(!is_at_emergency_limit(retained + u64::from(plan.output), &config));
+        let refs = task_references(&messages[1..3], 512);
+        assert!(refs.contains(reference) && refs.contains("src/中.rs"));
+        assert!(!refs.contains("do not copy"));
+        assert!(task_references(&messages[1..3], 16).is_empty());
+        assert!(TaskPlan::prepare(&messages, 0, 3960, tokens, &config).is_none());
+        assert!(TaskPlan::prepare(&messages[..3], 0, 100, tokens, &config).is_none());
+    }
+
+    #[test]
+    fn managed_compaction_does_not_take_partial_or_mixed_tool_replies() {
+        let call = |id: &str| ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Read".into(),
+            input: serde_json::json!({}),
+            extra: None,
+        };
+        let result = |id: &str| ContentBlock::ToolResult {
+            tool_use_id: id.into(),
+            content: String::new(),
+            is_error: false,
+        };
+        let mut batch = vec![
+            Message::new(Role::Assistant, vec![call("a"), call("b")]),
+            Message::new(Role::Tool, vec![result("b")]),
+        ];
+        assert_eq!(completed_round_len(&batch), None);
+        batch.push(Message::new(Role::User, vec![result("a")]));
+        assert_eq!(completed_round_len(&batch), Some(3));
+        batch[2].content.push(ContentBlock::Text {
+            text: "User correction".into(),
+        });
+        assert_eq!(completed_round_len(&batch), None);
+        batch[2].content = vec![result("b")];
+        assert_eq!(completed_round_len(&batch), None);
     }
 
     // ── should_autocompact (TC-2.4-01..03, TC-2.4-14) ──────────────────

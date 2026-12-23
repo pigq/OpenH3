@@ -1558,6 +1558,8 @@
     "inputs": "Girdi",
     "contextLimit": "Bağlam · Sınır",
     "outputLimit": "Çıktı · Sınır",
+    "contextAndOutput": "Bağlam ve çıktı",
+    "managedPerModel": "Modele göre otomatik yönetilir",
     "billing_source": "Ödeme kaynağı",
     "billing_preference": "Faturalandırma · Tercih",
     "subscription_id": "Abonelik · Kimlik",

@@ -1560,6 +1560,8 @@
     "inputs": "입력",
     "contextLimit": "컨텍스트 · 한도",
     "outputLimit": "출력 · 한도",
+    "contextAndOutput": "컨텍스트 및 출력",
+    "managedPerModel": "모델에 따라 자동 관리",
     "billing_source": "결제 출처",
     "billing_preference": "청구 · 우선 설정",
     "subscription_id": "구독 · ID",

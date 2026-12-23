@@ -26,6 +26,360 @@ use tempfile::tempdir;
 
 use common::test_config;
 
+// Managed acceptance exercises the real tool loop, session writer and both
+// request validators. A call ID can be reused in a later batch.
+mod managed_active_task {
+    use super::*;
+    use aion_config::compat::OpenAiApiMode;
+    use aion_types::message::{ContentBlock, Message, Role};
+    use serde_json::json;
+
+    struct Managed {
+        provider: CompactMockProvider,
+        sent: Mutex<Vec<LlmRequest>>,
+        block_checkpoint: Mutex<Option<std::path::PathBuf>>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for Managed {
+        fn is_managed(&self) -> bool {
+            true
+        }
+
+        async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+            for mode in [OpenAiApiMode::Responses, OpenAiApiMode::ChatCompletions] {
+                aion_providers::validate_managed_history(&request.messages, mode)?;
+            }
+            if request.tools.is_empty()
+                && let Some(path) = self.block_checkpoint.lock().unwrap().take()
+            {
+                std::fs::create_dir(path).unwrap();
+            }
+            self.sent.lock().unwrap().push(request.clone());
+            self.provider.stream(request).await
+        }
+    }
+
+    fn batch(step: &str, input_tokens: u64) -> Vec<LlmEvent> {
+        let mut events = Vec::from(["left", "right"].map(|id| LlmEvent::ToolUse {
+            id: id.into(),
+            name: "Read".into(),
+            input: json!({"file_path":format!("{step}-{id}.rs")}),
+            extra: None,
+        }));
+        events.push(LlmEvent::Done {
+            stop_reason: StopReason::ToolUse,
+            usage: TokenUsage {
+                input_tokens,
+                output_tokens: 100,
+                ..Default::default()
+            },
+        });
+        events
+    }
+
+    fn task_config(dir: &std::path::Path) -> aion_config::config::Config {
+        let mut config = test_config();
+        config.session.enabled = true;
+        config.session.directory = dir.display().to_string();
+        config.compact.context_window = 4_000;
+        config.compact.autocompact_threshold_pct = Some(75);
+        config.compact.emergency_buffer = 150;
+        config.compact.micro_keep_recent = 1;
+        config
+    }
+
+    fn engine(dir: &std::path::Path, turns: Vec<Vec<LlmEvent>>) -> (AgentEngine, Arc<Managed>) {
+        let provider = Arc::new(Managed {
+            provider: CompactMockProvider::new(turns),
+            sent: Default::default(),
+            block_checkpoint: Default::default(),
+        });
+        let config = task_config(dir);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(common::MockTool::new("Read", "build complete", false)));
+        let mut engine =
+            AgentEngine::new_with_provider(provider.clone(), config, registry, silent_output(), dir.into());
+        engine
+            .init_session("openai", &dir.display().to_string(), Some("task"))
+            .unwrap();
+        engine.set_next_turn_id(Some("live".into()));
+        (engine, provider)
+    }
+
+    #[tokio::test]
+    async fn short_task_keeps_all_results_with_no_extra_request() {
+        let dir = tempdir().unwrap();
+        let (mut engine, provider) = engine(
+            dir.path(),
+            vec![batch("first", 100), batch("second", 200), text_turn("done", 300)],
+        );
+        engine.run("Inspect", "msg").await.unwrap();
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(
+            serde_json::to_string(&sent[2].messages)
+                .unwrap()
+                .matches("build complete")
+                .count(),
+            4
+        );
+        assert_eq!(engine.context_status().compact_count, 0);
+    }
+
+    #[tokio::test]
+    async fn resumed_task_exceeds_the_actual_window_without_reported_usage() {
+        let dir = tempdir().unwrap();
+        let (_, provider) = engine(
+            dir.path(),
+            vec![
+                summary_turn("<summary>Verified the earlier result. Still check the latest report.</summary>"),
+                text_turn("done", 300),
+            ],
+        );
+        let sessions = SessionManager::new(dir.path().into(), 5);
+        let mut saved = sessions.load("task").unwrap();
+        let call = |name: &str| {
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "id".into(),
+                    name: name.into(),
+                    input: json!({}),
+                    extra: None,
+                }],
+            )
+        };
+        let result = |content| {
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "id".into(),
+                    content,
+                    is_error: false,
+                }],
+            )
+        };
+        let user = |text: &str| Message::new(Role::User, vec![ContentBlock::Text { text: text.into() }]);
+        saved.messages = vec![
+            user("Do not publish"),
+            call("Read"),
+            result("A".repeat(10_000)),
+            call("AskUser"),
+            result("Awaiting answer".into()),
+            user("Check the existing build"),
+            call("Read"),
+            result("B".repeat(7_000)),
+        ];
+        for message in &mut saved.messages {
+            message.turn_id = Some("live".into());
+        }
+        saved.context_state = Default::default();
+        let tail = serde_json::to_value(&saved.messages[3..]).unwrap();
+        sessions.save(&saved).unwrap();
+        let mut engine = AgentEngine::resume_with_provider(
+            provider.clone(),
+            task_config(dir.path()),
+            ToolRegistry::new(),
+            silent_output(),
+            sessions.load("task").unwrap(),
+            dir.path().into(),
+        );
+        engine.set_next_turn_id(Some("live".into()));
+        assert!(engine.context_status().context_usage > 4_000);
+        engine.run("Keep going", "msg").await.unwrap();
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].messages.len(), 3);
+        let compact = serde_json::to_string(&sent[0].messages).unwrap();
+        assert!(compact.contains(&"A".repeat(10_000)) && !compact.contains("AskUser"));
+        assert!(sent[0].max_tokens.is_some_and(|output| output > 0 && output < 1_500));
+        let main = &sent[1].messages;
+        assert!(matches!(&main[0].content[0], ContentBlock::Text {text} if text == "Do not publish"));
+        assert!(aion_agent::compact::auto::is_compact_boundary(&main[1]));
+        assert_eq!(serde_json::to_value(&main[2..7]).unwrap(), tail);
+        assert!(matches!(&main[7].content[0], ContentBlock::Text {text} if text == "Keep going"));
+    }
+
+    #[tokio::test]
+    async fn folds_whole_batches_and_keeps_the_latest_call_and_result_verbatim() {
+        let dir = tempdir().unwrap();
+        let (mut engine, provider) = engine(
+            dir.path(),
+            vec![
+                batch("first", 100),
+                batch("second", 3_800),
+                summary_turn("<summary>Tests passed. Remaining action: check warnings.</summary>"),
+                batch("third", 3_800),
+                summary_turn("<summary>Verified build. Check warnings next.</summary>"),
+                text_turn("done", 100),
+            ],
+        );
+        let result = engine.run("Check the project. Never publish.", "msg").await.unwrap();
+        assert_eq!(result.turns, 4);
+        assert_eq!(result.text, "done");
+        // Four main requests and two summaries. Only the last main request
+        // determines the saved context occupancy.
+        assert_eq!((result.usage.input_tokens, result.usage.output_tokens), (17_800, 4_400));
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), 6);
+        for (i, old, recent) in [(2, "first", "second"), (4, "second", "third")] {
+            let compact = &sent[i];
+            assert!(compact.tools.is_empty());
+            let input = serde_json::to_string(&compact.messages).unwrap();
+            assert!(input.contains(&format!("{old}-left.rs")) && input.contains(&format!("{old}-right.rs")));
+            assert!(input.contains("build complete"));
+            assert!(!input.contains(&format!("{recent}-left.rs")));
+            let main = &sent[i + 1];
+            assert!(!main.tools.is_empty());
+            assert_eq!(main.system, sent[0].system);
+            assert_eq!(main.messages.len(), 4);
+            assert_eq!(
+                serde_json::to_value(&main.messages[0]).unwrap(),
+                serde_json::to_value(&sent[0].messages[0]).unwrap()
+            );
+            assert!(main.messages.iter().all(|m| m.turn_id.as_deref() == Some("live")));
+            assert_eq!(main.messages[1].role, Role::Assistant);
+            assert!(aion_agent::compact::auto::is_compact_boundary(&main.messages[1]));
+            let checkpoint = serde_json::to_string(&main.messages[1]).unwrap();
+            // Neither mock summary repeated the paths. They must survive both
+            // compactions without being rewritten or replayed as tool calls.
+            assert!(checkpoint.contains("first-left.rs") && checkpoint.contains("first-right.rs"));
+            assert!(checkpoint.contains(&format!("{old}-left.rs")));
+            assert!(matches!(&main.messages[2].content[..], [
+                ContentBlock::ToolUse { input: left, .. }, ContentBlock::ToolUse { input: right, .. }
+            ] if left["file_path"] == format!("{recent}-left.rs") && right["file_path"] == format!("{recent}-right.rs")));
+            assert!(matches!(&main.messages[3].content[..], [
+                ContentBlock::ToolResult { content: left, .. }, ContentBlock::ToolResult { content: right, .. }
+            ] if left == "build complete" && right == "build complete"));
+        }
+        assert!(
+            serde_json::to_string(&sent[4].messages)
+                .unwrap()
+                .contains("Tests passed")
+        );
+        let saved = SessionManager::new(dir.path().into(), 5).load("task").unwrap();
+        assert_eq!(saved.context_state.compact_count, 2);
+        assert_eq!(saved.context_state.microcompact_count, 0);
+        assert_eq!(saved.context_state.context_usage, 200);
+        assert_eq!(
+            (saved.total_usage.input_tokens, saved.total_usage.output_tokens),
+            (17_800, 4_400)
+        );
+        assert!(
+            serde_json::to_string(&saved.messages)
+                .unwrap()
+                .contains("Check warnings next.")
+        );
+    }
+
+    #[tokio::test]
+    async fn capped_summary_counts_once_without_replacing_context_or_replaying_a_request() {
+        // A second tool batch triggers an active checkpoint. A completed
+        // reply instead lets the next command or user turn trigger one.
+        for (second, follow_up, expected_context) in [
+            (batch("second", 3_000), None, 3_106),
+            (text_turn("done", 3_000), Some("/compact"), 3_100),
+            (text_turn("done", 3_000), Some("Next"), 3_101),
+        ] {
+            let dir = tempdir().unwrap();
+            let cap = vec![LlmEvent::Done {
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage {
+                    input_tokens: 71,
+                    output_tokens: 11,
+                    ..Default::default()
+                },
+            }];
+            let (mut engine, provider) = engine(dir.path(), vec![batch("first", 100), second, cap]);
+            let first = engine.run("Inspect", "first").await;
+            let error = if let Some(input) = follow_up {
+                first.unwrap();
+                engine.run(input, "second").await.unwrap_err()
+            } else {
+                first.unwrap_err()
+            };
+            assert!(
+                matches!(error, AgentError::ApiError(s) if s == aion_providers::error::ManagedStreamFailure::output_limit())
+            );
+            assert_eq!(provider.provider.call_count(), 3);
+            let saved = SessionManager::new(dir.path().into(), 5).load("task").unwrap();
+            assert_eq!(
+                (saved.total_usage.input_tokens, saved.total_usage.output_tokens),
+                (3_171, 211)
+            );
+            assert_eq!(saved.context_state.compact_count, 0);
+            assert_eq!(saved.context_state.context_usage, expected_context);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_checkpoint_write_preserves_last_durable_tool_round() {
+        let dir = tempdir().unwrap();
+        let (mut engine, provider) = engine(
+            dir.path(),
+            vec![
+                batch("first", 100),
+                batch("second", 3_800),
+                summary_turn("<summary>Complete</summary>"),
+                text_turn("must not run", 0),
+            ],
+        );
+        *provider.block_checkpoint.lock().unwrap() = Some(dir.path().join("sessions/task/state.json.tmp"));
+        let error = engine.run("Check the project", "msg").await.unwrap_err();
+        assert!(matches!(error, AgentError::ApiError(ref message) if message == "Could not save task checkpoint"));
+        assert_eq!(provider.provider.call_count(), 3);
+        let saved = SessionManager::new(dir.path().into(), 5).load("task").unwrap();
+        assert_eq!(engine.context_status().compact_count, 0);
+        assert_eq!(saved.context_state.compact_count, 0);
+        assert_eq!(saved.messages.len(), 5);
+        assert_eq!(
+            serde_json::to_value(&saved.messages).unwrap(),
+            serde_json::to_value(engine.turn_history().unwrap()).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_summary_never_edits_the_checkpoint_or_replays_work() {
+        for (events, oversize) in [
+            (vec![LlmEvent::TextDelta("partial".into())], false),
+            (summary_turn("<summary> </summary>"), false),
+            (batch("never-execute", 100), false),
+            (summary_turn(&"x".repeat(16_000)), true),
+        ] {
+            let dir = tempdir().unwrap();
+            let (mut engine, provider) = engine(
+                dir.path(),
+                vec![
+                    batch("first", 100),
+                    batch("second", 3_800),
+                    events,
+                    text_turn("must not run", 0),
+                ],
+            );
+            let error = engine.run("Check the project", "msg").await.unwrap_err();
+            if oversize {
+                assert!(matches!(error, AgentError::ContextTooLong { .. }));
+            } else {
+                assert!(
+                    matches!(error, AgentError::ApiError(ref s) if s == "Managed provider response incomplete or empty")
+                );
+            }
+            assert_eq!(provider.provider.call_count(), 3);
+            let saved = SessionManager::new(dir.path().into(), 5).load("task").unwrap();
+            assert_eq!(saved.context_state.compact_count, 0);
+            assert_eq!(saved.messages.len(), 5);
+            assert_eq!(
+                serde_json::to_value(&saved.messages).unwrap(),
+                serde_json::to_value(engine.turn_history().unwrap()).unwrap()
+            );
+            let transcript = serde_json::to_string(&saved.messages).unwrap();
+            assert_eq!(transcript.matches("build complete").count(), 4);
+            assert!(!transcript.contains("never-execute"));
+        }
+    }
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 fn silent_output() -> Arc<dyn OutputSink> {
@@ -226,6 +580,8 @@ async fn tc_2_6_04_autocompact_then_continue() {
 
     assert_eq!(result.text, "Continuing after compact");
     assert_eq!(result.turns, 2);
+    // BYOK retains its existing main-request accounting.
+    assert_eq!((result.usage.input_tokens, result.usage.output_tokens), (180_000, 200));
     // 3 calls: turn1 + compact summary + turn2
     assert_eq!(provider.call_count(), 3);
 }

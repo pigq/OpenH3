@@ -191,6 +191,10 @@ impl AgentBootstrap {
             ]
             .map(str::to_owned),
         );
+        if provider.is_managed() {
+            builtin_names.push(crate::orchestration::READ_OUTPUT.to_owned());
+            builtin_names.push("AskUser".to_owned());
+        }
         let mcp = self.connect_mcp(&mut registry, &builtin_names).await;
 
         let skills = self.load_skills(&environment.workspace, mcp.manager.as_deref()).await;

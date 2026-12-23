@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import useSWR from 'swr';
 import { Alert, Progress, Spin } from '@arco-design/web-react';
 import { useTranslation } from 'react-i18next';
 import { cloudVideoAccessLost } from '@/common/chat/document/creation/cloudVideo';
@@ -8,6 +7,7 @@ import { toolResultRecords } from '@/common/chat/document/creation/toolResults';
 import GenerationCanvas from '@/renderer/pages/conversation/runtime/GenerationCard/GenerationCanvas';
 import { ratioFromSize } from '@/renderer/pages/conversation/runtime/GenerationCard/generationRatio';
 import GenerationActions from '@/renderer/pages/conversation/runtime/GenerationCard/GenerationActions';
+import { useCloudVideoJob } from '../useCloudVideoJob';
 import { creationTurnResults } from './turnResults';
 import { useOptionalCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 
@@ -30,16 +30,7 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
   const [now, setNow] = useState(Date.now);
   const account = useOptionalCloudAccount();
-  const { data: job, error } = useSWR(
-    ['cloud-video.job', conversationId, id, account?.accountKey],
-    () => cloudVideoApi.job(id, conversationId),
-    {
-      refreshInterval: (data) => (data && ['succeeded', 'failed'].includes(data.status) ? 0 : 2500),
-      shouldRetryOnError: (cause) => !cloudVideoAccessLost(cause),
-      errorRetryInterval: 2500,
-      revalidateOnFocus: false,
-    }
-  );
+  const { data: job, error } = useCloudVideoJob(id, conversationId, account?.accountKey);
   const issue = job?.readIssue;
   const accessLost = cloudVideoAccessLost(error);
   const active = !accessLost && job && ['queued', 'running'].includes(job.status);

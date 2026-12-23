@@ -1558,6 +1558,8 @@
     "inputs": "Input",
     "contextLimit": "Context · Limit",
     "outputLimit": "Output · Limit",
+    "contextAndOutput": "Context and output",
+    "managedPerModel": "Managed automatically per model",
     "billing_source": "Funding source",
     "billing_preference": "Billing · Preference",
     "subscription_id": "Subscription · ID",

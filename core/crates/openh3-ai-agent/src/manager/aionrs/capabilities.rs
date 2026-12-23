@@ -24,6 +24,10 @@ impl LlmProvider for CapabilityProvider {
         self.inner.is_managed()
     }
 
+    fn configure_compaction(&self, config: &mut aion_config::compact::CompactConfig) {
+        self.inner.configure_compaction(config);
+    }
+
     async fn authorize_tool(&self, requires_images: bool) -> Result<(), ProviderError> {
         self.inner.authorize_tool(requires_images).await
     }

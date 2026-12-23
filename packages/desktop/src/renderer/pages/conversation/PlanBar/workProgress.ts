@@ -14,6 +14,7 @@ import {
   ratioFromSize,
 } from '@/renderer/pages/conversation/runtime/GenerationCard/generationRatio';
 import { useSyncExternalStore } from 'react';
+import { isManagedQuestionTool } from '../platforms/aionrs/managedQuestions';
 import { agentErrorDisplayCode } from '@/renderer/components/settings/SettingsModal/CloudAccount/History/agentErrorPresentation';
 import {
   managedDiagnostic,
@@ -292,7 +293,9 @@ export function projectWorkProgress(
   const h3Ids = [
     ...new Set([...h3ToolJobIds(messages), ...creationOperations.map((operation) => operation.jobId).filter(uuid)]),
   ];
-  const recentTools = currentMessages.filter((message) => ['tool_call', 'acp_tool_call'].includes(message.type));
+  const recentTools = currentMessages.filter(
+    (message) => (message.type === 'tool_call' || message.type === 'acp_tool_call') && !isManagedQuestionTool(message)
+  );
   for (const [index, message] of messages.entries()) {
     if (message.type === 'tool_group') {
       const entries = message.content.filter(
@@ -343,6 +346,7 @@ export function projectWorkProgress(
       continue;
     }
     if (message.type !== 'tool_call' && message.type !== 'acp_tool_call') continue;
+    if (isManagedQuestionTool(message)) continue;
     if (h3ToolJobIds([message]).length || creationOperationIds([message]).length || workCloudVideoIds([message]).length)
       continue;
     if (toolResultRecords(message).some((record) => uuid(record.comfyOperationId) || uuid(record.comfyJobId))) continue;

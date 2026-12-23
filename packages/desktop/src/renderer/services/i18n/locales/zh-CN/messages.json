@@ -97,6 +97,7 @@
   "askDecline": "不回答",
   "askAnswered": "已回答",
   "askDeclined": "已跳过",
+  "askInterrupted": "已保留问题，可在聊天框中回答。",
   "askOther": "其它",
   "askOtherPlaceholder": "输入你的回答",
   "requestDetails": "请求内容：",

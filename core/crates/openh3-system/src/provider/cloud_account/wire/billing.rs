@@ -18,6 +18,12 @@ pub(crate) struct Catalog {
     pub quote_semantics: String,
     pub models: Vec<CatalogModel>,
 }
+
+// Omission is negotiated. An explicit null is not a valid integer limit.
+fn present_limit<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(de: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogModel {
@@ -28,8 +34,10 @@ pub(crate) struct CatalogModel {
     pub protocol: String,
     pub input_capabilities: Vec<String>,
     pub supports_tools: bool,
-    pub context_limit: i64,
-    pub max_output_tokens: u64,
+    #[serde(default, deserialize_with = "present_limit")]
+    pub context_limit: Option<u64>,
+    #[serde(default, deserialize_with = "present_limit")]
+    pub max_output_tokens: Option<u64>,
     pub compatibility_version: String,
     pub evidence: String,
     pub quotes: Vec<CloudAccountPriceQuote>,

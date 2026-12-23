@@ -92,6 +92,7 @@ fn account_adapter_rejects_protocol_and_unrelated_domain_failures_without_claimi
 struct Gateway {
     actor: AtomicUsize,
     catalogs: AtomicUsize,
+    client_limits: AtomicBool,
     vision: AtomicBool,
     basic_chat: AtomicBool,
     price_version: AtomicUsize,
@@ -133,6 +134,12 @@ fn credentials() -> Value {
 }
 async fn gateway(State(state): State<Arc<Gateway>>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
+    let client_limits = path == "/api/openh3/models" && state.client_limits.load(Ordering::SeqCst);
+    if client_limits {
+        assert_eq!(request.headers()["X-OpenH3-Client-Limits"], "1");
+    } else if path.starts_with("/v1/") {
+        assert!(!request.headers().contains_key("X-OpenH3-Client-Limits"));
+    }
     let auth = request
         .headers()
         .get("authorization")
@@ -218,6 +225,11 @@ async fn gateway(State(state): State<Arc<Gateway>>, request: Request) -> Respons
                     model["context_limit"] = json!(128000);
                 }
                 model["quotes"][0]["per_request"] = json!(state.price_version.load(Ordering::SeqCst).to_string());
+                if client_limits {
+                    let fields = model.as_object_mut().unwrap();
+                    fields.remove("context_limit");
+                    fields.remove("max_output_tokens");
+                }
             }
             json!({"status":"available","quote_semantics":"observed_rules_not_frozen_final_charge","models":models})
         }
@@ -228,7 +240,13 @@ async fn gateway(State(state): State<Arc<Gateway>>, request: Request) -> Respons
         }
         _ => panic!("unexpected fixture route {path}"),
     };
-    Json(json!({"success":true,"code":"ok","message":"ok","data":data})).into_response()
+    let mut response = Json(json!({"success":true,"code":"ok","message":"ok","data":data})).into_response();
+    if client_limits {
+        response
+            .headers_mut()
+            .insert("X-OpenH3-Client-Limits", "1".parse().unwrap());
+    }
+    response
 }
 fn config(dir: &std::path::Path, _mode: OpenAiApiMode) -> AionrsResolvedConfig {
     AionrsResolvedConfig {
@@ -1671,6 +1689,8 @@ async fn historical_source_actual_turns_reuse_reload_fork_and_account_replacemen
             let baseline = state.calls.lock().unwrap().len();
             let original_count = state.catalogs.load(Ordering::SeqCst);
             for (index, (responses, quote)) in [(true, 0), (true, 1), (false, 1)].into_iter().enumerate() {
+                // Same warm engine and model, including a limits-only refresh.
+                state.client_limits.store(index > 0, Ordering::SeqCst);
                 state.responses.store(responses, Ordering::SeqCst);
                 state.price_version.store(quote, Ordering::SeqCst);
                 account.models(&owner).await.unwrap();
@@ -1700,6 +1720,13 @@ async fn historical_source_actual_turns_reuse_reload_fork_and_account_replacemen
                 let body = &calls.last().unwrap().1;
                 assert_eq!(body["stream"], true);
                 assert_eq!(body["model"], "verified-model");
+                if index == 0 {
+                    assert_eq!(body["max_output_tokens"], 64);
+                } else {
+                    for key in ["max_output_tokens", "max_tokens", "max_completion_tokens"] {
+                        assert!(body.get(key).is_none(), "leaked legacy {key} into a negotiated turn");
+                    }
+                }
                 let turns = body[if responses { "input" } else { "messages" }].as_array().unwrap();
                 let tracked = turns
                     .iter()

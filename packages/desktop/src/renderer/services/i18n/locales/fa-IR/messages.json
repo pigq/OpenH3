@@ -97,6 +97,7 @@
   "askDecline": "پاسخ ندادن",
   "askAnswered": "پاسخ داده شد",
   "askDeclined": "رد شد",
+  "askInterrupted": "پرسش ذخیره شد. می‌توانید در گفت‌وگو به آن پاسخ دهید.",
   "askOther": "سایر",
   "askOtherPlaceholder": "پاسخ خود را بنویسید",
   "requestDetails": "جزئیات درخواست:",

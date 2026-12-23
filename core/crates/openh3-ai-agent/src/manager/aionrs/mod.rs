@@ -1,6 +1,8 @@
 mod capabilities;
 mod content;
 mod error;
+#[path = "content/questions.rs"]
+mod questions;
 
 pub mod agent;
 pub mod history_sanitize;

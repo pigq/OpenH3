@@ -1398,6 +1398,134 @@ describe('account media selection, execution and artifact delivery', () => {
       }
     );
 
+    it.each(['before', 'during'] as const)(
+      'keeps a paused receipt stopped when recovery is cancelled %s the desktop handshake',
+      async (timing) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        f.onRead((operation) => (operation === 'download' ? new Response('bad') : undefined));
+        await f.service().poll();
+        f.onRead(undefined);
+        f.reload();
+        expect(f.service().job(id, f.conversationId).readIssue).toEqual({
+          operation: 'download',
+          reason: 'unavailable',
+        });
+        const lookup = vi.spyOn(f.service(), 'recoverVideo');
+        const controller = new AbortController();
+        if (timing === 'before') controller.abort();
+        else f.pauseNextChallenge(async () => controller.abort());
+        const stopped = await registered.get('openh3_cloud_video_recover')!(
+          { submissionId: f.submissionId },
+          { signal: controller.signal }
+        );
+        expect(stopped.isError).toBe(true);
+        expect(JSON.parse(stopped.content[0].text)).toMatchObject({
+          code: 'CLOUD_VIDEO_OBSERVATION_CANCELLED',
+          stopPolling: true,
+          automaticRetryAllowed: false,
+        });
+        expect(lookup).not.toHaveBeenCalled();
+        await f.service().poll();
+        expect(f.downloads()).toBe(1);
+        const resumed = await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+        expect(JSON.parse(resumed.content[0].text).job).toMatchObject({ id, status: 'succeeded' });
+        expect(f.statusReads()).toBe(1);
+        expect(f.downloads()).toBe(2);
+        expect(f.upstream).toHaveLength(1);
+      }
+    );
+
+    it.each(['authorization', 'status'] as const)(
+      'leaves a paused receipt stopped when the observer disconnects during %s',
+      async (phase) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        const saved = JSON.parse(f.persisted());
+        Object.assign(saved.jobs[0].job, {
+          status: 'failed',
+          stage: 'failed',
+          error: 'CLOUD_VIDEO_READ_LIMIT',
+          readIssue: { operation: 'status', reason: 'limit' },
+        });
+        fs.writeFileSync(path.join(path.dirname(f.defaults), 'cloud-video.json'), JSON.stringify(saved));
+        f.reload();
+        const lookup = vi.spyOn(f.service(), 'recoverVideo');
+        const broker = f.service().accountBroker;
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const pause = () => {
+          entered.resolve();
+          return release.promise;
+        };
+        if (phase === 'authorization') {
+          const authorize = broker.assertAccount.bind(broker);
+          vi.spyOn(broker, 'assertAccount').mockImplementationOnce(async (account) => {
+            await authorize(account);
+            await pause();
+          });
+        } else {
+          const read = broker.status.bind(broker);
+          vi.spyOn(broker, 'status').mockImplementationOnce(async (...args) => {
+            const receipt = await read(...args);
+            await pause();
+            return receipt;
+          });
+        }
+        const controller = new AbortController();
+        const observation = registered.get('openh3_cloud_video_recover')!(
+          { submissionId: f.submissionId },
+          { signal: controller.signal }
+        );
+        await entered.promise;
+        try {
+          controller.abort();
+          expect((await observation).isError).toBe(true);
+          await vi.waitFor(() => expect(lookup.mock.calls[0][4]?.()).toBe(true));
+        } finally {
+          release.resolve();
+          await lookup.mock.results[0].value;
+        }
+        await f.service().poll();
+        expect(f.downloads()).toBe(0);
+        expect(f.statusReads()).toBe(phase === 'status' ? 1 : 0);
+        const resumed = await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
+        expect(JSON.parse(resumed.content[0].text).job).toMatchObject({ id, status: 'succeeded' });
+        expect(f.statusReads()).toBe(1);
+        expect(f.downloads()).toBe(1);
+        expect(f.upstream).toHaveLength(1);
+      }
+    );
+
+    it.each(['status', 'recover'] as const)(
+      'ignores a late %s response after the user stops observation',
+      async (kind) => {
+        const f = await setup();
+        const { id } = JSON.parse((await f.generate()).content[0].text).job;
+        await f.service().poll();
+        const controller = new AbortController();
+        const read = accountMediaChannel.accountMediaFetch;
+        vi.spyOn(accountMediaChannel, 'accountMediaFetch').mockImplementationOnce(async (...args) => {
+          const response = await read(...args);
+          const snapshot = await response.json();
+          controller.abort();
+          return Response.json(snapshot);
+        });
+        const result = await registered.get('openh3_cloud_video_' + kind)!(
+          kind === 'status' ? { jobId: id, waitMs: 0 } : { submissionId: f.submissionId },
+          { signal: controller.signal }
+        );
+        expect(result.isError).toBe(true);
+        expect(JSON.parse(result.content[0].text)).toMatchObject({
+          code: 'CLOUD_VIDEO_OBSERVATION_CANCELLED',
+          stopPolling: true,
+        });
+        expect(result.content[0].text).not.toContain('cloudVideoJobId');
+        expect(f.service().job(id, f.conversationId).status).toBe('succeeded');
+        expect(f.upstream).toHaveLength(1);
+      }
+    );
+
     it('downloads a completed POST receipt directly, even after restart', async () => {
       const f = await setup();
       f.onVideo(() =>

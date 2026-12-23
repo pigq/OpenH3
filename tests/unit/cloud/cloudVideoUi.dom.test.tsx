@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import CloudVideoSetup from '@/renderer/pages/guid/Creation/CloudVideoSetup';
 import CloudVideoResult, { cloudVideoJobIds } from '@/renderer/pages/conversation/runtime/Creation/CloudVideoResult';
@@ -21,6 +21,38 @@ beforeEach(() => {
   );
 });
 describe('cloud video client', () => {
+  it('keeps polling a reopened card while its elapsed time updates and stops on completion', async () => {
+    const id = 'reopened';
+    const job = { id, conversationId: 'chat', createdAt: new Date().toISOString() } as Awaited<
+      ReturnType<typeof cloudVideoApi.job>
+    >;
+    vi.mocked(cloudVideoApi.job)
+      .mockResolvedValueOnce({ ...job, status: 'running' })
+      .mockResolvedValue({ ...job, status: 'succeeded' });
+    const advance = (delay: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+    vi.useFakeTimers();
+    try {
+      render(<CloudVideoResult id={id} conversationId='chat' />);
+      // Flush the initial read and each elapsed-time render separately.
+      await advance(0);
+      await advance(1000);
+      await advance(1000);
+      expect(screen.getByTestId('cloud-video-result')).toHaveAttribute('aria-busy', 'true');
+      await advance(500);
+      expect(screen.getByLabelText('guid.creation.cloudVideo')).toBeInTheDocument();
+      await advance(5000);
+      expect(vi.mocked(cloudVideoApi.job).mock.calls).toEqual([
+        [id, 'chat'],
+        [id, 'chat'],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not recommend another paid request for a missing receipt', async () => {
     vi.mocked(cloudVideoApi.job).mockResolvedValue({
       id: 'uncertain-post',

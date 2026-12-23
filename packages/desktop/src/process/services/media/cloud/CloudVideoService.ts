@@ -441,13 +441,20 @@ export class CloudVideoService {
     );
   }
   /** Read by original submission ID. No path through this method can create a job. */
-  async recoverVideo(scope: AccountScope, runtime: MediaRuntime, submissionId: string, refresh = false) {
+  async recoverVideo(
+    scope: AccountScope,
+    runtime: MediaRuntime,
+    submissionId: string,
+    refresh = false,
+    disconnected?: () => boolean
+  ) {
     const binding = scope.requestId && this.state.bindings[scope.requestId];
     if (!binding) {
       const job = await this.replayAccount(scope, runtime, submissionId);
-      if (!refresh || !job?.readIssue) return job;
+      // An explicit check of a paused receipt may have been cancelled during authorization.
+      if (!refresh || !job?.readIssue || disconnected?.()) return job;
       const record = this.jobRecord(job.id, scope.requestId ?? scope.conversationId);
-      if (!(await this.recheckStopped(record))) return job;
+      if (!(await this.recheckStopped(record, disconnected)) || disconnected?.()) return job;
       await this.accountBroker.verify(runtime);
       return this.authorizedAccountJob(record, scope);
     }
@@ -479,13 +486,13 @@ export class CloudVideoService {
     }
     return publicJob(prior);
   }
-  private async recheckStopped(record: RecordJob) {
+  private async recheckStopped(record: RecordJob, disconnected?: () => boolean) {
     if (
       record.job.status === 'failed' &&
       record.job.readIssue &&
       ['limit', 'unavailable'].includes(record.job.readIssue.reason)
     ) {
-      await this.readAccepted(record, true);
+      await this.readAccepted(record, true, disconnected);
       return true;
     }
     return false;
@@ -851,7 +858,7 @@ export class CloudVideoService {
     fs.renameSync(temp, target);
   }
   /** Advance an accepted job using only its original receipt and binding. */
-  private async readAccepted(record: RecordJob, once = false): Promise<void> {
+  private async readAccepted(record: RecordJob, once = false, disconnected?: () => boolean): Promise<void> {
     const { job } = record;
     if (!job.remoteId || this.closed || this.active.has(job.id)) return;
     const operation = job.readIssue?.operation ?? (job.stage === 'downloading' ? 'download' : 'status');
@@ -870,7 +877,14 @@ export class CloudVideoService {
           remote = await this.adapter(record).retrieve(job.remoteId);
           if (remote.id !== job.remoteId) throw new Error('CLOUD_VIDEO_REMOTE_ID_MISMATCH');
         } catch (error) {
-          await this.readFailure(record, 'status', error, once);
+          if (!disconnected?.()) await this.readFailure(record, 'status', error, once);
+          return;
+        }
+        // A cancelled one-off lookup must not restart polling or start a download.
+        // Keep a confirmed completion so a later check can read the content directly.
+        if (disconnected?.() && remote.status !== 'failed') {
+          if (remote.status === 'completed')
+            this.stopReading(record, 'download', 'unavailable', 'CLOUD_VIDEO_DOWNLOAD_PAUSED');
           return;
         }
         delete record.readRetry;

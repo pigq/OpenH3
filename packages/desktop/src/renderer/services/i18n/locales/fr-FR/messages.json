@@ -97,6 +97,7 @@
   "askDecline": "Ne pas répondre",
   "askAnswered": "Répondu",
   "askDeclined": "Ignoré",
+  "askInterrupted": "La question a été enregistrée. Vous pouvez y répondre dans le chat.",
   "askOther": "Autre",
   "askOtherPlaceholder": "Saisissez votre réponse",
   "requestDetails": "Détails de la demande :",

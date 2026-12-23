@@ -5,7 +5,8 @@ use crate::tool_call::{
     ToolCallCycle, ToolCallCycleTracker, ToolCallFailureFingerprint, ToolCallFailureTracker,
     ToolCallMalformedFingerprint, ToolCallMalformedTracker,
 };
-use aion_types::message::StopReason;
+use aion_types::message::{ContentBlock, StopReason};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const EXACT_FAILURE_WARNING_COUNT: usize = 2;
 const ALL_ERROR_ROUND_WARNING_COUNT: usize = 3;
@@ -36,6 +37,7 @@ impl TurnOutcome {
 pub(crate) enum FinalizationReason {
     TurnBudget,
     ToolFailure,
+    UnchangedReads,
     MaxTokens,
     EmptyFinal,
 }
@@ -49,6 +51,7 @@ impl FinalizationReason {
             FinalizationReason::ToolFailure => {
                 "Tool execution repeatedly failed without making progress. Review the latest tool errors and try again after resolving the blocker."
             }
+            FinalizationReason::UnchangedReads => "Repeated reads returned the same information. Progress is saved.",
             FinalizationReason::MaxTokens => {
                 "The response was cut off by the token limit and could not be completed automatically."
             }
@@ -74,6 +77,9 @@ impl TurnKind {
             Self::Finalization(FinalizationReason::TurnBudget) => {
                 Some("Do not call any more tools. Use the tool results already provided and give the final answer now.")
             }
+            Self::Finalization(FinalizationReason::UnchangedReads) => Some(
+                "Identical reads produced no new information. Use the available evidence to finish. Report any remaining blocker accurately. Do not repeat the reads.",
+            ),
             Self::Finalization(FinalizationReason::ToolFailure) => Some(
                 "Tool execution repeatedly failed without making progress. Do not call any more tools. Summarize what was completed, explain the concrete blocker using the latest tool results, and state what the user should change or provide next. Do not mention internal retry counters.",
             ),
@@ -91,6 +97,7 @@ impl TurnKind {
             Self::Normal => "normal",
             Self::Finalization(FinalizationReason::TurnBudget) => "turn_budget_finalization",
             Self::Finalization(FinalizationReason::ToolFailure) => "tool_failure_finalization",
+            Self::Finalization(FinalizationReason::UnchangedReads) => "repeated_read_finalization",
             Self::Finalization(FinalizationReason::MaxTokens) => "max_tokens_finalization",
             Self::Finalization(FinalizationReason::EmptyFinal) => "empty_final_retry",
         }
@@ -134,6 +141,7 @@ pub(crate) struct TurnGuards {
     all_error_tool_rounds: ToolCallAllErrorRoundTracker,
     tool_call_cycles: ToolCallCycleTracker,
     tool_call_cycle_warning_emitted: bool,
+    last_read: Option<(u64, usize)>,
     /// Whether the single tool-enabled retry after an empty final response
     /// has been spent for this run.
     empty_final_retried: bool,
@@ -141,6 +149,7 @@ pub(crate) struct TurnGuards {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolLoopWarning {
+    UnchangedRead,
     ExactFailure {
         count: usize,
         limit: usize,
@@ -159,6 +168,7 @@ pub(crate) enum ToolLoopWarning {
 impl ToolLoopWarning {
     pub(crate) fn guidance(self) -> String {
         match self {
+            Self::UnchangedRead => "[The same read returned unchanged data. Use this result or change your approach instead of reading it again.]".into(),
             Self::ExactFailure { count, limit } => format!(
                 "[Tool recovery required: the same tool call has failed {count}/{limit} times. Do not repeat it unchanged. Inspect the latest error, change arguments or strategy, use another tool, or explain the blocker in the final answer.]"
             ),
@@ -201,6 +211,7 @@ impl TurnGuards {
             }),
             tool_call_cycles: ToolCallCycleTracker::new(tool_failure_guards_enabled),
             tool_call_cycle_warning_emitted: false,
+            last_read: None,
             empty_final_retried: false,
         }
     }
@@ -227,6 +238,48 @@ impl TurnGuards {
 
     pub(crate) fn record_counted_turn(&mut self) {
         self.turns.observe();
+    }
+
+    /// Only compare completed local reads. A different page, a changed file,
+    /// a write, an answer, or a live job status is progress, not a retry.
+    pub(crate) fn check_reads(&mut self, calls: &[ContentBlock], results: &[ContentBlock]) -> TurnGuardAction {
+        let previous = self.last_read.take();
+        if self.tool_call_failures.limit() == 0 || calls.is_empty() || calls.len() != results.len() {
+            return TurnGuardAction::Continue;
+        }
+        let mut hash = DefaultHasher::new();
+        for (call, result) in calls.iter().zip(results) {
+            let (
+                ContentBlock::ToolUse { name, input, .. },
+                ContentBlock::ToolResult {
+                    content,
+                    is_error: false,
+                    ..
+                },
+            ) = (call, result)
+            else {
+                return TurnGuardAction::Continue;
+            };
+            if !matches!(
+                name.as_str(),
+                "Read" | "ReadDocument" | "ReadToolOutput" | "Glob" | "Grep" | "ToolSearch"
+            ) {
+                return TurnGuardAction::Continue;
+            }
+            (name, input, content).hash(&mut hash);
+        }
+        let digest = hash.finish();
+        let count = previous.filter(|(key, _)| *key == digest).map_or(1, |(_, n)| n + 1);
+        self.last_read = Some((digest, count));
+        match count {
+            1 => TurnGuardAction::Continue,
+            2 => TurnGuardAction::Warn(ToolLoopWarning::UnchangedRead),
+            _ => TurnGuardAction::Finalize(FinalizationReason::UnchangedReads),
+        }
+    }
+
+    pub(crate) fn reset_reads(&mut self) {
+        self.last_read = None;
     }
 
     /// Fold one tool round into the breakers and return the loop action. Must

@@ -97,6 +97,7 @@
   "askDecline": "Dismiss",
   "askAnswered": "Answered",
   "askDeclined": "Dismissed",
+  "askInterrupted": "This question was saved. You can answer it in chat.",
   "askOther": "Other",
   "askOtherPlaceholder": "Type your answer",
   "requestDetails": "Request details:",

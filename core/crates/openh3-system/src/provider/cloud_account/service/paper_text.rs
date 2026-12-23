@@ -20,6 +20,12 @@ impl CloudAccountService {
         Ok(models)
     }
 
+    /// The paper worker explicitly requests 8K, capped by legacy gateways.
+    pub fn paper_output_limit(model: &CloudAccountModel) -> u64 {
+        const WORKER_OUTPUT: u64 = 8192;
+        model.max_output_tokens.unwrap_or(WORKER_OUTPUT).min(WORKER_OUTPUT)
+    }
+
     /// Models and limits are selected by Core from paper_models, never by the worker.
     pub async fn paper_text(
         &self,
@@ -33,14 +39,14 @@ impl CloudAccountService {
             || prompt.trim().is_empty()
             || prompt.len() > 256 * 1024
             || model.selection_unavailable_reason.is_some()
-            || model.max_output_tokens == 0
+            || model.max_output_tokens == Some(0)
         {
             return Err(Error::Input);
         }
         let grant = self.media_grant(owner, binding).await?;
         self.authorize_model(owner, &grant.provider_id, &model.model_id, &model.protocol)
             .await?;
-        let limit = model.max_output_tokens.min(8192);
+        let limit = Self::paper_output_limit(model);
         let (path, body) = match model.protocol.as_str() {
             "ChatCompletions" => (
                 "v1/chat/completions",

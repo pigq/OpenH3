@@ -11,6 +11,18 @@ pub(crate) fn gateway_request_id(value: &str) -> bool {
 pub(crate) const MANAGED_REJECTION: &str = "Managed provider request failed, request ID ";
 const MANAGED_STREAM: &str = "Managed provider stream failed stage=";
 
+/// Only classify an explicit machine code, never a generic rejection or free-form message.
+pub(crate) fn managed_context_limit(body: &Value) -> bool {
+    let body = body.get("response").unwrap_or(body);
+    let detail = body.get("error").unwrap_or(body);
+    ["code", "type"].into_iter().any(|key| {
+        matches!(
+            detail[key].as_str(),
+            Some("context_length_exceeded" | "upstream_context_limit")
+        )
+    })
+}
+
 /// The engine carries stream errors as strings. Only these locally generated
 /// fields can be forwarded through the second managed redaction boundary.
 #[derive(Debug, Eq, PartialEq)]
@@ -21,6 +33,18 @@ pub struct ManagedStreamFailure {
 }
 
 impl ManagedStreamFailure {
+    /// Preserve the managed error classification after a terminal MaxTokens
+    /// event, when the engine has already saved the visible partial response.
+    pub fn output_limit() -> String {
+        Self {
+            stage: "streaming",
+            kind: "output_limit",
+            request_id: None,
+        }
+        .into_provider_error()
+        .to_string()
+    }
+
     pub(crate) fn into_provider_error(self) -> ProviderError {
         let mut detail = format!("{MANAGED_STREAM}{} kind={}", self.stage, self.kind);
         if let Some(id) = self.request_id {
@@ -46,6 +70,8 @@ impl ManagedStreamFailure {
                 "timeout",
                 "cancelled",
                 "invalid",
+                "context_limit",
+                "output_limit",
                 "rate_limited",
                 "gateway",
             ]
@@ -87,6 +113,7 @@ impl ProviderError {
     pub fn managed_request_id(&self) -> Option<&str> {
         let detail = match self {
             Self::Api { message, .. }
+            | Self::PromptTooLong(message)
             | Self::Connection(message)
             | Self::RateLimited {
                 body: Some(message), ..

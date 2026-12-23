@@ -29,6 +29,7 @@ fn acp_backend_from_build_options(options: &BuildTaskOptions) -> Option<&str> {
 }
 
 pub(crate) struct TurnStartInput {
+    pub interactive: bool,
     pub user_id: String,
     pub conversation: ConversationRow,
     /// User message content, already resolved to the inlined `[[AION_FILES]]`
@@ -66,6 +67,7 @@ pub(crate) struct ConversationTurnOrchestrator {
 }
 
 struct TurnAttemptInput {
+    interactive: bool,
     conv_id: String,
     turn_id: String,
     user_id: String,
@@ -435,6 +437,7 @@ impl ConversationTurnOrchestrator {
             // the same card counting up — so these totals span the attempts.
             .with_superseding_tip_totals(input.superseding_tips.clone());
 
+            let prepared = prepared.with_user_questions(input.interactive);
             let send_agent = agent.clone();
             let conv_id_send = input.conv_id.clone();
             let turn_id_for_send = input.turn_id.clone();
@@ -565,6 +568,7 @@ impl ConversationTurnOrchestrator {
             let attempt_number = if replayed { 2 } else { 1 };
             let attempt_result = match self
                 .run_attempt(TurnAttemptInput {
+                    interactive: input.interactive,
                     conv_id: conv_id.clone(),
                     turn_id: turn_id.clone(),
                     user_id: input.user_id.clone(),

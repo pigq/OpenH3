@@ -90,13 +90,8 @@ fn checked_selection(selected: openh3_api_types::CloudAccountModel) -> Result<Ma
         video_input: mode == OpenAiApiMode::Responses && selected.input_capabilities.iter().any(|v| v == "video"),
         supports_reasoning_effort: mode != OpenAiApiMode::ChatCompletions
             || selected.compatibility_version != "native-default-v1",
-        context_limit: Some(
-            selected
-                .context_limit
-                .try_into()
-                .map_err(|_| account_error(CloudAccountError::ModelCapabilityUnsupported))?,
-        ),
-        max_output_tokens: Some(selected.max_output_tokens),
+        context_limit: selected.context_limit,
+        max_output_tokens: selected.max_output_tokens,
     })
 }
 
@@ -117,11 +112,21 @@ impl ManagedCredentialResolver for AccountCredentials {
             OpenAiApiMode::ChatCompletions => "ChatCompletions",
             OpenAiApiMode::Responses => "Responses",
         };
-        let (caps, permit) = self
+        let (pinned, permit) = self
             .0
             .reserve_pinned_model(owner, provider, model, protocol)
             .await
             .map_err(selection_error)?;
+        // A retry reuses a projected request. A newly imposed or reduced
+        // gateway limit needs a fresh user turn, not a replay of that body.
+        let tightened =
+            |current: Option<u64>, previous: Option<u64>| current.is_some_and(|n| previous.is_none_or(|old| n < old));
+        if tightened(pinned.context_limit, selection.context_limit)
+            || tightened(pinned.max_output_tokens, selection.max_output_tokens)
+        {
+            return Err(account_error(CloudAccountError::ModelCapabilityUnsupported));
+        }
+        let caps = pinned.capabilities;
         if caps.supports_tools != selection.supports_tools {
             return Err(openh3_ai_agent::managed::tool_capability_error());
         }

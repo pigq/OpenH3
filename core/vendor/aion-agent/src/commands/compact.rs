@@ -39,7 +39,7 @@ impl SlashCommand for CompactCommand {
         {
             Ok(result) => {
                 let msgs_summarized = result.messages_summarized;
-                *ctx.messages = result.messages;
+                ctx.messages.splice(..msgs_summarized, result.messages);
 
                 if let Some(boundary) = ctx.messages.first_mut() {
                     for block in &mut boundary.content {
@@ -68,6 +68,7 @@ impl SlashCommand for CompactCommand {
                 ctx.context_state.record_compact();
                 return Ok(CommandResult::ContextChanged);
             }
+            Err(e) if ctx.provider.is_managed() => return Err(e.into_managed_error().into()),
             Err(e) => {
                 ctx.output.emit_error(&format!("Compact failed: {}", e));
             }

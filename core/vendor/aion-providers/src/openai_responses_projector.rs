@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use crate::openai_messages::generate_call_id;
 use crate::openai_responses::PROVIDER_ITEM_OWNER;
-use crate::projector::{ProjectionError, ResolvedToolWireShape, WireProvider, preflight_projected_body, project_tools};
+use crate::projector::{
+    ProjectionError, ResolvedToolWireShape, WireProvider, openai_max_tokens, preflight_projected_body, project_tools,
+};
 
 pub(crate) struct OpenAiResponsesProjector;
 
@@ -22,10 +24,6 @@ impl OpenAiResponsesProjector {
         input: Vec<Value>,
         managed_account: bool,
     ) -> Result<Value, ProjectionError> {
-        let max_tokens = request
-            .max_tokens
-            .or_else(|| compat.default_max_tokens_for_model(&request.model));
-
         let mut body = json!({
             "model": request.model,
             "instructions": request.system,
@@ -35,7 +33,7 @@ impl OpenAiResponsesProjector {
         });
         body["input"] = Value::Array(input);
 
-        if let Some(max_tokens) = max_tokens {
+        if let Some(max_tokens) = openai_max_tokens(request, compat, managed_account) {
             body["max_output_tokens"] = json!(max_tokens);
         }
 

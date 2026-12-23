@@ -1558,6 +1558,8 @@
     "inputs": "ورودی",
     "contextLimit": "زمینه · سقف",
     "outputLimit": "خروجی · سقف",
+    "contextAndOutput": "زمینه و خروجی",
+    "managedPerModel": "مدیریت خودکار بر اساس مدل",
     "billing_source": "منبع تأمین",
     "billing_preference": "صورتحساب · اولویت",
     "subscription_id": "اشتراک · شناسه",

@@ -226,6 +226,15 @@ pub struct PreparedAgentTurn {
 }
 
 impl PreparedAgentTurn {
+    /// Only the interactive conversation route has a human answer channel.
+    /// Headless jobs sharing the same engine must never wait for a card.
+    pub fn with_user_questions(mut self, interactive: bool) -> Self {
+        if let Some(turn) = &mut self.managed {
+            turn.interactive = interactive;
+        }
+        self
+    }
+
     pub fn is_managed(&self) -> bool {
         self.managed.is_some()
     }
@@ -448,11 +457,10 @@ impl AgentInstance {
         answers: Option<Vec<openh3_api_types::AskQuestionAnswer>>,
     ) -> Result<(), AgentError> {
         match self {
-            // Only the direct-CLI session path has a question channel today
-            // (claude AskUserQuestion); ACP/aionrs have none to answer on.
-            Self::Acp(_) | Self::Aionrs(_) => Err(AgentError::BadRequest(
+            Self::Acp(_) => Err(AgentError::BadRequest(
                 "answer_ask is not supported by this agent".into(),
             )),
+            Self::Aionrs(m) => m.answer_ask(request_id, answers),
             Self::Session(m) => m.answer_ask(request_id, answers),
             #[cfg(any(test, feature = "test-support"))]
             Self::Mock(m) => m.answer_ask(request_id, answers),

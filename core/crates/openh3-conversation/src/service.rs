@@ -4178,6 +4178,7 @@ impl ConversationService {
         let user_msg_id_ret = user_msg_id.clone();
         let recovery_user_message_id = recovery_context.as_ref().map(|_| user_msg_id.clone());
         ConversationTurnOrchestrator::new(self.clone(), Arc::clone(task_manager)).spawn_user_turn(TurnStartInput {
+            interactive: true,
             user_id: user_id.to_owned(),
             conversation: row,
             raw_command_input: (req.files.is_empty() && req.sessions.is_empty() && resolved.files.is_empty())
@@ -4316,6 +4317,7 @@ impl ConversationService {
         let conversation_id = request.conversation_id.clone();
         let result = ConversationTurnOrchestrator::new(self.clone(), self.task_manager.clone())
             .run_user_turn(TurnStartInput {
+                interactive: false,
                 user_id: request.user_id.clone(),
                 conversation: row,
                 content: request.content,

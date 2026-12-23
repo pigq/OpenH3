@@ -1560,6 +1560,8 @@
     "inputs": "入力",
     "contextLimit": "コンテキスト · 上限",
     "outputLimit": "出力 · 上限",
+    "contextAndOutput": "コンテキストと出力",
+    "managedPerModel": "モデルに応じて自動管理",
     "billing_source": "課金元",
     "billing_preference": "課金 · 優先設定",
     "subscription_id": "サブスクリプション · ID",

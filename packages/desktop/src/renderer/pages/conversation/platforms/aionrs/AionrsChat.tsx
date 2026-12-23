@@ -25,6 +25,7 @@ import HOC from '@renderer/utils/ui/HOC';
 import React, { useMemo } from 'react';
 import type { TeamSendBoxRuntime } from '@/renderer/pages/team/components/teamSendRuntime';
 import AionrsSendBox from './AionrsSendBox';
+import { ManagedQuestionsContext } from './managedQuestions';
 import type { AionrsModelSelection } from './useAionrsModelSelection';
 import { useManagedTurnRecovery } from './useManagedTurnRecovery';
 
@@ -62,7 +63,7 @@ const AionrsChat: React.FC<{
   forkCapability,
 }) => {
   useMessageLstCache(conversation_id);
-  usePendingConfirmationsRecovery(conversation_id);
+  const questions = usePendingConfirmationsRecovery(conversation_id, 'aionrs');
   usePlanRecovery(conversation_id);
   const recovery = useManagedTurnRecovery(
     conversation_id,
@@ -97,30 +98,32 @@ const AionrsChat: React.FC<{
 
   return (
     <ConversationProvider value={conversationValue}>
-      <ConversationArtifactProvider conversation_id={conversation_id}>
-        <div className={`${CHAT_SURFACE_CONTAINER_CLASS} flex-1 flex flex-col px-20px min-h-0`}>
-          <FlexFullContainer>
-            <MessageList
-              className='flex-1'
-              emptySlot={emptySlot}
-              managedRecovery={recovery.recovery}
-              supersededTipIds={recovery.supersededTipIds}
+      <ManagedQuestionsContext.Provider value={questions}>
+        <ConversationArtifactProvider conversation_id={conversation_id}>
+          <div className={`${CHAT_SURFACE_CONTAINER_CLASS} flex-1 flex flex-col px-20px min-h-0`}>
+            <FlexFullContainer>
+              <MessageList
+                className='flex-1'
+                emptySlot={emptySlot}
+                managedRecovery={recovery.recovery}
+                supersededTipIds={recovery.supersededTipIds}
+              />
+            </FlexFullContainer>
+            <WorkProgressBridge conversationId={conversation_id} />
+            <AionrsSendBox
+              conversation_id={conversation_id}
+              modelSelection={modelSelection}
+              session_mode={session_mode}
+              agent_name={agent_name}
+              teamSendMessage={teamSendMessage}
+              teamRuntime={teamRuntime}
+              onSendAccepted={recovery.setAcceptedSend}
+              recoveryDraft={recovery.draft}
+              progressRecovery={recovery.recovery}
             />
-          </FlexFullContainer>
-          <WorkProgressBridge conversationId={conversation_id} />
-          <AionrsSendBox
-            conversation_id={conversation_id}
-            modelSelection={modelSelection}
-            session_mode={session_mode}
-            agent_name={agent_name}
-            teamSendMessage={teamSendMessage}
-            teamRuntime={teamRuntime}
-            onSendAccepted={recovery.setAcceptedSend}
-            recoveryDraft={recovery.draft}
-            progressRecovery={recovery.recovery}
-          />
-        </div>
-      </ConversationArtifactProvider>
+          </div>
+        </ConversationArtifactProvider>
+      </ManagedQuestionsContext.Provider>
     </ConversationProvider>
   );
 };

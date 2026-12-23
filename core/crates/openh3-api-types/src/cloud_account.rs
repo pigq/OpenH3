@@ -318,8 +318,11 @@ pub struct CloudAccountModel {
     pub protocol: String,
     pub input_capabilities: Vec<String>,
     pub supports_tools: bool,
-    pub context_limit: i64,
-    pub max_output_tokens: u64,
+    /// Both limits are absent when this catalog negotiated client-side budgeting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
     pub compatibility_version: String,
     pub evidence: String,
     pub quotes: Vec<CloudAccountPriceQuote>,

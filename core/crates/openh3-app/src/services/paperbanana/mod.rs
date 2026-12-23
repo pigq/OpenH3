@@ -30,6 +30,12 @@ mod tests;
 type Result<T> = std::result::Result<T, &'static str>;
 const OWNER: &str = "system_default_user";
 const TEXT: &str = "gpt-6.1-sol";
+
+// The worker subtracts its explicit output budget from this planning window.
+fn paper_context(model: &CloudAccountModel) -> u64 {
+    let output = CloudAccountService::paper_output_limit(model);
+    openh3_ai_agent::managed::input_budget(&model.model_id, model.context_limit, output) + output
+}
 const IMAGE: &str = "nano-banana-2";
 const REQUOTE: &str = "PAPERBANANA_QUOTE_EXPIRED_OR_USED";
 const SCOPE: &str = "PAPERBANANA_DESKTOP_ASSISTANT_REQUIRED";
@@ -314,7 +320,7 @@ impl Session {
             "text_models":texts.iter().map(|m| &m.model_id).collect::<Vec<_>>(),
             "image_models":images.iter().map(|m| json!({"id":m.model_id, "price":m.price, "modes":m.modes})).collect::<Vec<_>>(),
             "max_text_calls":text_calls, "max_image_calls":image_calls,
-            "text":text.map(|m| json!({"id":m.model_id, "quotes":m.quotes, "context":m.context_limit, "max_output":m.max_output_tokens.min(8192)})),
+            "text":text.map(|m| json!({"id":m.model_id, "quotes":m.quotes, "context":paper_context(m), "max_output":CloudAccountService::paper_output_limit(m)})),
             "image":image.map(|m| json!({"id":m.model_id, "price":m.price, "sizes":m.sizes, "ratios":m.ratios})),
             "estimate_only":true,
         });

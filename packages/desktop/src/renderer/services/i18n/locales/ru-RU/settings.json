@@ -1572,6 +1572,8 @@
     "inputs": "Ввод",
     "contextLimit": "Контекст · Лимит",
     "outputLimit": "Вывод · Лимит",
+    "contextAndOutput": "Контекст и вывод",
+    "managedPerModel": "Автоматически по модели",
     "billing_source": "Источник средств",
     "billing_preference": "Оплата · Приоритет",
     "subscription_id": "Подписка · ID",

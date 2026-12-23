@@ -178,6 +178,10 @@
         "title": "Délai d’attente dépassé",
         "body": "OpenH3 n’attend plus de réponse. Vérifiez les résultats avant d’envoyer une nouvelle requête."
       },
+      "output_limit": {
+        "title": "Limite de sortie du modèle atteinte",
+        "body": "La réponse peut être incomplète. Vérifiez le texte reçu et les résultats des outils, puis demandez au modèle de continuer si nécessaire."
+      },
       "invalid": {
         "title": "Requête ou réponse non valide",
         "body": "OpenH3 n’a pas pu traiter la requête ou la réponse. Si le problème se reproduit, copiez le diagnostic et contactez l’assistance."

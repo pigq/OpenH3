@@ -110,8 +110,10 @@ async function handleAccountRoute(
         token: String(req.headers['x-openh3-runtime-token'] ?? ''),
       },
       input.submissionId,
-      input.refresh
+      input.refresh,
+      () => res.destroyed
     );
+    if (res.destroyed) return true;
     if (job) json(res, 200, job);
     else res.writeHead(204).end();
     return true;

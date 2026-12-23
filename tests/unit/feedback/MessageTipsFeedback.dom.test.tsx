@@ -220,6 +220,22 @@ describe('Managed text error diagnostics', () => {
     expect(document.body).not.toHaveTextContent('private');
   });
 
+  it('distinguishes a managed output limit from a long prompt and does not offer replay', () => {
+    const message = failure(JSON.stringify({ ...detail, reason: 'output_limit' }));
+    message.content.error!.code = 'USER_LLM_PROVIDER_CONTEXT_TOO_LARGE';
+    render(
+      <MessageTips
+        message={message}
+        recoveryAction={{ kind: 'resend', onClick: vi.fn(), disabled: false, loading: false }}
+      />
+    );
+    expect(screen.getByText('Model output limit reached')).toBeVisible();
+    expect(screen.getByText(/ask the model to continue/i)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    const snapshot = projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 });
+    expect(workProgressFailureReason(snapshot, resolveConversationKey as TFunction)).toBe('Model output limit reached');
+  });
+
   it('keeps unknown metadata empty and offers account recovery on a verified sign-in failure', async () => {
     const user = userEvent.setup();
     const data = {

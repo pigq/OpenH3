@@ -156,7 +156,7 @@ impl Session {
             send(
                 &mut input,
                 json!({"content":content,"caption":caption,"max_refs":quote.max_refs(),
-                "context":quote.text.context_limit,"max_output":quote.text.max_output_tokens.min(8192)}),
+                "context":paper_context(&quote.text),"max_output":CloudAccountService::paper_output_limit(&quote.text)}),
             )
             .await?;
             loop {

@@ -103,6 +103,7 @@
   "askDecline": "Не відповідати",
   "askAnswered": "Відповіли",
   "askDeclined": "Пропущено",
+  "askInterrupted": "Запитання збережено. Ви можете відповісти на нього в чаті.",
   "askOther": "Інше",
   "askOtherPlaceholder": "Введіть свою відповідь",
   "requestDetails": "Деталі запиту:",

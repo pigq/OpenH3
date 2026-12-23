@@ -46,6 +46,7 @@ use crate::types::{AionrsResolvedConfig, SendMessageData};
 use super::capabilities::{CapabilityProvider, SessionCapabilities};
 use super::content::build_content_blocks;
 use super::error::{aionrs_engine_error_to_send_error, aionrs_runtime_error_summary, managed_send_error};
+use super::questions::Questions;
 
 fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     let mut config =
@@ -127,6 +128,7 @@ fn build_aionrs_final_input_dump_value(
 /// Hold the same lock and cancellation registration across that gap.
 pub(crate) struct ManagedTurn {
     pub(crate) turn_id: String,
+    pub(crate) interactive: bool,
     dispatch: Option<Arc<crate::managed::FirstDispatch>>,
     engine: Option<OwnedMutexGuard<AgentEngine>>,
     cancel: Pin<Box<OwnedNotified>>,
@@ -162,6 +164,7 @@ pub struct AionrsAgentManager {
     mcp_statuses: Vec<ConversationMcpRuntimeStatus>,
     approval_manager: Arc<ToolApprovalManager>,
     permission_sink: Arc<BackendProtocolSink>,
+    questions: Option<Arc<Questions>>,
     final_input_dump: Option<AionrsFinalInputDumpContext>,
     /// Signalled by `cancel()` to abort an in-flight `engine.run()` via
     /// `tokio::select!` in `send_message()`.
@@ -243,6 +246,7 @@ impl AionrsAgentManager {
         };
         Ok(Some(ManagedTurn {
             turn_id: turn_id.into(),
+            interactive: false,
             dispatch,
             engine,
             cancel,
@@ -372,6 +376,11 @@ impl AionrsAgentManager {
         };
 
         let mut config = resolve_aionui_config(&cli_args)?;
+        if managed_provider.is_some() {
+            // Asking cannot approve another tool. Never require an additional
+            // permission card merely to show a question.
+            config.tools.allow_list.push(Questions::NAME.to_owned());
+        }
 
         // Backend-specific overrides
         config.bedrock = config_extra.bedrock_config;
@@ -446,9 +455,17 @@ impl AionrsAgentManager {
             .collect();
 
         let mut engine = result.engine;
-        if let Some(provider) = &managed_provider {
+        let questions = if let Some(provider) = &managed_provider {
+            if engine.registry_mut().get(Questions::NAME).is_some() {
+                return Err(AgentError::internal("AskUser tool name conflict"));
+            }
+            let questions = Questions::new(conversation_id.clone(), runtime.event_sender());
+            engine.registry_mut().register(questions.tool());
             provider.engine_selection(provider.selected()).apply(&mut engine);
-        }
+            Some(questions)
+        } else {
+            None
+        };
         if engine.registry_mut().get(ReadDocument::NAME).is_some() {
             return Err(AgentError::internal("ReadDocument tool name conflict"));
         }
@@ -555,6 +572,7 @@ impl AionrsAgentManager {
             mcp_statuses,
             approval_manager,
             permission_sink,
+            questions,
             final_input_dump,
             cancel_notify: Arc::new(Notify::new()),
             turn_finished_notify: Arc::new(Notify::new()),
@@ -563,6 +581,9 @@ impl AionrsAgentManager {
 
     fn request_stop(&self, reason: Option<AgentKillReason>, operation: &'static str) -> bool {
         let was_running = self.runtime.status() == Some(ConversationStatus::Running);
+        if let Some(questions) = &self.questions {
+            questions.cancel_pending();
+        }
         if let Some(provider) = &self.managed_provider {
             provider.take_dispatch();
         }
@@ -725,6 +746,10 @@ impl AionrsAgentManager {
         self.runtime.bump_activity();
         // Register before publishing Running. notify_waiters wakes this turn
         // even while it is queued on the engine, without a permit for the next.
+        let questions = self
+            .questions
+            .as_ref()
+            .filter(|_| prepared.as_ref().is_some_and(|turn| turn.interactive));
         let (mut engine, cancelled, dispatch) = match prepared {
             Some(turn) if turn.cancelled() => {
                 self.runtime.reset_for_new_turn(ConversationStatus::Running);
@@ -787,6 +812,8 @@ impl AionrsAgentManager {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = attachments;
                 engine.set_next_turn_id(Some(turn_anchor));
+                let _question_turn = questions.map(|q| q.start_turn());
+                engine.set_user_input(questions.map(|q| q.clone() as Arc<dyn aion_agent::engine::UserInput>));
                 engine.run_with_blocks_and_command_input(
                     content_blocks,
                     &data.msg_id,
@@ -799,6 +826,21 @@ impl AionrsAgentManager {
         let elapsed_ms = now_ms() - started_at;
         self.runtime.bump_activity();
 
+        if let Some(engine) = &mut engine
+            && self.managed_provider.is_some()
+        {
+            engine.set_user_input(None);
+            // Report occupancy even when the last response was cut short.
+            // Cumulative provider usage is accounted for separately.
+            if result.is_ok() {
+                let status = engine.context_status();
+                self.runtime.emit(AgentStreamEvent::AcpContextUsage(serde_json::json!({
+                    "used": status.context_usage,
+                    "size": status.context_window,
+                    "model_id": status.model,
+                })));
+            }
+        }
         let send_result = match result {
             Ok(Ok(result)) => {
                 let local_completion = result.turns == 0;
@@ -909,11 +951,29 @@ fn map_mcp_status(status: McpServerStatus) -> ConversationMcpRuntimeStatus {
 /// matches in the routes + services.
 impl AionrsAgentManager {
     pub async fn confirm_and_wait(&self, msg_id: &str, call_id: &str, data: Value) -> Result<(), AgentError> {
+        if self.questions.as_ref().is_some_and(|q| q.is_pending(call_id)) {
+            return Err(AgentError::bad_request("Answer questions through the question channel"));
+        }
         self.permission_sink.confirm(msg_id, call_id, &data).await
     }
 
+    pub(crate) fn answer_ask(
+        &self,
+        request_id: &str,
+        answers: Option<Vec<openh3_api_types::AskQuestionAnswer>>,
+    ) -> Result<(), AgentError> {
+        self.questions
+            .as_ref()
+            .ok_or_else(|| AgentError::bad_request("answer_ask is not supported by this agent"))?
+            .answer_ask(request_id, answers)
+    }
+
     pub fn get_confirmations(&self) -> Vec<Confirmation> {
-        self.permission_sink.confirmations()
+        let mut cards = self.permission_sink.confirmations();
+        if let Some(questions) = &self.questions {
+            cards.extend(questions.confirmations());
+        }
+        cards
     }
 
     pub fn check_approval(&self, action: &str, command_type: Option<&str>) -> bool {

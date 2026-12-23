@@ -11,7 +11,9 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::bedrock::BedrockTransportState;
-use crate::error::{MANAGED_REJECTION, ProviderError, gateway_request_id, provider_error_from_json_body};
+use crate::error::{
+    MANAGED_REJECTION, ProviderError, gateway_request_id, managed_context_limit, provider_error_from_json_body,
+};
 use crate::openai_responses_projector::OpenAiResponsesProjector;
 use crate::projector::{
     AnthropicWireProjector, OpenAiProjector, ResolvedToolWireShape, WireParams, WireProvider,
@@ -392,7 +394,7 @@ async fn send_projected_json_request(
 
     if is_json_response(&response) {
         let http_status = status.as_u16();
-        return inspect_success_json_response(response, http_status).await;
+        return inspect_success_json_response(response, http_status, false).await;
     }
 
     Ok(response)
@@ -428,19 +430,16 @@ enum ResponseRepair {
 }
 
 /// Parse retained bytes only after rejection, leaving successful requests untouched.
-async fn repair_response_request(
+fn repair_response_request(
     next: reqwest::RequestBuilder,
-    response: reqwest::Response,
+    error: &Value,
     prior_repair: Option<ResponseRepair>,
 ) -> Option<(reqwest::RequestBuilder, ResponseRepair)> {
     let (client, request) = next.build_split();
     let request = request.ok()?;
-    if !request.url().path().ends_with("/v1/responses") || !is_json_response(&response) {
+    if !request.url().path().ends_with("/v1/responses") {
         return None;
     }
-    let error = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
-        .await
-        .ok()??;
     let repair = match error.pointer("/error/code")?.as_str()? {
         "unsupported_parameter" if error.pointer("/error/param")?.as_str()? == "include" => ResponseRepair::OmitInclude,
         "invalid_encrypted_content" => ResponseRepair::RemoveEncryptedReasoning,
@@ -542,7 +541,7 @@ async fn send_managed_request_with_retry(
                     if !is_json_response(&response) {
                         return Ok(response);
                     }
-                    match inspect_success_json_response(response, status).await {
+                    match inspect_success_json_response(response, status, true).await {
                         Ok(response) => return Ok(response),
                         Err(error) => (error, retry_after, false),
                     }
@@ -552,12 +551,17 @@ async fn send_managed_request_with_retry(
                             .headers()
                             .get("x-openh3-failover")
                             .is_some_and(|value| value == "exhausted");
-                    if status == 400 {
+                    if matches!(status, 400 | 413 | 422) && is_json_response(&response) {
+                        let body = read_managed_error_body(response).await;
+                        let context_limit = body.as_ref().is_some_and(managed_context_limit);
                         // Only repair before a stream is exposed. Charge every corrected
                         // request to the same finite budget as 429 and transient errors.
-                        if !retried_gateway_exhaustion
+                        if status == 400
+                            && !context_limit
+                            && !retried_gateway_exhaustion
+                            && let Some(error) = body
                             && let Some(next) = next_builder
-                            && let Some((rebuilt, repair)) = repair_response_request(next, response, prior_repair).await
+                            && let Some((rebuilt, repair)) = repair_response_request(next, &error, prior_repair)
                             && let Some(delay) = retries.next_delay(retry_after)
                         {
                             tracing::info!(
@@ -576,21 +580,20 @@ async fn send_managed_request_with_retry(
                         }
                         tracing::warn!(
                             gateway_request_id = request_id.as_deref(),
-                            "managed model request rejected (HTTP 400)"
-                        );
-                        return Err(Gateway(ProviderError::Api {
                             status,
-                            message: request_id
-                                .map(|id| format!("{MANAGED_REJECTION}{id}"))
-                                .unwrap_or_default(),
+                            "managed model request rejected"
+                        );
+                        let message = request_id
+                            .map(|id| format!("{MANAGED_REJECTION}{id}"))
+                            .unwrap_or_default();
+                        return Err(Gateway(if context_limit {
+                            ProviderError::PromptTooLong(message)
+                        } else {
+                            ProviderError::Api { status, message }
                         }));
-                    }
-                    if status == 402 {
+                    } else if status == 402 {
                         // Only this exact HTTP/code pair is native account evidence.
-                        let body = tokio::time::timeout(Duration::from_secs(1), read_managed_error_body(response))
-                            .await
-                            .ok()
-                            .flatten();
+                        let body = read_managed_error_body(response).await;
                         if body.is_some_and(|body| {
                             body.pointer("/error/code").and_then(Value::as_str) == Some("native_insufficient_balance")
                         }) {
@@ -610,7 +613,9 @@ async fn send_managed_request_with_retry(
         // Never accept correlation or account error text from an upstream body.
         let diagnostic = request_id.map(|id| format!("{MANAGED_REJECTION}{id}"));
         match &mut failure {
-            ProviderError::Api { message, .. } => *message = diagnostic.unwrap_or_default(),
+            ProviderError::Api { message, .. } | ProviderError::PromptTooLong(message) => {
+                *message = diagnostic.unwrap_or_default()
+            }
             ProviderError::RateLimited { body, .. } => *body = diagnostic,
             ProviderError::Http(_) if diagnostic.is_some() => {
                 return Err(Gateway(ProviderError::Connection(diagnostic.unwrap_or_default())));
@@ -660,7 +665,20 @@ async fn send_managed_request_with_retry(
     }
 }
 
-async fn read_managed_error_body(mut response: reqwest::Response) -> Option<Value> {
+async fn read_managed_error_body(response: reqwest::Response) -> Option<Value> {
+    tokio::time::timeout(Duration::from_secs(1), read_bounded_json(response))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn read_bounded_json(mut response: reqwest::Response) -> Option<Value> {
+    if response
+        .content_length()
+        .is_some_and(|bytes| bytes > MAX_JSON_ERROR_INSPECTION_BYTES as u64)
+    {
+        return None;
+    }
     let mut bytes = Vec::new();
     loop {
         match response.chunk().await {
@@ -689,6 +707,7 @@ fn is_json_response(response: &reqwest::Response) -> bool {
 async fn inspect_success_json_response(
     response: reqwest::Response,
     http_status: u16,
+    managed: bool,
 ) -> Result<reqwest::Response, ProviderError> {
     let status = response.status();
     let version = response.version();
@@ -715,16 +734,19 @@ async fn inspect_success_json_response(
         body_bytes.extend_from_slice(&chunk);
     }
 
-    if let Ok(body) = serde_json::from_slice::<Value>(&body_bytes)
-        && let Some(error) = provider_error_from_json_body(&body, &body_bytes)
-    {
-        let provider_status = provider_error_status(&error);
-        tracing::warn!(
-            http_status,
-            provider_status,
-            "provider returned a JSON error with a successful HTTP status"
-        );
-        return Err(error);
+    if let Ok(body) = serde_json::from_slice::<Value>(&body_bytes) {
+        if managed && managed_context_limit(&body) {
+            return Err(ProviderError::PromptTooLong(String::new()));
+        }
+        if let Some(error) = provider_error_from_json_body(&body, &body_bytes) {
+            let provider_status = provider_error_status(&error);
+            tracing::warn!(
+                http_status,
+                provider_status,
+                "provider returned a JSON error with a successful HTTP status"
+            );
+            return Err(error);
+        }
     }
 
     rebuild_response(status, version, headers, url, body_bytes)

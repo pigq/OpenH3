@@ -156,8 +156,14 @@ export function PriceDetails({ model }: { model: CatalogEntry }) {
             </span>
           )}
           <Field name='tools'>{t(`settings.cloudAccount.${model.supports_tools ? 'yes' : 'no'}`)}</Field>
-          <Field name='contextLimit'>{formatNumber(model.context_limit, i18n?.language)}</Field>
-          <Field name='outputLimit'>{formatNumber(model.max_output_tokens, i18n?.language)}</Field>
+          {model.context_limit === undefined ? (
+            <Field name='contextAndOutput'>{t('settings.cloudAccount.managedPerModel')}</Field>
+          ) : (
+            <>
+              <Field name='contextLimit'>{formatNumber(model.context_limit, i18n?.language)}</Field>
+              <Field name='outputLimit'>{formatNumber(model.max_output_tokens, i18n?.language)}</Field>
+            </>
+          )}
           <Field name='protocol'>{model.protocol}</Field>
           <Field name='version'>{model.compatibility_version}</Field>
           {model.quotes.length === 0 && <span>{t('settings.cloudAccount.noPrice')}</span>}

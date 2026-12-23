@@ -656,6 +656,29 @@ it('requires deliberate revoke and purpose-bound proof; cancellation clears proo
   expect(screen.queryByDisplayValue('transient')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'settings.cloudAccount.confirmRevoke' })).not.toBeInTheDocument();
 });
+it('replaces legacy token limits when the open model details refresh to client management', async () => {
+  await mount();
+  await screen.findByText('Alice');
+  selectTab('officialCatalog');
+  fireEvent.click((await screen.findAllByText('Duplicate'))[0]);
+  expect(await screen.findByText('4,000')).toBeVisible();
+  expect(screen.getByText('100')).toBeVisible();
+
+  const { context_limit: _context, max_output_tokens: _output, ...model } = catalogModel;
+  f.request.mockImplementation(async (r) =>
+    r.operation === 'models'
+      ? {
+          success: true,
+          data: { status: 'available', quote_semantics: 'observed_rules_not_frozen_final_charge', models: [model] },
+        }
+      : response(r)
+  );
+  await click('refreshCatalog');
+  expect(await screen.findByText('settings.cloudAccount.managedPerModel')).toBeVisible();
+  expect(screen.queryByText('4,000')).toBeNull();
+  expect(screen.queryByText('100')).toBeNull();
+  expect(screen.getByText('0.012345')).toBeInTheDocument();
+});
 it('explains ambiguous protocol catalog without offering a callable selection', async () => {
   await mount();
   await screen.findByText('Alice');

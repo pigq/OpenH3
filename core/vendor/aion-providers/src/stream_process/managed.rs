@@ -9,7 +9,7 @@ use tokio::time::{Instant, timeout_at};
 use super::frames::Frames;
 use super::responses::{Responses, is_call, is_tool_event};
 use super::{StreamDecoder, StreamOutcome, failed_stream_outcome};
-use crate::error::{ManagedStreamFailure, json_http_status_code};
+use crate::error::{ManagedStreamFailure, json_http_status_code, managed_context_limit};
 use crate::framing::{Frame, FrameKind};
 use crate::openai;
 use crate::stream_resume::OpenAiStreamBody;
@@ -124,14 +124,14 @@ async fn consume(
 
 impl Progress {
     async fn complete(&mut self, tx: &mpsc::Sender<LlmEvent>, done: LlmEvent) -> Result<(), &'static str> {
-        let expects_tools = matches!(
-            done,
-            LlmEvent::Done {
-                stop_reason: StopReason::ToolUse,
-                ..
-            }
-        );
-        if expects_tools == self.tools.is_empty() || (!self.text && !expects_tools) {
+        let LlmEvent::Done { stop_reason, .. } = done else {
+            return Err("invalid");
+        };
+        let expects_tools = stop_reason == StopReason::ToolUse;
+        if stop_reason == StopReason::MaxTokens {
+            // Even a tool-only or reasoning-only cutoff carries terminal usage.
+            self.tools.clear();
+        } else if expects_tools == self.tools.is_empty() || (!self.text && !expects_tools) {
             return Err("invalid");
         }
         for tool in self.tools.drain(..) {
@@ -203,6 +203,9 @@ fn check_failure(json: &Value) -> Result<(), &'static str> {
         return Ok(());
     }
     let detail = error.unwrap_or(json);
+    if managed_context_limit(detail) {
+        return Err("context_limit");
+    }
     for code in [
         &detail["status"],
         &detail["code"],
