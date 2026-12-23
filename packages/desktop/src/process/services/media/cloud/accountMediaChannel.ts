@@ -77,7 +77,9 @@ export async function verifiedLoopbackFetch(
   try {
     const nonce = randomBytes(32).toString('hex');
     const proof = await new Promise<{ socket: Socket; signature: Buffer }>((resolve, reject) => {
-      const req = http.get({ ...options, path: challengePath + nonce, signal: AbortSignal.timeout(5000) }, (res) => {
+      const timeout = AbortSignal.timeout(5000);
+      const challengeSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const req = http.get({ ...options, path: challengePath + nonce, signal: challengeSignal }, (res) => {
         const socket = res.socket;
         let text = '';
         res.on('error', reject);
@@ -96,6 +98,7 @@ export async function verifiedLoopbackFetch(
       });
       req.on('error', reject);
     });
+    signal?.throwIfAborted();
     if (!verifyProof(nonce, proof.signature, proof.socket)) throw new Error('CLOUD_MEDIA_ENDPOINT_UNVERIFIED');
     return await new Promise<Response>((resolve, reject) => {
       const req = http.request(

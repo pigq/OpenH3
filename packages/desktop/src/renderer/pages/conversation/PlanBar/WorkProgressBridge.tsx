@@ -4,8 +4,7 @@ import type {
   ComfyOperation,
 } from '@/common/chat/document/creation/comfy';
 import { comfyApi } from '@/common/chat/document/creation/comfyApi';
-import { cloudVideoApi } from '@/common/chat/document/creation/cloudVideoApi';
-import { cloudVideoAccessLost, type CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
+import type { CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import { creationOperationIds, h3ToolJobIds } from '@/common/chat/document/creation/toolResults';
 import { h3JobApi } from '@/common/chat/document/h3JobApi';
 import type { CreationOperation } from '@/common/chat/document/creation/operation';
@@ -14,12 +13,30 @@ import { useConversationRuntimeView } from '@/renderer/pages/conversation/runtim
 import { useCurrentConversation } from '@/renderer/pages/conversation/explorer/currentConversationStore';
 import { useOptionalCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import { useH3Jobs } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
-import { useEffect, useMemo } from 'react';
+import { useCloudVideoJob } from '@/renderer/pages/conversation/runtime/useCloudVideoJob';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr';
 import { projectWorkProgress, publishWorkProgress, workComfyIds, workCloudVideoIds } from './workProgress';
 
+type VideoObserverProps = {
+  id: string;
+  conversationId: string;
+  accountKey?: string;
+  report: (id: string, job?: CloudVideoJob | null) => void;
+};
+
+function VideoObserver({ id, conversationId, accountKey, report }: VideoObserverProps): null {
+  const { data, error } = useCloudVideoJob(id, conversationId, accountKey);
+  useEffect(() => {
+    if (!data && !error) return;
+    report(id, !error && data?.id === id && data.conversationId === conversationId ? data : null);
+    return () => report(id);
+  }, [id, conversationId, data, error, report]);
+  return null;
+}
+
 /** Mounted inside each chat's message provider; publishes to both right-panel hosts above that provider. */
-export default function WorkProgressBridge({ conversationId }: { conversationId: string }): null {
+export default function WorkProgressBridge({ conversationId }: { conversationId: string }) {
   const accountKey = useOptionalCloudAccount()?.accountKey;
   const { cache, mutate } = useSWRConfig();
   const messages = useMessageList();
@@ -67,41 +84,22 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
     ],
     [messages, creationData]
   );
-  const deniedVideoIds = useMemo(() => new Set<string>(), [conversationId, accountKey, activeConversation]);
-  const { data: cloudData } = useSWR(
-    activeConversation === conversationId && cloudIds.length
-      ? ['work.cloud-video', conversationId, cloudIds, accountKey]
-      : null,
-    async () => {
-      const jobs: CloudVideoJob[] = [];
-      const unavailable: string[] = [];
-      await Promise.all(
-        cloudIds.map(async (id) => {
-          if (deniedVideoIds.has(id)) {
-            unavailable.push(id);
-            return;
-          }
-          try {
-            const job = await cloudVideoApi.job(id, conversationId);
-            if (job.id === id && job.conversationId === conversationId) jobs.push(job);
-            else unavailable.push(id);
-          } catch (error) {
-            if (cloudVideoAccessLost(error)) deniedVideoIds.add(id);
-            unavailable.push(id);
-          }
-        })
-      );
-      return { jobs, unavailable };
+  const scope = JSON.stringify([conversationId, accountKey]);
+  const [videos, setVideos] = useState<{ scope: string; jobs: CloudVideoJob[]; unavailable: string[] }>();
+  const reportVideo = useCallback<VideoObserverProps['report']>(
+    (id, job) => {
+      setVideos((previous) => {
+        const current = previous?.scope === scope ? previous : undefined;
+        const jobs = current?.jobs.filter((item) => item.id !== id) ?? [];
+        const unavailable = current?.unavailable.filter((item) => item !== id) ?? [];
+        if (job) jobs.push(job);
+        if (job === null) unavailable.push(id);
+        return { scope, jobs, unavailable };
+      });
     },
-    {
-      refreshInterval: (data) =>
-        !data ||
-        data.unavailable.some((id) => !deniedVideoIds.has(id)) ||
-        data.jobs.some((job) => ['queued', 'running'].includes(job.status))
-          ? 2500
-          : 0,
-    }
+    [scope]
   );
+  const cloudData = videos?.scope === scope ? videos : undefined;
   const h3Ids = useMemo(
     () => [
       ...new Set([
@@ -228,5 +226,9 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
     creationData,
     cloudData,
   ]);
-  return null;
+  return activeConversation === conversationId
+    ? cloudIds.map((id) => (
+        <VideoObserver key={id} id={id} conversationId={conversationId} accountKey={accountKey} report={reportVideo} />
+      ))
+    : null;
 }

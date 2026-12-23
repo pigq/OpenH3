@@ -365,6 +365,19 @@ function videoAccessError(error: unknown) {
   };
 }
 
+function cancelledVideoObservation() {
+  return {
+    isError: true,
+    ...toolResult({
+      code: 'CLOUD_VIDEO_OBSERVATION_CANCELLED',
+      stopPolling: true,
+      automaticRetryAllowed: false,
+      instruction:
+        'Monitoring was cancelled. Stop polling. The video may still finish. Do not resubmit the generation.',
+    }),
+  };
+}
+
 function videoJobResult(job: CloudVideoJob) {
   const issue = job.readIssue;
   if (issue) {
@@ -455,8 +468,9 @@ function registerCloudVideoTools(server: McpServer) {
     'Read the original video submission by submissionId after a lost response, reconnect or restart. This read-only lookup never generates a video or uploads files. For an accepted task whose automatic reads stopped, explicitly recovering it can check the original receipt once or retry its download with the original authorization. Follow the bounded checking instructions. If no record is found or the video was not sent, stop. Monitor a returned active job with openh3_cloud_video_status. ' +
       submissionScope,
     { submissionId: z.string().uuid() },
-    async ({ submissionId }) => {
+    async ({ submissionId }, { signal }) => {
       try {
+        signal.throwIfAborted();
         if (!desktopMediaContext() || !envValue('OPENH3_CONVERSATION_ID', 'AIONUI_CONVERSATION_ID')?.trim())
           throw new Error('CLOUD_MEDIA_RUNTIME_REQUIRED');
         if (
@@ -464,10 +478,12 @@ function registerCloudVideoTools(server: McpServer) {
           !envValue('OPENH3_CREATION_REQUEST_ID', 'AIONUI_CREATION_REQUEST_ID')?.trim()
         )
           throw new Error('CLOUD_MEDIA_BINDING_REQUIRED');
-        const job = await replayAccountVideo(submissionId, true);
+        const job = await replayAccountVideo(submissionId, true, signal);
+        signal.throwIfAborted();
         if (!job) throw new Error('CLOUD_VIDEO_JOB_MISSING');
         return videoJobResult(job);
       } catch (error) {
+        if (signal.aborted) return cancelledVideoObservation();
         if (error instanceof VideoSubmissionNotice) return submissionNotice(error);
         return (
           videoAccessError(error) ?? {
@@ -579,8 +595,10 @@ function registerCloudVideoTools(server: McpServer) {
           waitMs,
           signal
         )) as CloudVideoJob;
+        signal.throwIfAborted();
         return videoJobResult(job);
       } catch (error) {
+        if (signal.aborted) return cancelledVideoObservation();
         return videoAccessError(error) ?? toolError('Cloud video query failed', error);
       }
     }

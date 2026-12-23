@@ -37,7 +37,9 @@ const mocks = vi.hoisted(() => ({
   creationOperation: vi.fn(),
   runtime: { isProcessing: false, hydrated: true, view: { pendingConfirmations: 0 } },
 }));
-vi.mock('@/common/chat/document/creation/cloudVideoApi', () => ({ cloudVideoApi: { job: mocks.cloudJob } }));
+vi.mock('@/common/chat/document/creation/cloudVideoApi', () => ({
+  cloudVideoApi: { job: mocks.cloudJob, artifactUrl: (id: string) => '/video/' + id },
+}));
 vi.mock('@/common/chat/document/h3JobApi', () => ({
   h3JobApi: {
     get: mocks.h3Get,
@@ -81,6 +83,7 @@ vi.mock('@/renderer/pages/conversation/runtime/Creation/ComfyOperationResult', (
 
 import { MessageListProvider } from '@/renderer/pages/conversation/Messages/hooks';
 import WorkProgressBridge from '@/renderer/pages/conversation/PlanBar/WorkProgressBridge';
+import CloudVideoResult from '@/renderer/pages/conversation/runtime/Creation/CloudVideoResult';
 import { resetH3JobsForTest } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
 import ConversationWorkProgress from '@/renderer/pages/conversation/PlanBar/ConversationWorkProgress';
 import {
@@ -579,6 +582,57 @@ describe('unified work projection', () => {
 });
 
 describe('work progress right-panel integration', () => {
+  it('shares the original receipt lookup with the result card and only polls active cloud videos', async () => {
+    setCurrentConversation('c1');
+    const uncertain = '12345678-1234-1234-1234-123456789fea';
+    const messages = [operationId, uncertain, jobId].map((id) =>
+      tool(id, 'openh3_cloud_video_generate', 'completed', { output: JSON.stringify({ cloudVideoJobId: id }) })
+    );
+    let running = true;
+    mocks.cloudJob.mockImplementation(async (id: string) => ({
+      id,
+      conversationId: 'c1',
+      connectionId: 'account-media',
+      status: id === uncertain ? 'failed' : id === jobId && running ? 'running' : 'succeeded',
+      submissionUncertain: id === uncertain,
+      createdAt: new Date().toISOString(),
+    }));
+    const reads = (id: string) => mocks.cloudJob.mock.calls.filter(([requested]) => requested === id);
+    vi.useFakeTimers();
+    try {
+      render(
+        <SWRConfig value={{ provider: () => new Map() }}>
+          <MessageListProvider value={messages}>
+            <WorkProgressBridge conversationId='c1' />
+            <CloudVideoResult id={jobId} conversationId='c1' />
+          </MessageListProvider>
+        </SWRConfig>
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(reads(jobId)).toEqual([[jobId, 'c1']]);
+      expect(screen.getByTestId('cloud-video-result')).toHaveAttribute('aria-busy', 'true');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2600);
+      });
+      expect(reads(jobId)).toHaveLength(2);
+      running = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2600);
+      });
+      expect(screen.getByLabelText('guid.creation.cloudVideo')).toHaveAttribute('src', '/video/' + jobId);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(reads(jobId)).toHaveLength(3);
+      expect(reads(operationId)).toHaveLength(1);
+      expect(reads(uncertain)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops polling revoked video jobs while another video still runs', async () => {
     setCurrentConversation('c1');
     mocks.cloudJob.mockImplementation(async (id: string) => {
