@@ -423,6 +423,47 @@ async fn managed_prefix_preserves_base_path_for_both_protocols() {
 }
 
 #[tokio::test]
+async fn managed_admission_is_bound_to_the_status_code_stage_and_reason() {
+    use aion_providers::error::AdmissionReason;
+    let id = "20261214093354123000000aabbccddAb12Cd34";
+    for (status, code, stage, reason, expected) in [
+        (
+            400,
+            "native_invalid_request",
+            "admission",
+            "history_incompatible",
+            Some(AdmissionReason::HistoryIncompatible),
+        ),
+        (
+            400,
+            "native_invalid_request",
+            "admission",
+            "invalid_input",
+            Some(AdmissionReason::InvalidInput),
+        ),
+        (422, "native_invalid_request", "admission", "invalid_input", None),
+        (400, "native_request_failed", "admission", "invalid_input", None),
+        (400, "native_invalid_request", "supplier", "invalid_input", None),
+        (400, "native_invalid_request", "admission", SENTINEL, None),
+    ] {
+        let service = server(ResponseTemplate::new(status)
+            .insert_header("x-oneapi-request-id", id)
+            .set_body_json(json!({"error":{"code":code,"stage":stage,"reason":reason,"message":SENTINEL,"request_id":SENTINEL}}))).await;
+        for mode in [OpenAiApiMode::Responses, OpenAiApiMode::ChatCompletions] {
+            let error = collect(&provider(&service.uri(), mode)).await.unwrap_err();
+            assert_safe(&format!("{error:?} {error}"));
+            assert_eq!(error.managed_request_id(), Some(id));
+            match (error, expected) {
+                (ProviderError::ManagedAdmission { reason, .. }, Some(want)) => assert_eq!(reason, want),
+                (ProviderError::Api { status: actual, .. }, None) => assert_eq!(actual, status),
+                other => panic!("unexpected classification {other:?}"),
+            }
+        }
+        assert_eq!(service.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn managed_400_diagnostic_retains_only_the_gateway_correlation_id() {
     let request_id = "20261214093354123000000aabbccddAb12Cd34";
     for (header, valid) in [(request_id, true), (SENTINEL, false)] {

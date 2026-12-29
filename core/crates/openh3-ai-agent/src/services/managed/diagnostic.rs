@@ -2,7 +2,10 @@
 //! or account credential is allowed into this object.
 use crate::{error::AgentError, protocol::send_error::AgentSendError};
 use aion_config::compat::OpenAiApiMode;
-use aion_providers::{ProviderError, error::ManagedStreamFailure};
+use aion_providers::{
+    ProviderError,
+    error::{AdmissionReason, ManagedStreamFailure},
+};
 use openh3_api_types::{
     AgentErrorCode as Code, AgentErrorOwnership as Owner, AgentErrorResolution, AgentErrorResolutionKind as Action,
     AgentErrorResolutionTarget as Target,
@@ -189,6 +192,30 @@ fn classify(error: &ProviderError) -> Failure {
             Action::ChangeModel,
             Some(Target::ProviderSettings),
         ),
+        ProviderError::ManagedAdmission {
+            reason: AdmissionReason::HistoryIncompatible,
+            ..
+        } => basic(
+            "history_rejected",
+            "admission",
+            UserLlmProviderInvalidRequest,
+            "The account gateway rejected this conversation history before forwarding.",
+            false,
+            Action::StartNewSession,
+            Some(Target::NewConversation),
+        ),
+        ProviderError::ManagedAdmission {
+            reason: AdmissionReason::InvalidInput,
+            ..
+        } => basic(
+            "input_rejected",
+            "admission",
+            UserLlmProviderInvalidRequest,
+            "The account gateway rejected this input before forwarding.",
+            false,
+            Action::SendFeedback,
+            Some(Target::Feedback),
+        ),
         ProviderError::ManagedHistoryIncompatible => basic(
             "history_incompatible",
             "projection",
@@ -305,6 +332,7 @@ fn diagnostic_status(error: &ProviderError) -> Option<u16> {
         ProviderError::Api { status, .. } if (100..=599).contains(status) => Some(*status),
         ProviderError::RateLimited { .. } => Some(429),
         ProviderError::ManagedInsufficientBalance => Some(402),
+        ProviderError::ManagedAdmission { .. } => Some(400),
         _ => None,
     }
 }
@@ -396,6 +424,30 @@ mod tests {
         assert_eq!(value["type"], "openh3_managed_v1");
         assert!(value["time_ms"].as_i64().unwrap() > 0);
         value
+    }
+
+    #[test]
+    fn admission_failures_have_safe_request_ids_and_no_resubmit() {
+        use aion_providers::error::AdmissionReason;
+        let id = "20261215060507123456789abcdefghijklmnop";
+        for (reason, expected) in [
+            (AdmissionReason::HistoryIncompatible, "history_rejected"),
+            (AdmissionReason::InvalidInput, "input_rejected"),
+        ] {
+            let error = ProviderError::ManagedAdmission {
+                reason,
+                request_id: Some(id.to_owned()),
+            };
+            let send = provider_error(&error, "verified", OpenAiApiMode::Responses);
+            assert_eq!(send.stream_error().retryable, Some(false));
+            assert_eq!(send.stream_error().code, Some(Code::UserLlmProviderInvalidRequest));
+            let data = details(send);
+            assert_eq!(data["stage"], "admission");
+            assert_eq!(data["reason"], expected);
+            assert_eq!(data["status"], 400);
+            assert_eq!(data["request_id"], id);
+            assert_eq!(data.as_object().unwrap().len(), 8);
+        }
     }
 
     #[test]

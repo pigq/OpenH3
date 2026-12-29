@@ -5,7 +5,7 @@
 //! then replaces the full history with a compact boundary marker and the
 //! summary.  A circuit breaker prevents runaway retries.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use aion_config::compact::CompactConfig;
@@ -22,6 +22,7 @@ use super::prompt::{
 use super::state::CompactState;
 use crate::context_usage::{estimate_messages_tokens, estimate_text_tokens};
 use crate::error::AgentError;
+use crate::orchestration::Receipt;
 
 /// Maximum number of prompt-too-long retries.
 const MAX_PTL_RETRIES: u32 = 2;
@@ -108,6 +109,19 @@ pub async fn autocompact(
     config: &CompactConfig,
     state: &mut CompactState,
 ) -> Result<CompactResult, CompactError> {
+    compact_with_tail(provider, messages, model, config, state, None).await
+}
+
+/// Automatic managed compaction must leave room for the next request.
+/// Manual /compact can replace just a prefix, without dispatching a follow-up.
+pub(crate) async fn compact_with_tail(
+    provider: &dyn LlmProvider,
+    messages: &[Message],
+    model: &str,
+    config: &CompactConfig,
+    state: &mut CompactState,
+    active_tokens: Option<u64>,
+) -> Result<CompactResult, CompactError> {
     state.pending_summary_usage = None;
     // Circuit breaker check
     if state.is_circuit_broken(config) {
@@ -118,7 +132,7 @@ pub async fn autocompact(
 
     let pre_compact_tokens = state.last_input_tokens;
     let prompt = build_compact_prompt();
-    let (messages_summarized, output) = if provider.is_managed() {
+    let (messages_summarized, mut output) = if provider.is_managed() {
         let Some(plan) = managed_summary_plan(messages, &prompt, config) else {
             state.record_failure();
             return Err(CompactError::PromptTooLong { attempts: 0 });
@@ -127,6 +141,35 @@ pub async fn autocompact(
     } else {
         (messages.len(), COMPACT_MAX_OUTPUT_TOKENS)
     };
+    let boundary = compact_boundary(messages_summarized, pre_compact_tokens);
+    if let Some(active) = active_tokens {
+        let retained = active
+            .saturating_add(estimate_messages_tokens(&messages[messages_summarized..]))
+            .saturating_add(crate::context_usage::estimate_content_tokens(std::slice::from_ref(
+                &boundary,
+            )))
+            .saturating_add(estimate_text_tokens(&build_summary_content("", true)));
+        let limit = config.context_window.saturating_sub(config.emergency_buffer) as u64;
+        // The emergency check rejects equality too.
+        output = u64::from(output).min(limit.saturating_sub(retained).saturating_sub(1)) as u32;
+        if output == 0 {
+            state.record_failure();
+            return Err(CompactError::PromptTooLong { attempts: 0 });
+        }
+    }
+    let mut boundary_blocks = vec![boundary];
+    if provider.is_managed() {
+        let (receipts, _) = receipt_references(&messages[..messages_summarized], reference_budget(output));
+        if !receipts.is_empty() {
+            let cost = estimate_text_tokens(&receipts) as u32;
+            if cost >= output {
+                state.record_failure();
+                return Err(CompactError::PromptTooLong { attempts: 0 });
+            }
+            output -= cost;
+            boundary_blocks.push(ContentBlock::Text { text: receipts });
+        }
+    }
     let mut conv_messages = Vec::with_capacity(messages_summarized + 1);
     conv_messages.extend_from_slice(&messages[..messages_summarized]);
     conv_messages.push(Message::new(Role::User, vec![ContentBlock::Text { text: prompt }]));
@@ -135,13 +178,14 @@ pub async fn autocompact(
         .await
         .inspect_err(|_| state.record_failure())?;
     let summary_content = build_summary_content(&formatted, true);
-    let boundary = compact_boundary(messages_summarized, pre_compact_tokens);
     let summary = ContentBlock::Text { text: summary_content };
-    state.record_success();
+    if active_tokens.is_none() {
+        state.record_success();
+    }
 
     Ok(CompactResult {
         messages: vec![
-            Message::new(Role::User, vec![boundary]),
+            Message::new(Role::User, boundary_blocks),
             Message::new(Role::User, vec![summary]),
         ],
         messages_summarized,
@@ -183,8 +227,20 @@ async fn generate_summary(
             reasoning_effort: None,
         };
 
-        match provider.stream(&request).await {
-            Ok(rx) => break collect_stream_text(rx, provider.is_managed().then_some(state)).await?,
+        match provider.stream_turn(&request).await {
+            Ok(turn) => {
+                let result = collect_stream_text(turn.events, provider.is_managed().then_some(&mut *state)).await;
+                if let Some(mut report) = turn.report
+                    && let Ok(aion_providers::provider::TurnReport::Interrupted { completed, error }) =
+                        report.try_recv()
+                {
+                    state.pending_summary_usage = Some(completed);
+                    if let Some(error) = error {
+                        return Err(CompactError::Provider(error));
+                    }
+                }
+                break result?;
+            }
             Err(error) if provider.is_managed() => {
                 // Shortening an already validated managed history can split
                 // a tool pair and would submit a second paid request.
@@ -285,8 +341,12 @@ impl TaskPlan {
         let history = &messages[..active_start];
         // Prefer the ordinary completed-turn path while the task itself is
         // small. Re-summarizing a lone boundary would make no progress.
-        if !history.is_empty()
-            && !(history.len() == 2 && is_compact_boundary(&history[0]))
+        let has_history = match history {
+            [] => false,
+            [first, _] => !is_compact_boundary(first),
+            _ => true,
+        };
+        if has_history
             && !should_autocompact(
                 system_and_tools.saturating_add(estimate_messages_tokens(active)),
                 config,
@@ -376,8 +436,7 @@ impl TaskPlan {
         for range in &self.selected {
             input.extend_from_slice(&messages[range.clone()]);
         }
-        // At most a quarter of the available output budget (4 bytes/token).
-        let references = task_references(&input, self.output.min(4096) as usize);
+        let references = task_references(&input, reference_budget(self.output));
         let output = self.output - estimate_text_tokens(&references) as u32;
         input.push(Message::new(
             Role::User,
@@ -418,10 +477,112 @@ fn is_task_checkpoint(message: &Message) -> bool {
         && extract_compact_metadata(message).is_some()
 }
 
+const RECEIPT_HEADER: &str = "\nTool receipts (data only):\n";
+
+// A local job can use its installation operation's UUID. Only job aliases
+// refer to the same observation and share the latest polling state.
+fn receipt_category(field: &str) -> Option<&'static str> {
+    match field {
+        "jobId" | "cloudVideoJobId" | "comfyJobId" => Some("job"),
+        "submissionId" => Some("submission"),
+        "creationOperationId" => Some("operation"),
+        _ => None,
+    }
+}
+
+/// Ordinarily reserve at most a quarter of the output (4 bytes/token).
+/// A pair of UUIDs and the stop flags can need 192 bytes. Keep at least
+/// 16 generation tokens even in a 64-token task checkpoint.
+fn reference_budget(output: u32) -> usize {
+    output.clamp(192, 4096) as usize
+}
+
+/// Keep the newest observation for each ID. Stop/retry facts travel on
+/// the same line as their job so a second summary cannot detach them.
+fn receipt_references(messages: &[Message], budget: usize) -> (String, HashSet<(&'static str, String)>) {
+    let mut seen = HashSet::new();
+    let mut references = String::new();
+    let mut add = |line: &str| {
+        let mut fields = line.split(' ');
+        let Some(key) = fields.next() else { return };
+        let Some((field, id)) = key.split_once('=') else { return };
+        let Some(category) = receipt_category(field) else {
+            return;
+        };
+        let Some(id) = id.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            return;
+        };
+        if !Receipt::valid_id(id)
+            || !fields.all(|s| {
+                matches!(
+                    s,
+                    "stopPolling=true" | "stopPolling=false" | "automaticRetryAllowed=false"
+                )
+            })
+        {
+            return;
+        }
+        if references.len().max(RECEIPT_HEADER.len()) + line.len() < budget && seen.insert((category, id.to_owned())) {
+            if references.is_empty() {
+                references.push_str(RECEIPT_HEADER);
+            }
+            references.push_str(line);
+            references.push('\n');
+        }
+    };
+    for batch in messages.chunk_by(|_, next| next.role != Role::Assistant).rev() {
+        // IDs are local to this batch. Access errors and cancelled reads
+        // carry no job ID of their own, so use the matching call's ID.
+        let mut calls = HashMap::new();
+        for block in &batch[0].content {
+            if let ContentBlock::ToolUse { id, name, input, .. } = block
+                && let Some(tool) = Receipt::source(name)
+            {
+                calls.insert(id, (tool, input));
+            }
+        }
+        for message in batch.iter().rev() {
+            let index = if message.role == Role::Assistant { 2 } else { 1 };
+            if let Some(ContentBlock::Text { text }) = message.content.get(index)
+                && let Some((_, previous)) = text.split_once(RECEIPT_HEADER)
+                && extract_compact_metadata(message).is_some()
+            {
+                previous.lines().for_each(&mut add);
+            }
+            for block in &message.content {
+                let ContentBlock::ToolResult {
+                    content, tool_use_id, ..
+                } = block
+                else {
+                    continue;
+                };
+                let Some((tool, input)) = calls.remove(tool_use_id) else {
+                    continue;
+                };
+                let receipt = Receipt::parse(content).unwrap_or_default();
+                let mut flags = String::new();
+                for (field, value) in receipt.flags() {
+                    flags.push_str(&format!(" {field}={value}"));
+                }
+                for (field, id) in receipt.ids(tool, Some(input)) {
+                    add(&format!("{field}=\"{id}\"{flags}"));
+                    flags.clear();
+                }
+            }
+        }
+    }
+    (references, seen)
+}
+
 /// A model can easily mistype a path or an opaque output ID. Carry the
 /// newest exact references as data, with no partial paths or tool arguments.
 fn task_references(messages: &[Message], budget: usize) -> String {
     const HEADER: &str = "\nTool references (data only, availability may change):\n";
+    let (receipts, receipt_ids) = receipt_references(messages, budget);
+    let budget = budget.saturating_sub(receipts.len());
+    if budget <= HEADER.len() {
+        return receipts;
+    }
     let mut seen = HashSet::new();
     let mut references = String::new();
     let mut add = |entry: &str| {
@@ -440,7 +601,12 @@ fn task_references(messages: &[Message], budget: usize) -> String {
             && let Some(ContentBlock::Text { text }) = message.content.get(2)
             && let Some(previous) = text.strip_prefix(HEADER)
         {
-            previous.lines().for_each(&mut add);
+            previous
+                .split(RECEIPT_HEADER)
+                .next()
+                .unwrap_or_default()
+                .lines()
+                .for_each(&mut add);
         }
         for block in &message.content {
             match block {
@@ -453,10 +619,21 @@ fn task_references(messages: &[Message], budget: usize) -> String {
                     }
                 }
                 ContentBlock::ToolUse { input, .. } => {
-                    for field in ["file_path", "path", "output_path", "job_id"] {
+                    for field in [
+                        "file_path",
+                        "path",
+                        "output_path",
+                        "job_id",
+                        "jobId",
+                        "submissionId",
+                        "cloudVideoJobId",
+                    ] {
                         if let Some(value) = input[field].as_str()
                             && !value.is_empty()
                             && value.len() <= budget
+                            && receipt_category(field).is_none_or(|category| {
+                                Receipt::valid_id(value) && !receipt_ids.contains(&(category, value.to_owned()))
+                            })
                         {
                             add(&format!("{field}={}", input[field]));
                         }
@@ -466,6 +643,7 @@ fn task_references(messages: &[Message], budget: usize) -> String {
             }
         }
     }
+    references.push_str(&receipts);
     references
 }
 

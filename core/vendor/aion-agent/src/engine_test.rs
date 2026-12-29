@@ -1311,6 +1311,48 @@ mod tests_compact {
         assert_eq!(engine.context_state.source, ContextUsageSource::ProviderExact);
     }
 
+    #[tokio::test]
+    async fn internal_rounds_charge_total_usage_but_only_the_last_request_occupies_context() {
+        use aion_providers::provider::TurnStream;
+        struct MultiRequest;
+        #[async_trait::async_trait]
+        impl LlmProvider for MultiRequest {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                SuccessfulProvider {
+                    usage: TokenUsage {
+                        input_tokens: 30,
+                        output_tokens: 3,
+                        ..Default::default()
+                    },
+                }
+                .stream(request)
+                .await
+            }
+            async fn stream_turn(&self, request: &LlmRequest) -> Result<TurnStream, ProviderError> {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                tx.send(aion_providers::provider::TurnReport::LastRequest(TokenUsage {
+                    input_tokens: 20,
+                    output_tokens: 2,
+                    ..Default::default()
+                }))
+                .unwrap();
+                Ok(TurnStream {
+                    events: self.stream(request).await?,
+                    report: Some(rx),
+                })
+            }
+        }
+        let mut engine = make_compact_engine(Default::default(), CompactState::new(), vec![]);
+        engine.provider = Arc::new(MultiRequest);
+        let result = engine.run("describe this clip", "request").await.unwrap();
+        assert_eq!((result.usage.input_tokens, result.usage.output_tokens), (30, 3));
+        assert_eq!(engine.context_state.context_usage, 22);
+        assert_eq!(engine.compact_state.last_input_tokens, 22);
+    }
+
     #[test]
     fn missing_provider_usage_does_not_reset_context_to_zero() {
         let mut engine = make_compact_engine(CompactConfig::default(), CompactState::new(), vec![]);
@@ -1387,6 +1429,53 @@ mod tests_compact {
         engine.user_input = Some(waiting.clone());
         assert!(engine.save_progress().is_err());
         assert!(waiting.0.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn accepted_answer_survives_an_inflight_failure_without_another_request() {
+        struct Answer(Mutex<Option<String>>);
+        #[async_trait::async_trait]
+        impl crate::engine::UserInput for Answer {
+            async fn take_input(&self, _: bool) -> Option<String> {
+                panic!("an interrupted turn must not wait for pending questions");
+            }
+            fn cancel_pending(&self) {
+                self.0.lock().unwrap().take();
+            }
+            fn finish_interrupted(&self) -> Option<String> {
+                self.0.lock().unwrap().take()
+            }
+        }
+        let directory = tempdir().unwrap();
+        let mut config = test_config();
+        config.session.enabled = true;
+        config.session.directory = directory.path().display().to_string();
+        let provider = Arc::new(RecordingRejectingProvider::default());
+        let mut engine = super::AgentEngine::new_with_provider(
+            provider.clone(),
+            config,
+            ToolRegistry::new(),
+            Arc::new(NullOutput),
+            directory.path().to_owned(),
+        );
+        engine.init_session("openai", ".", Some("interrupted-answer")).unwrap();
+        let reply = Arc::new(Answer(Mutex::new(Some("accepted reply".into()))));
+        engine.set_user_input(Some(reply.clone()));
+        engine.set_next_turn_id(Some("original".into()));
+        assert!(matches!(
+            engine.run("start", "msg").await,
+            Err(super::AgentError::Provider(_))
+        ));
+        let manager = SessionManager::new(directory.path().to_owned(), 10);
+        let session = manager.load("interrupted-answer").unwrap();
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].role, Role::User);
+        assert_eq!(session.messages[1].turn_id.as_deref(), Some("original"));
+        assert!(
+            matches!(session.messages[1].content.as_slice(), [ContentBlock::Text { text }] if text == "accepted reply")
+        );
+        assert!(reply.0.lock().unwrap().is_none());
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -1823,6 +1912,49 @@ mod tests_compact {
         assert_eq!(engine.context_state.compact_count, 0);
         assert_eq!(engine.messages.len(), 2);
         assert!(matches!(&engine.messages[0].content[0],ContentBlock::Text{text} if text=="earlier message"));
+    }
+
+    #[tokio::test]
+    async fn managed_compaction_skips_an_unusable_summary_after_a_window_shrink() {
+        struct NeverSend;
+        #[async_trait::async_trait]
+        impl LlmProvider for NeverSend {
+            fn is_managed(&self) -> bool {
+                true
+            }
+            async fn stream(&self, _: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+                panic!("even the retained complete turns exceed the model window")
+            }
+        }
+        let history = (0..3)
+            .map(|i| {
+                let mut message = Message::new(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: "a".repeat(18_000),
+                    }],
+                );
+                message.turn_id = Some(format!("previous-{i}"));
+                message
+            })
+            .collect();
+        let cfg = CompactConfig {
+            context_window: 8_000,
+            emergency_buffer: 100,
+            autocompact_threshold_pct: Some(75),
+            ..Default::default()
+        };
+        let mut engine = make_compact_engine(cfg, CompactState::new(), history);
+        engine.provider = Arc::new(NeverSend);
+        engine.context_state.replace_with_provider_usage(13_500);
+        let result = engine.run("continue", "active").await;
+        assert!(matches!(
+            result,
+            Err(super::AgentError::Provider(ProviderError::PromptTooLong(_)))
+        ));
+        assert_eq!(engine.context_state.compact_count, 0);
+        assert_eq!(engine.messages.len(), 4);
+        assert_eq!(engine.compact_state.consecutive_failures, 1);
     }
 
     #[tokio::test]

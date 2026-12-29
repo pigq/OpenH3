@@ -17,7 +17,7 @@ pub(crate) const READ_OUTPUT: &str = "ReadToolOutput";
 const ROUND_BYTES: usize = 24 * 1024;
 const RESULT_BYTES: usize = 12 * 1024;
 const PAGE_BYTES: usize = 8 * 1024;
-const CACHE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 32;
 
 struct Entry {
@@ -188,8 +188,9 @@ impl RoundBudget {
     ) -> String {
         let limit = self.charge(text.len(), max_size, follow_up);
         if text.len() <= limit {
-            // Do not reinterpret an embedded JSON array in a returned page
-            // as a TOON table, or let encoding expand past the byte budget.
+            // TOON can rewrite an embedded adjustments array into a table,
+            // leaving invalid JSON for the next checkpoint's receipt parser.
+            let toon_enabled = toon_enabled && !(text.starts_with('{') && super::Receipt::source(name).is_some());
             if name == READ_OUTPUT || (level == aion_compact::CompactLevel::Off && !toon_enabled) {
                 return text;
             }
@@ -204,17 +205,25 @@ impl RoundBudget {
             None
         };
         let new_id = (cache && existing.is_none()).then(|| uuid::Uuid::now_v7().simple().to_string());
-        let result = super::preview::excerpt(&text, limit, existing.as_deref().or(new_id.as_deref()));
+        let result = super::preview::excerpt(name, &text, limit, existing.as_deref().or(new_id.as_deref()));
         let result = if level != aion_compact::CompactLevel::Off && result.contains('\x1b') {
             aion_compact::sanitize::strip_ansi(&result)
         } else {
             result
         };
+        // A tiny preview can fit the receipt or a reader link, but not both.
+        // Don't evict a reachable output for an ID the model never received.
+        let cached = cache
+            && (super::Receipt::source(name).is_none()
+                || existing
+                    .as_ref()
+                    .or(new_id.as_ref())
+                    .is_some_and(|id| result.contains(id)));
         tracing::debug!(
             target: "aion_agent", input_bytes = text.len(), retained_bytes = result.len(),
-            cached = cache, "bounded managed tool result"
+            cached, "bounded managed tool result"
         );
-        if let Some(id) = new_id {
+        if cached && let Some(id) = new_id {
             self.state.lock().unwrap_or_else(|e| e.into_inner()).insert(Entry {
                 id,
                 source: Arc::from(name),

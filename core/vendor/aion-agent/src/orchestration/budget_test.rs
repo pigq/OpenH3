@@ -17,6 +17,131 @@ fn reference(text: &str) -> &str {
 }
 
 #[test]
+fn receipt_installation_previews_keep_both_ids_and_scope_stop_to_the_operation() {
+    let job = "84affd2e-83e5-4676-95e8-8f6fbda54f77";
+    let operation = "58c46c84-7449-4c63-a8df-d71730986e9f";
+    for key in ["cloudVideoJobId", "jobId"] {
+        let raw = json!({"creationOperationId":operation, "state":"submitted", (key):job,
+            "stopPolling":true, "automaticRetryAllowed":false,
+            "nextAction":{"type":"monitor-same-job", "jobId":job, "waitMs":30000}})
+        .to_string();
+        for limit in [128, 160, 192] {
+            let text = preview::excerpt(
+                "openh3_h3_generate_video",
+                &raw,
+                limit,
+                Some("0123456789abcdef0123456789abcdef"),
+            );
+            assert!(text.len() <= limit, "{text}");
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["creationOperationId"], operation, "{text}");
+            assert_eq!(value[key], job, "{text}");
+            assert!(value["stopPolling"].is_null() && !text.contains('…'), "{text}");
+            if limit == 192 {
+                assert_eq!(value["operationStopPolling"], true, "{text}");
+                assert_eq!(value["operationAutomaticRetryAllowed"], false, "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn receipt_direct_h3_preview_prioritizes_the_full_job_id_over_the_spec() {
+    let id = "84affd2e-83e5-4676-95e8-8f6fbda54f77";
+    let raw = json!({"id":id,"spec":{"prompt":"x".repeat(20000),"mode":"auto","references":[]},
+        "resolvedMode":"t2v","status":"queued","artifacts":[],"progress":0,"terminal":false,
+        "stopPolling":false,"automaticRetryAllowed":false,"nextAction":"MONITOR_SAME_JOB_UNTIL_TERMINAL"})
+    .to_string();
+    let text = preview::excerpt(
+        "openh3_h3_generate_video",
+        &raw,
+        128,
+        Some("0123456789abcdef0123456789abcdef"),
+    );
+    assert!(text.len() <= 128);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["jobId"], id, "{text}");
+    assert_eq!(value["stopPolling"], false);
+    assert_eq!(value["automaticRetryAllowed"], false);
+}
+
+#[test]
+fn receipt_with_media_adjustments_remains_json_when_toon_is_enabled() {
+    let adjustments = json!([
+        {"field":"seconds","requested":7,"used":6},
+        {"field":"size","requested":"1920x1080","used":"1280x720"},
+        {"field":"ratio","requested":"4:3","used":"16:9"}
+    ]);
+    let id = "84affd2e-83e5-4676-95e8-8f6fbda54f77";
+    let receipt = json!({"cloudVideoJobId":id, "job":{"id":id, "status":"running", "mediaAdjustments":adjustments},
+        "stopPolling":false, "automaticRetryAllowed":false, "adjustments":adjustments});
+    let round = ToolOutputs::default().round(&ToolRegistry::new(), &ToolPolicy::Unrestricted, 100_000, 1);
+    let output = round.fit(
+        "openh3_cloud_video_generate",
+        receipt.to_string(),
+        50_000,
+        &[],
+        CompactLevel::Safe,
+        true,
+    );
+    assert!(Receipt::parse(&output).is_some(), "{output}");
+    assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), receipt);
+}
+
+#[test]
+fn receipt_preview_keeps_a_complete_id_and_flags_at_the_round_floor() {
+    let mut outputs = ToolOutputs::default();
+    let tools = ToolRegistry::new();
+    let job_id = "84affd2e-83e5-4676-95e8-8f6fbda54f77";
+    // videoMediaServer.ts videoJobResult: the job precedes both flags on the wire.
+    for (size, stopped) in [(20_000, false), (600_000, true)] {
+        let raw = format!(
+            r#"{{"cloudVideoJobId":"{job_id}","job":{{"id":"{job_id}","status":"running","error":"{}"}},"stopPolling":{stopped},"automaticRetryAllowed":false,"instruction":"check the saved task"}}"#,
+            "x".repeat(size)
+        );
+        for limit in [128, 256, 12 * 1024] {
+            let round = outputs.round(&tools, &ToolPolicy::Unrestricted, limit as u64 / 2, 1);
+            let preview = round.fit(
+                "openh3_cloud_video_generate",
+                raw.clone(),
+                50_000,
+                &[],
+                CompactLevel::Safe,
+                true,
+            );
+            assert!(preview.len() <= limit);
+            let parsed: Value = serde_json::from_str(&preview).unwrap();
+            assert_eq!(parsed["cloudVideoJobId"], job_id, "{preview}");
+            assert_eq!(parsed["stopPolling"], stopped);
+            assert_eq!(parsed["automaticRetryAllowed"], false);
+            assert!(!parsed["_truncated"].is_null());
+            if limit >= 256 {
+                assert_eq!(reference(&preview).len(), 32);
+            }
+        }
+    }
+}
+
+#[test]
+fn receipt_preview_does_not_cache_unreachable_data() {
+    let mut outputs = ToolOutputs::default();
+    let mut tools = ToolRegistry::new();
+    let id = "84affd2e-83e5-4676-95e8-8f6fbda54f77";
+    let raw = json!({"comfyJobId":id, "job":{"id":id,"status":"failed","error":"bad".repeat(10_000)},
+        "terminal":true, "stopPolling":true, "automaticRetryAllowed":false,
+        "nextAction":{"jobId":id,"instruction":"diagnose"}})
+    .to_string();
+    let floor = outputs.round(&tools, &ToolPolicy::Unrestricted, 0, 1);
+    let preview = floor.fit("openh3_comfy_generate", raw, 50_000, &[], CompactLevel::Safe, true);
+    assert!(preview.len() <= 128);
+    let parsed: Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(parsed["comfyJobId"], id);
+    assert_eq!(parsed["stopPolling"], true);
+    assert_eq!(parsed["automaticRetryAllowed"], false);
+    assert!(!outputs.register(&mut tools));
+}
+
+#[test]
 fn repeated_large_reads_keep_the_same_reference_until_the_omitted_bytes_change() {
     let mut outputs = ToolOutputs::default();
     let tools = ToolRegistry::new();
@@ -62,12 +187,12 @@ fn managed_budget_keeps_errors_and_complete_table_rows() {
 #[test]
 fn managed_table_preview_keeps_full_rows_at_large_sizes() {
     let data = format!("[{}[\"last\",22]]", "[\"title\",23],".repeat(60_000));
-    let preview: Value = serde_json::from_str(&preview::excerpt(&data, 2048, None)).unwrap();
+    let preview: Value = serde_json::from_str(&preview::excerpt("Example", &data, 2048, None)).unwrap();
     let rows = preview["rows"].as_array().unwrap();
     assert!(rows.len() > 1);
     assert!(rows.iter().all(|r| r == &json!(["title", 23])));
     let markdown = format!("|Name|Count|\n|---|---|\n{}", "|A|1|\n".repeat(20_000));
-    let preview = preview::excerpt(&markdown, 512, None);
+    let preview = preview::excerpt("Example", &markdown, 512, None);
     assert!(preview.starts_with("|Name|Count|\n|---|---|\n|A|1|\n"));
     assert!(preview.contains("|A|1|\n\n[truncated"));
     let logs = format!(
@@ -75,7 +200,7 @@ fn managed_table_preview_keeps_full_rows_at_large_sizes() {
         "2026-12-23\tinfo\n".repeat(5000),
         "done\n".repeat(5000)
     );
-    let preview = preview::excerpt(&logs, 1024, None);
+    let preview = preview::excerpt("Example", &logs, 1024, None);
     assert!(preview.contains("TypeError: mismatch"));
 }
 
@@ -88,7 +213,7 @@ fn managed_budget_handles_tight_limits_and_large_utf8_payloads() {
             format!("[{}]", "12345,".repeat(100_000)),
             "ERR\nerror \nERROR\nfailure\n".repeat(1300),
         ] {
-            let out = preview::excerpt(&text, limit, Some("0123456789abcdef0123456789abcdef"));
+            let out = preview::excerpt("Example", &text, limit, Some("0123456789abcdef0123456789abcdef"));
             assert!(out.len() <= limit);
             if limit >= 128 {
                 assert_eq!(reference(&out), "0123456789abcdef0123456789abcdef");

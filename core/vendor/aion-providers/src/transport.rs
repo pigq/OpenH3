@@ -12,7 +12,8 @@ use tokio::time::Instant;
 
 use crate::bedrock::BedrockTransportState;
 use crate::error::{
-    MANAGED_REJECTION, ProviderError, gateway_request_id, managed_context_limit, provider_error_from_json_body,
+    AdmissionReason, MANAGED_REJECTION, ProviderError, gateway_request_id, managed_context_limit,
+    provider_error_from_json_body,
 };
 use crate::openai_responses_projector::OpenAiResponsesProjector;
 use crate::projector::{
@@ -553,6 +554,11 @@ async fn send_managed_request_with_retry(
                             .is_some_and(|value| value == "exhausted");
                     if matches!(status, 400 | 413 | 422) && is_json_response(&response) {
                         let body = read_managed_error_body(response).await;
+                        if status == 400
+                            && let Some(reason) = body.as_ref().and_then(admission_reason)
+                        {
+                            return Err(Gateway(ProviderError::ManagedAdmission { reason, request_id }));
+                        }
                         let context_limit = body.as_ref().is_some_and(managed_context_limit);
                         // Only repair before a stream is exposed. Charge every corrected
                         // request to the same finite budget as 429 and transient errors.
@@ -662,6 +668,20 @@ async fn send_managed_request_with_retry(
         }
         retried_gateway_exhaustion = gateway_exhausted;
         builder = next_builder;
+    }
+}
+
+// Only the authenticated account gateway sets this tuple before forwarding.
+// Do not classify free-form errors, successful SSE events or ordinary API responses.
+fn admission_reason(body: &Value) -> Option<AdmissionReason> {
+    let error = body.get("error")?;
+    if error["stage"] != "admission" || error["code"] != "native_invalid_request" {
+        return None;
+    }
+    match error["reason"].as_str()? {
+        "history_incompatible" => Some(AdmissionReason::HistoryIncompatible),
+        "invalid_input" => Some(AdmissionReason::InvalidInput),
+        _ => None,
     }
 }
 

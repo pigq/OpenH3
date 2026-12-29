@@ -84,6 +84,10 @@ pub(super) fn aionrs_runtime_error_summary(error: &AionrsAgentError) -> AionrsRu
         AionrsAgentError::Provider(ProviderError::ManagedHistoryIncompatible) => {
             AionrsRuntimeErrorSummary::new("provider", Some("history_incompatible"))
         }
+        AionrsAgentError::Provider(ProviderError::ManagedAdmission { .. }) => AionrsRuntimeErrorSummary {
+            http_status: Some(400),
+            ..AionrsRuntimeErrorSummary::new("provider", Some("admission"))
+        },
         AionrsAgentError::Provider(ProviderError::ManagedInsufficientBalance) => AionrsRuntimeErrorSummary {
             http_status: Some(402),
             ..AionrsRuntimeErrorSummary::new("provider", Some("account_balance"))
@@ -164,6 +168,7 @@ fn aionrs_provider_error_to_send_error(error: &ProviderError, detail: String) ->
                 Some(AgentErrorResolutionTarget::ProviderSettings),
             )
         }
+        ProviderError::ManagedAdmission { .. } => aionrs_provider_status_to_send_error(400, detail),
         ProviderError::Api { status, .. } => aionrs_provider_status_to_send_error(*status, detail),
         ProviderError::RateLimited { body, .. } => provider_send_error(
             "The model provider rate limited the request",

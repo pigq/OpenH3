@@ -1,7 +1,11 @@
 //! Trusted per-request account resolution. No credential enters aion configuration.
 use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 pub use aion_providers::ProviderError;
-use aion_providers::{LlmProvider, openai::OpenAIProvider};
+use aion_providers::{
+    LlmProvider,
+    openai::OpenAIProvider,
+    provider::{TurnReport, TurnStream},
+};
 use aion_types::llm::{LlmEvent, LlmRequest};
 use aion_types::message::{
     ContentBlock, ImageInputCapability, ImageUrl, Message, Role, StopReason, TokenUsage, extension_to_image_media_type,
@@ -14,7 +18,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) mod diagnostic;
@@ -595,6 +599,10 @@ impl LlmProvider for ManagedProvider {
     }
 
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError> {
+        Ok(self.stream_turn(request).await?.events)
+    }
+
+    async fn stream_turn(&self, request: &LlmRequest) -> Result<TurnStream, ProviderError> {
         if request.model != self.model {
             return Err(ProviderError::Parse(
                 "Managed model differs from verified selection".into(),
@@ -761,18 +769,19 @@ impl LlmProvider for ManagedProvider {
         let (tx, rx) = mpsc::channel(64);
         let lifetime = self.lifetime.clone();
         let retired = self.retired.clone();
-        let replay = (!video_sources.is_empty()).then(|| request.into_owned());
+        let mut report = None;
+        let replay = (!video_sources.is_empty()).then(|| {
+            let (report_tx, report_rx) = oneshot::channel();
+            report = Some(report_rx);
+            VideoReplay {
+                request: request.into_owned(),
+                sources: video_sources,
+                media_bytes: initial_media_bytes,
+                report_tx,
+            }
+        });
         tokio::spawn(async move {
-            let forwarding = forward_managed_stream(
-                provider,
-                upstream,
-                replay,
-                video_sources,
-                initial_media_bytes,
-                supports_tools,
-                tx.clone(),
-                renew,
-            );
+            let forwarding = forward_managed_stream(provider, upstream, replay, supports_tools, tx.clone(), renew);
             tokio::select! {
                 biased;
                 _ = async { tokio::select! {
@@ -787,7 +796,7 @@ impl LlmProvider for ManagedProvider {
                 _ = forwarding => {}
             }
         });
-        Ok(rx)
+        Ok(TurnStream { events: rx, report })
     }
 }
 
@@ -807,12 +816,17 @@ async fn start_admitted(
     }
 }
 
+struct VideoReplay {
+    request: LlmRequest,
+    sources: HashMap<String, String>,
+    media_bytes: usize,
+    report_tx: oneshot::Sender<TurnReport>,
+}
+
 async fn forward_managed_stream<F>(
     upstream_provider: OpenAIProvider,
     initial_upstream: mpsc::Receiver<LlmEvent>,
-    mut replay: Option<LlmRequest>,
-    video_sources: HashMap<String, String>,
-    mut media_bytes: usize,
+    mut replay: Option<VideoReplay>,
     supports_tools: bool,
     tx: mpsc::Sender<LlmEvent>,
     renew: impl Fn() -> F,
@@ -822,14 +836,14 @@ async fn forward_managed_stream<F>(
     let mut video_rounds = 0;
     let mut total_usage = TokenUsage::default();
     let mut next_upstream = Some(initial_upstream);
-    loop {
+    let (message, error) = 'turn: loop {
         let mut upstream = match next_upstream.take() {
             Some(upstream) => upstream,
             None => match async {
                 let permit = renew().await?;
                 start_admitted(
                     &upstream_provider,
-                    replay.as_ref().expect("video continuation"),
+                    &replay.as_ref().expect("video continuation").request,
                     Some(permit),
                 )
                 .await
@@ -837,10 +851,7 @@ async fn forward_managed_stream<F>(
             .await
             {
                 Ok(upstream) => upstream,
-                Err(_) => {
-                    let _ = tx.send(LlmEvent::Error("Managed provider stream failed".into())).await;
-                    return;
-                }
+                Err(error) => break ("Managed provider stream failed".into(), Some(error)),
             },
         };
         let mut terminal = None;
@@ -857,8 +868,7 @@ async fn forward_managed_stream<F>(
                     } else {
                         "Managed provider stream failed".into()
                     };
-                    let _ = tx.send(LlmEvent::Error(message)).await;
-                    return;
+                    break 'turn (message, None);
                 }
                 LlmEvent::TextDelta(delta) => {
                     saw_text |= !delta.trim().is_empty();
@@ -871,14 +881,10 @@ async fn forward_managed_stream<F>(
                 }
                 LlmEvent::ToolUse { id, name, input, extra } => {
                     if !supports_tools {
-                        let _ = tx.send(LlmEvent::Error(TOOL_CAPABILITY_ERROR.into())).await;
-                        return;
+                        break 'turn (TOOL_CAPABILITY_ERROR.into(), None);
                     }
                     if id.trim().is_empty() || name.trim().is_empty() || !input.is_object() {
-                        let _ = tx
-                            .send(LlmEvent::Error("Managed provider returned an invalid tool call".into()))
-                            .await;
-                        return;
+                        break 'turn ("Managed provider returned an invalid tool call".into(), None);
                     }
                     saw_function = true;
                     if replay.is_some() {
@@ -937,26 +943,21 @@ async fn forward_managed_stream<F>(
             }
         }
         let Some((stop_reason, usage)) = terminal else {
-            let _ = tx
-                .send(LlmEvent::Error("Managed provider response incomplete or empty".into()))
-                .await;
-            return;
+            break ("Managed provider response incomplete or empty".into(), None);
         };
-        total_usage = add_usage(total_usage, usage);
+        total_usage = add_usage(total_usage, &usage);
         // A length terminal may contain only a cut call. Forward usage even
         // then, without starting video reads or another generation.
         if stop_reason == StopReason::MaxTokens || video_calls.is_empty() {
             if stop_reason == StopReason::ToolUse && !saw_function {
-                let _ = tx
-                    .send(LlmEvent::Error("Managed provider tool response is empty".into()))
-                    .await;
-                return;
+                break ("Managed provider tool response is empty".into(), None);
             }
             if stop_reason != StopReason::MaxTokens && !saw_text && !saw_function {
-                let _ = tx
-                    .send(LlmEvent::Error("Managed provider response incomplete or empty".into()))
-                    .await;
-                return;
+                break ("Managed provider response incomplete or empty".into(), None);
+            }
+            if let Some(video) = replay {
+                // This one-shot belongs to this stream, never to a shared provider.
+                let _ = video.report_tx.send(TurnReport::LastRequest(usage));
             }
             let _ = tx
                 .send(LlmEvent::Done {
@@ -966,27 +967,19 @@ async fn forward_managed_stream<F>(
                 .await;
             return;
         }
-        if video_sources.is_empty() || video_rounds >= MAX_MANAGED_VIDEO_READ_ROUNDS {
-            let _ = tx
-                .send(LlmEvent::Error(
-                    "Managed video reading exceeded its processing limit".into(),
-                ))
-                .await;
-            return;
-        }
+        let Some(video) = replay.as_mut().filter(|_| video_rounds < MAX_MANAGED_VIDEO_READ_ROUNDS) else {
+            break ("Managed video reading exceeded its processing limit".into(), None);
+        };
         // A revocation while the model was replying must also stop local reads.
         if renew().await.is_err() {
-            let _ = tx
-                .send(LlmEvent::Error("Managed account invocation cancelled".into()))
-                .await;
-            return;
+            break ("Managed account invocation cancelled".into(), None);
         }
-        let request = replay.as_mut().expect("attached video has a replay request");
+        let request = &mut video.request;
         for call in video_calls {
             let output = match call.get("type").and_then(Value::as_str) {
                 Some("video_metadata_call") => {
                     let video_id = call.get("video_id").and_then(Value::as_str).unwrap_or_default();
-                    match video_sources.get(video_id) {
+                    match video.sources.get(video_id) {
                         Some(path) => match video_read::probe(path).await {
                             Ok(metadata) => video_read::metadata_output(&call, &metadata),
                             Err(message) => video_diagnostic_output(&call, message),
@@ -996,13 +989,13 @@ async fn forward_managed_stream<F>(
                 }
                 Some("video_read_call") => {
                     let video_id = call.get("video_id").and_then(Value::as_str).unwrap_or_default();
-                    match video_sources.get(video_id) {
+                    match video.sources.get(video_id) {
                         Some(path) => match video_read::read(path, &call).await {
                             Ok(output) => {
                                 if let Ok(bytes) = managed_media_json_bytes(&output)
-                                    && bytes <= MAX_MANAGED_MEDIA_DATA_URL_BYTES - media_bytes
+                                    && bytes <= MAX_MANAGED_MEDIA_DATA_URL_BYTES - video.media_bytes
                                 {
-                                    media_bytes += bytes;
+                                    video.media_bytes += bytes;
                                     video_read_output(&call, output)
                                 } else {
                                     video_diagnostic_output(
@@ -1016,14 +1009,7 @@ async fn forward_managed_stream<F>(
                         None => video_diagnostic_output(&call, "The attached video is unavailable."),
                     }
                 }
-                _ => {
-                    let _ = tx
-                        .send(LlmEvent::Error(
-                            "Managed provider returned an invalid video read call".into(),
-                        ))
-                        .await;
-                    return;
-                }
+                _ => break 'turn ("Managed provider returned an invalid video read call".into(), None),
             };
             assistant_content.push(ContentBlock::ProviderItem {
                 provider: OPENAI_RESPONSES_ITEM_OWNER.into(),
@@ -1034,7 +1020,16 @@ async fn forward_managed_stream<F>(
             request.messages.push(Message::new(Role::Assistant, assistant_content));
         }
         video_rounds += 1;
+    };
+    // Preserve completed requests even if the next response is interrupted.
+    // Send the report first so the consumer never needs to wait for it.
+    if let Some(video) = replay {
+        let _ = video.report_tx.send(TurnReport::Interrupted {
+            completed: total_usage,
+            error,
+        });
     }
+    let _ = tx.send(LlmEvent::Error(message)).await;
 }
 
 fn video_read_output(call: &Value, output: Value) -> Value {
@@ -1063,7 +1058,7 @@ fn managed_media_json_bytes(output: &Value) -> Result<usize, ProviderError> {
         .map_err(|_| managed_media_request_error())
 }
 
-fn add_usage(mut left: TokenUsage, right: TokenUsage) -> TokenUsage {
+fn add_usage(mut left: TokenUsage, right: &TokenUsage) -> TokenUsage {
     left.input_tokens = left.input_tokens.saturating_add(right.input_tokens);
     left.output_tokens = left.output_tokens.saturating_add(right.output_tokens);
     left.cache_creation_tokens = left.cache_creation_tokens.saturating_add(right.cache_creation_tokens);

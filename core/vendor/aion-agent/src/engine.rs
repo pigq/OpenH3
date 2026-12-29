@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::cache_diagnostics::{CacheBreakDetector, CacheDiagnostic, CacheStats};
 use crate::commands::{CommandContext, CommandRegistry, CommandResult, SlashCommand, default_registry};
-use crate::compact::auto::{CompactError, autocompact, should_autocompact};
+use crate::compact::auto::{CompactError, compact_with_tail, should_autocompact};
 use crate::compact::emergency::is_at_emergency_limit;
 use crate::compact::estimate::{estimate_tokens_from_tool_image, estimate_tokens_from_tool_result};
 use crate::compact::micro::{microcompact, should_microcompact};
@@ -73,6 +73,12 @@ const EMPTY_FINAL_RETRY_PROMPT: &str = "The previous response contained no visib
 pub trait UserInput: Send + Sync {
     async fn take_input(&self, finishing: bool) -> Option<String>;
     fn cancel_pending(&self);
+
+    /// Close this turn without waiting and return only replies already accepted.
+    fn finish_interrupted(&self) -> Option<String> {
+        self.cancel_pending();
+        None
+    }
 }
 
 struct AlternateToolPrompt {
@@ -622,7 +628,19 @@ impl AgentEngine {
             session_id = %session_id,
             msg_id = %msg_id,
         );
-        self.run_inner(content_blocks, msg_id).instrument(span).await
+        let result = self.run_inner(content_blocks, msg_id).instrument(span).await;
+        // An asynchronous answer may have arrived during the failed provider
+        // call. Keep it on this turn without issuing another request. Stop
+        // cancels the run and discards pending input instead.
+        if result
+            .as_ref()
+            .is_err_and(|error| !matches!(error, AgentError::UserAborted))
+            && self.tool_progress.is_none()
+            && let Some(reply) = self.user_input.as_ref().and_then(|input| input.finish_interrupted())
+        {
+            self.save_user_reply(reply)?;
+        }
+        result
     }
 
     /// Dispatch a host's original standalone input before its enriched model content.
@@ -849,11 +867,15 @@ impl AgentEngine {
         let Some(text) = input.take_input(finishing).await else {
             return Ok(false);
         };
+        self.save_user_reply(text)?;
+        Ok(true)
+    }
+
+    fn save_user_reply(&mut self, text: String) -> Result<(), AgentError> {
         let blocks = vec![ContentBlock::Text { text }];
         self.record_local_context_addition(estimate_content_tokens(&blocks));
         self.push_history(Role::User, blocks);
-        self.save_progress()?;
-        Ok(true)
+        self.save_progress()
     }
 
     /// Build the next provider request, applying plan-mode tool/system filtering
@@ -1233,12 +1255,27 @@ impl AgentEngine {
             }
             self.run_compaction().await?;
             let request = self.request_with_tools(kind, tools);
-            let mut rx = self.provider.stream(&request).await?;
-            let outcome = self.consume_stream(&mut rx).await?;
+            let mut turn = self.provider.stream_turn(&request).await?;
+            let result = self.consume_stream(&mut turn.events).await;
+            // Internal continuations publish their report before the terminal event.
+            // Never wait for an optional report or hold it beyond the turn.
+            let context_usage = match turn.report.as_mut().and_then(|rx| rx.try_recv().ok()) {
+                Some(aion_providers::provider::TurnReport::LastRequest(usage)) => Some(usage),
+                Some(aion_providers::provider::TurnReport::Interrupted { completed, error }) => {
+                    self.add_usage(&completed);
+                    self.save_progress()?;
+                    if let Some(error) = error {
+                        return Err(error.into());
+                    }
+                    None
+                }
+                None => None,
+            };
+            let outcome = result?;
+            self.add_usage(&outcome.usage);
             if self.provider.is_managed() && outcome.stop_reason == StopReason::MaxTokens {
                 // The provider may bill hidden reasoning and abandoned calls.
                 // Only visible text becomes context for the next request.
-                self.add_usage(&outcome.usage);
                 if !outcome.assistant_text.trim().is_empty() {
                     let blocks = vec![ContentBlock::Text {
                         text: outcome.assistant_text,
@@ -1251,7 +1288,7 @@ impl AgentEngine {
                     aion_providers::error::ManagedStreamFailure::output_limit(),
                 ));
             }
-            let has_provider_usage = self.record_turn_usage(&outcome.usage);
+            let has_provider_usage = self.record_turn_usage(context_usage.as_ref().unwrap_or(&outcome.usage));
             if !has_provider_usage {
                 let assistant_content = build_assistant_content(&outcome);
                 self.record_local_context_addition(estimate_content_tokens(&assistant_content));
@@ -1418,7 +1455,6 @@ impl AgentEngine {
 
     /// Only a completed request can replace the last known context occupancy.
     fn record_turn_usage(&mut self, turn_usage: &TokenUsage) -> bool {
-        self.add_usage(turn_usage);
         let context_usage = turn_usage.input_tokens.saturating_add(turn_usage.output_tokens);
         if context_usage == 0 {
             debug!(target: "aion_agent", "provider omitted turn usage; retaining local context projection");
@@ -1610,7 +1646,7 @@ impl AgentEngine {
         };
         let managed_compaction =
             managed && should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
-        if managed_compaction {
+        let active_tokens = if managed_compaction {
             if !self.compact_state.is_circuit_broken(&self.compact_config)
                 && let Some(plan) = crate::compact::auto::TaskPlan::prepare(
                     &self.messages,
@@ -1628,8 +1664,10 @@ impl AgentEngine {
                 }
                 return result;
             }
-            self.check_active_context(active_start, &[])?;
-        }
+            Some(self.check_active_context(active_start, &[])?)
+        } else {
+            None
+        };
         if !managed_compaction && should_microcompact(&self.messages[..active_start], &self.compact_config) {
             let result = microcompact(&mut self.messages[..active_start], &self.compact_config);
             if result.cleared_count > 0 {
@@ -1670,12 +1708,13 @@ impl AgentEngine {
             if !managed {
                 project_image_input(compact_messages.to_mut(), self.compat.image_input(), &self.model);
             }
-            match autocompact(
+            match compact_with_tail(
                 provider.as_ref(),
                 &compact_messages,
                 &self.model,
                 &self.compact_config,
                 &mut self.compact_state,
+                active_tokens,
             )
             .await
             {
@@ -1684,7 +1723,8 @@ impl AgentEngine {
                         let keep_from = result.messages_summarized;
                         let fits = self.check_active_context(keep_from, &result.messages);
                         self.record_summary_usage(fits.is_err());
-                        fits?;
+                        fits.inspect_err(|_| self.compact_state.record_failure())?;
+                        self.compact_state.record_success();
                         result.messages.extend(self.messages.drain(keep_from..));
                     }
                     self.output.emit_info(&format!(

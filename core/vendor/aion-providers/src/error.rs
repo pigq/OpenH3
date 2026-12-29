@@ -82,6 +82,13 @@ impl ManagedStreamFailure {
     }
 }
 
+/// Fixed classifications produced by the account gateway before routing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmissionReason {
+    HistoryIncompatible,
+    InvalidInput,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     #[error("HTTP error: {0}")]
@@ -93,6 +100,11 @@ pub enum ProviderError {
     ManagedInsufficientBalance,
     #[error("Managed conversation history is incompatible. Resume pending tools or start a new conversation.")]
     ManagedHistoryIncompatible,
+    #[error("Account gateway rejected the request before forwarding ({reason:?})")]
+    ManagedAdmission {
+        reason: AdmissionReason,
+        request_id: Option<String>,
+    },
     #[error("SSE parse error: {0}")]
     Parse(String),
     // Display intentionally omits `body` — it may contain provider response
@@ -112,6 +124,9 @@ impl ProviderError {
     /// extracts an ID from a provider's free-form message or JSON response.
     pub fn managed_request_id(&self) -> Option<&str> {
         let detail = match self {
+            Self::ManagedAdmission { request_id, .. } => {
+                return request_id.as_deref().filter(|id| gateway_request_id(id));
+            }
             Self::Api { message, .. }
             | Self::PromptTooLong(message)
             | Self::Connection(message)
@@ -130,6 +145,10 @@ impl ProviderError {
     pub(crate) fn managed(self) -> Self {
         match self {
             Self::ManagedInsufficientBalance | Self::ManagedHistoryIncompatible => self,
+            Self::ManagedAdmission { reason, request_id } => Self::ManagedAdmission {
+                reason,
+                request_id: request_id.filter(|id| gateway_request_id(id)),
+            },
             Self::Api {
                 status: 400,
                 ref message,

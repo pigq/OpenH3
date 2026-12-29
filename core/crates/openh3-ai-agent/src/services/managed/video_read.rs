@@ -362,14 +362,15 @@ fn split_jpeg_frames(data: &[u8], max_bytes: usize) -> Result<Vec<Vec<u8>>, &'st
     for index in 0..data.len().saturating_sub(1) {
         if data[index] == 0xff && data[index + 1] == 0xd8 {
             start = Some(index);
-        } else if data[index] == 0xff && data[index + 1] == 0xd9 {
-            if let Some(frame_start) = start.take() {
-                let frame = &data[frame_start..=index + 1];
-                if frame.len() > max_bytes || frames.len() >= MAX_READ_FRAMES {
-                    return Err("The requested video frames are too large.");
-                }
-                frames.push(frame.to_vec());
+        } else if data[index] == 0xff
+            && data[index + 1] == 0xd9
+            && let Some(frame_start) = start.take()
+        {
+            let frame = &data[frame_start..=index + 1];
+            if frame.len() > max_bytes || frames.len() >= MAX_READ_FRAMES {
+                return Err("The requested video frames are too large.");
             }
+            frames.push(frame.to_vec());
         }
     }
     Ok(frames)

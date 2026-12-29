@@ -505,7 +505,29 @@ async fn managed_video_is_sent_as_a_client_video_reference_for_responses() {
 
 #[tokio::test]
 async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
-    use axum::{Json, Router, routing::post};
+    check_video_continuation(Continuation::Success).await;
+}
+
+#[tokio::test]
+async fn managed_video_admission_failure_keeps_prior_usage_and_rejected_request_id() {
+    check_video_continuation(Continuation::Admission).await;
+}
+
+#[tokio::test]
+async fn managed_video_stream_interruption_accounts_for_completed_internal_requests() {
+    check_video_continuation(Continuation::Interrupted).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Continuation {
+    Success,
+    Admission,
+    Interrupted,
+}
+
+async fn check_video_continuation(scenario: Continuation) {
+    use axum::{Json, Router, response::IntoResponse, routing::post};
+    const RID: &str = "20261215060507123456789abcdefghijklmnop";
 
     let dir = tempfile::tempdir().unwrap();
     let video = dir.path().join("clip.mp4");
@@ -521,6 +543,14 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
                 requests.lock().unwrap().push(body.clone());
                 let round = round.fetch_add(1, Ordering::SeqCst);
                 async move {
+                    if scenario == Continuation::Interrupted && round == 1 {
+                        return ([("content-type", "text/event-stream"), ("x-oneapi-request-id", RID)],
+                            text(OpenAiApiMode::Responses, "partial")).into_response();
+                    }
+                    if scenario == Continuation::Admission && round == 1 {
+                        return (axum::http::StatusCode::BAD_REQUEST, [("x-oneapi-request-id", RID)],
+                            Json(json!({"error":{"code":"native_invalid_request","stage":"admission","reason":"history_incompatible","message":"SECRET"}}))).into_response();
+                    }
                     let response = if round == 0 {
                         let reference = body["input"]
                             .as_array()
@@ -612,7 +642,7 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
                             )
                         )
                     };
-                    ([("content-type", "text/event-stream")], response)
+                    ([("content-type", "text/event-stream")], response).into_response()
                 }
             }
         }),
@@ -658,7 +688,8 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
         reasoning_effort: None,
     };
 
-    let mut events = provider.stream(&request).await.unwrap();
+    let mut turn = provider.stream_turn(&request).await.unwrap();
+    let mut events = turn.events;
     let mut final_usage = None;
     while let Some(event) = events.recv().await {
         if let LlmEvent::ProviderItem { item, .. } = &event {
@@ -674,6 +705,39 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
             break;
         }
         if let LlmEvent::Error(message) = event {
+            if scenario == Continuation::Interrupted {
+                assert!(message.contains("kind=interrupted") && message.contains(RID));
+                let TurnReport::Interrupted { completed, .. } =
+                    turn.report.as_mut().unwrap().try_recv().expect("missing prior usage")
+                else {
+                    panic!("unexpected final usage")
+                };
+                assert_eq!((completed.input_tokens, completed.output_tokens), (10, 1));
+                assert_eq!(requests.lock().unwrap().len(), 2);
+                server.abort();
+                return;
+            }
+            if scenario == Continuation::Admission {
+                assert!(!message.contains("SECRET"));
+                let TurnReport::Interrupted { completed, error } =
+                    turn.report.as_mut().unwrap().try_recv().expect("missing admission")
+                else {
+                    panic!("missing continuation error")
+                };
+                assert_eq!((completed.input_tokens, completed.output_tokens), (10, 1));
+                let error = error.expect("typed admission");
+                assert_eq!(error.managed_request_id(), Some(RID));
+                assert!(matches!(
+                    error,
+                    ProviderError::ManagedAdmission {
+                        reason: aion_providers::error::AdmissionReason::HistoryIncompatible,
+                        ..
+                    }
+                ));
+                assert_eq!(requests.lock().unwrap().len(), 2);
+                server.abort();
+                return;
+            }
             panic!("managed video stream failed: {message}");
         }
     }
@@ -682,6 +746,11 @@ async fn managed_video_is_decoded_replayed_and_usage_is_accumulated() {
     assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 1);
     assert_eq!(usage.input_tokens, 30);
     assert_eq!(usage.output_tokens, 3);
+    assert!(scenario == Continuation::Success);
+    let TurnReport::LastRequest(context) = turn.report.as_mut().unwrap().try_recv().unwrap() else {
+        panic!("missing final context");
+    };
+    assert_eq!((context.input_tokens, context.output_tokens), (20, 2));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["store"], false);

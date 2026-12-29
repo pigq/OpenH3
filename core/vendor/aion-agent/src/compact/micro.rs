@@ -56,11 +56,9 @@ fn time_trigger(messages: &[Message], config: &CompactConfig) -> bool {
 
 /// Count-based trigger: compactable tool results > keep_recent * 2.
 fn count_trigger(messages: &[Message], config: &CompactConfig) -> bool {
-    let tool_names = build_tool_name_map(messages);
-    let compactable_set: HashSet<&str> = config.compactable_tools.iter().map(String::as_str).collect();
-
-    let count = count_compactable_results(messages, &tool_names, &compactable_set);
-    count > config.micro_keep_recent * 2
+    let mut count = 0;
+    visit_compactable(messages, config, |_, _| count += 1);
+    count > config.micro_keep_recent.saturating_mul(2)
 }
 
 // ── Core compaction ─────────────────────────────────────────────────────────
@@ -72,12 +70,8 @@ fn count_trigger(messages: &[Message], config: &CompactConfig) -> bool {
 /// Already-cleared results are left untouched and do not count toward
 /// the keep budget.
 pub fn microcompact(messages: &mut [Message], config: &CompactConfig) -> MicrocompactResult {
-    let tool_names = build_tool_name_map(messages);
-    let compactable_set: HashSet<&str> = config.compactable_tools.iter().map(String::as_str).collect();
-
-    // Collect (message_index, block_index) of all compactable, non-cleared
-    // tool results, in conversation order.
-    let targets = collect_compactable_locations(messages, &tool_names, &compactable_set);
+    let mut targets = Vec::new();
+    visit_compactable(messages, config, |mi, bi| targets.push((mi, bi)));
 
     let keep = config.micro_keep_recent.max(1);
     if targets.len() <= keep {
@@ -109,72 +103,59 @@ pub fn microcompact(messages: &mut [Message], config: &CompactConfig) -> Microco
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Build a map from tool_use_id → tool name by scanning ToolUse blocks
-/// across all messages.
-fn build_tool_name_map(messages: &[Message]) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for msg in messages {
-        for block in &msg.content {
-            if let ContentBlock::ToolUse { id, name, .. } = block {
-                map.insert(id.clone(), name.clone());
-            }
+/// Call IDs are scoped to one assistant batch, not the whole conversation.
+/// Skip ambiguous batches rather than clearing a result under the wrong name.
+fn index_calls<'a>(pending: &mut HashMap<&'a str, &'a str>, blocks: &'a [ContentBlock]) {
+    pending.clear();
+    for block in blocks {
+        if let ContentBlock::ToolUse { id, name, .. } = block
+            && (id.is_empty() || pending.insert(id, name).is_some())
+        {
+            pending.clear();
+            break;
         }
     }
-    map
 }
 
-/// Count compactable, non-cleared tool results.
-fn count_compactable_results(
-    messages: &[Message],
-    tool_names: &HashMap<String, String>,
-    compactable_set: &HashSet<&str>,
-) -> usize {
-    messages
-        .iter()
-        .flat_map(|m| &m.content)
-        .filter(|b| is_compactable_and_live(b, tool_names, compactable_set))
-        .count()
-}
-
-/// Collect `(message_index, block_index)` of every compactable, non-cleared
-/// tool result in conversation order.
-fn collect_compactable_locations(
-    messages: &[Message],
-    tool_names: &HashMap<String, String>,
-    compactable_set: &HashSet<&str>,
-) -> Vec<(usize, usize)> {
-    let mut locations = Vec::new();
+/// Both the trigger and the clearing pass use the same ordered pairing.
+fn visit_compactable(messages: &[Message], config: &CompactConfig, mut visit: impl FnMut(usize, usize)) {
+    let compactable: HashSet<&str> = config.compactable_tools.iter().map(String::as_str).collect();
+    let mut pending = HashMap::new();
+    let mut turn = None;
     for (mi, msg) in messages.iter().enumerate() {
+        if msg.role == Role::Assistant {
+            index_calls(&mut pending, &msg.content);
+            turn = msg.turn_id.as_deref();
+            continue;
+        }
+        if msg.turn_id.as_deref() != turn || !matches!(msg.role, Role::User | Role::Tool) {
+            pending.clear();
+            continue;
+        }
         for (bi, block) in msg.content.iter().enumerate() {
-            if is_compactable_and_live(block, tool_names, compactable_set) {
-                locations.push((mi, bi));
+            if is_compactable_and_live(block, &mut pending, &compactable) {
+                visit(mi, bi);
             }
         }
     }
-    locations
 }
 
-/// A tool result is "compactable and live" when:
-/// 1. It is a `ToolResult` variant.
-/// 2. Its corresponding tool name is in the compactable set.
-/// 3. Its content has not already been cleared.
+/// Even a previously cleared result consumes its matching call exactly once.
 fn is_compactable_and_live(
     block: &ContentBlock,
-    tool_names: &HashMap<String, String>,
+    pending: &mut HashMap<&str, &str>,
     compactable_set: &HashSet<&str>,
 ) -> bool {
-    if let ContentBlock::ToolResult {
+    let ContentBlock::ToolResult {
         tool_use_id, content, ..
     } = block
-    {
-        if content == CLEARED_TOOL_RESULT {
-            return false;
-        }
-        if let Some(name) = tool_names.get(tool_use_id) {
-            return compactable_set.contains(name.as_str());
-        }
-    }
-    false
+    else {
+        return false;
+    };
+    pending
+        .remove(tool_use_id.as_str())
+        .is_some_and(|name| compactable_set.contains(name))
+        && content != CLEARED_TOOL_RESULT
 }
 
 #[cfg(test)]

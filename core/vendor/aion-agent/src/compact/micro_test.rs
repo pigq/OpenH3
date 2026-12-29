@@ -50,26 +50,22 @@ mod tests {
         CompactConfig::default()
     }
 
-    // ── build_tool_name_map ─────────────────────────────────────────────
+    // ── index_calls ─────────────────────────────────────────────────────
 
     #[test]
     fn tool_name_map_from_single_assistant() {
-        let msgs = vec![assistant_msg(vec![
-            tool_use_block("t1", "Read"),
-            tool_use_block("t2", "ExecCommand"),
-        ])];
-        let map = build_tool_name_map(&msgs);
-        assert_eq!(map.get("t1").unwrap(), "Read");
-        assert_eq!(map.get("t2").unwrap(), "ExecCommand");
+        let msg = assistant_msg(vec![tool_use_block("t1", "Read"), tool_use_block("t2", "ExecCommand")]);
+        let mut map = HashMap::new();
+        index_calls(&mut map, &msg.content);
+        assert_eq!(map["t1"], "Read");
+        assert_eq!(map["t2"], "ExecCommand");
     }
 
     #[test]
     fn tool_name_map_ignores_non_tool_use() {
-        let msgs = vec![
-            user_msg(vec![text_block("hello")]),
-            user_msg(vec![tool_result_block("t1", "output")]),
-        ];
-        let map = build_tool_name_map(&msgs);
+        let blocks = [text_block("hello"), tool_result_block("t1", "output")];
+        let mut map = HashMap::from([("t1", "Read")]);
+        index_calls(&mut map, &blocks);
         assert!(map.is_empty());
     }
 
@@ -77,42 +73,43 @@ mod tests {
 
     #[test]
     fn live_compactable_result_returns_true() {
-        let tool_names: HashMap<String, String> = [("t1".into(), "Read".into())].into_iter().collect();
+        let mut tool_names = HashMap::from([("t1", "Read")]);
         let set: HashSet<&str> = ["Read"].into_iter().collect();
         let block = tool_result_block("t1", "file content here");
-        assert!(is_compactable_and_live(&block, &tool_names, &set));
+        assert!(is_compactable_and_live(&block, &mut tool_names, &set));
     }
 
     #[test]
     fn already_cleared_result_returns_false() {
-        let tool_names: HashMap<String, String> = [("t1".into(), "Read".into())].into_iter().collect();
+        let mut tool_names = HashMap::from([("t1", "Read")]);
         let set: HashSet<&str> = ["Read"].into_iter().collect();
         let block = tool_result_block("t1", CLEARED_TOOL_RESULT);
-        assert!(!is_compactable_and_live(&block, &tool_names, &set));
+        assert!(!is_compactable_and_live(&block, &mut tool_names, &set));
+        assert!(tool_names.is_empty());
     }
 
     #[test]
     fn non_compactable_tool_returns_false() {
-        let tool_names: HashMap<String, String> = [("t1".into(), "Skill".into())].into_iter().collect();
+        let mut tool_names = HashMap::from([("t1", "Skill")]);
         let set: HashSet<&str> = ["Read", "ExecCommand"].into_iter().collect();
         let block = tool_result_block("t1", "result");
-        assert!(!is_compactable_and_live(&block, &tool_names, &set));
+        assert!(!is_compactable_and_live(&block, &mut tool_names, &set));
     }
 
     #[test]
     fn text_block_returns_false() {
-        let tool_names = HashMap::new();
+        let mut tool_names = HashMap::new();
         let set: HashSet<&str> = ["Read"].into_iter().collect();
         let block = text_block("hello");
-        assert!(!is_compactable_and_live(&block, &tool_names, &set));
+        assert!(!is_compactable_and_live(&block, &mut tool_names, &set));
     }
 
     #[test]
     fn unknown_tool_use_id_returns_false() {
-        let tool_names = HashMap::new(); // no ToolUse registered
+        let mut tool_names = HashMap::new(); // no ToolUse registered
         let set: HashSet<&str> = ["Read"].into_iter().collect();
         let block = tool_result_block("orphan", "data");
-        assert!(!is_compactable_and_live(&block, &tool_names, &set));
+        assert!(!is_compactable_and_live(&block, &mut tool_names, &set));
     }
 
     // ── time_trigger ────────────────────────────────────────────────────
@@ -197,6 +194,70 @@ mod tests {
     }
 
     // ── microcompact ────────────────────────────────────────────────────
+
+    #[test]
+    fn reused_call_id_never_reclassifies_an_earlier_media_receipt_as_a_read() {
+        let config = CompactConfig {
+            compactable_tools: vec!["Read".into()],
+            micro_keep_recent: 1,
+            ..default_config()
+        };
+        let receipt = r#"{"cloudVideoJobId":"84affd2e-83e5-4676-95e8-8f6fbda54f77","stopPolling":true,"automaticRetryAllowed":false}"#;
+        let mut messages = vec![
+            assistant_msg(vec![tool_use_block("a", "openh3_cloud_video_generate")]),
+            user_msg(vec![tool_result_block("a", receipt)]),
+            assistant_msg(vec![tool_use_block("a", "Read"), tool_use_block("b", "Read")]),
+            Message::new(Role::Tool, vec![tool_result_block("b", "first")]),
+            user_msg(vec![tool_result_block("a", "second")]),
+        ];
+        assert!(!should_microcompact(&messages, &config), "only two reads");
+        messages.push(assistant_msg(vec![tool_use_block("c", "Read")]));
+        messages.push(user_msg(vec![tool_result_block("c", "third")]));
+        assert!(should_microcompact(&messages, &config));
+        assert_eq!(microcompact(&mut messages, &config).cleared_count, 2);
+        for (index, expected) in [
+            (1, receipt),
+            (3, CLEARED_TOOL_RESULT),
+            (4, CLEARED_TOOL_RESULT),
+            (6, "third"),
+        ] {
+            assert!(
+                matches!(&messages[index].content[0], ContentBlock::ToolResult {content, ..} if content == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_history_only_matches_each_preceding_call_once() {
+        let mut messages = vec![
+            user_msg(vec![tool_result_block("a", "orphan")]),
+            assistant_msg(vec![tool_use_block("a", "Read")]),
+            user_msg(vec![
+                tool_result_block("a", "old file"),
+                tool_result_block("a", "duplicate"),
+            ]),
+            assistant_msg(vec![tool_use_block("a", "Skill")]),
+            user_msg(vec![tool_result_block("a", "not a read")]),
+            assistant_msg(vec![tool_use_block("b", "Read")]),
+            user_msg(vec![tool_result_block("b", "recent file")]),
+        ];
+        let config = CompactConfig {
+            micro_keep_recent: 1,
+            ..default_config()
+        };
+        assert_eq!(microcompact(&mut messages, &config).cleared_count, 1);
+        for (msg, block, expected) in [
+            (0, 0, "orphan"),
+            (2, 0, CLEARED_TOOL_RESULT),
+            (2, 1, "duplicate"),
+            (4, 0, "not a read"),
+            (6, 0, "recent file"),
+        ] {
+            assert!(
+                matches!(&messages[msg].content[block], ContentBlock::ToolResult {content, ..} if content == expected)
+            );
+        }
+    }
 
     #[test]
     fn clears_oldest_keeps_recent() {

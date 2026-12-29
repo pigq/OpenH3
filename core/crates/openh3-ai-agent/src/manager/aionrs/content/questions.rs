@@ -218,16 +218,16 @@ impl Questions {
         self.close(None);
     }
 
-    fn close(&self, signal: Option<&Arc<Notify>>) {
+    fn close(&self, signal: Option<&Arc<Notify>>) -> Option<Turn> {
         let mut active = self.active();
         if signal.is_some_and(|signal| active.as_ref().is_none_or(|turn| !Arc::ptr_eq(&turn.signal, signal))) {
-            return;
+            return None;
         }
-        if let Some(turn) = active.take() {
-            for card in turn.pending {
-                self.emit_tool(&card, ToolCallStatus::Canceled, None);
-            }
+        let mut turn = active.take()?;
+        for card in turn.pending.drain(..) {
+            self.emit_tool(&card, ToolCallStatus::Canceled, None);
         }
+        Some(turn)
     }
 
     pub(super) fn confirmations(&self) -> Vec<Confirmation> {
@@ -345,6 +345,10 @@ impl Questions {
 impl UserInput for Questions {
     fn cancel_pending(&self) {
         Questions::cancel_pending(self);
+    }
+
+    fn finish_interrupted(&self) -> Option<String> {
+        self.close(None)?.take_replies()
     }
 
     async fn take_input(&self, finishing: bool) -> Option<String> {

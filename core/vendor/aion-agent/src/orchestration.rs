@@ -17,6 +17,7 @@ mod preview;
 
 use budget::RoundBudget;
 pub(crate) use budget::{READ_OUTPUT, ToolOutputs};
+pub(crate) use preview::Receipt;
 
 /// The combined output of a tool execution batch: protocol content blocks
 /// paired with per-call context modifiers (None for non-skill tools).

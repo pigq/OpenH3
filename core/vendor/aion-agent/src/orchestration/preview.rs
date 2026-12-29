@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::READ_OUTPUT;
@@ -34,7 +35,7 @@ fn candidate_lines(mut text: &str) -> impl Iterator<Item = &str> {
     .flat_map(str::lines)
 }
 
-pub(super) fn excerpt(text: &str, limit: usize, id: Option<&str>) -> String {
+pub(super) fn excerpt(name: &str, text: &str, limit: usize, id: Option<&str>) -> String {
     let source = match id {
         Some(id) => format!("{READ_OUTPUT} id={id}"),
         None => "not cached".to_owned(),
@@ -46,7 +47,7 @@ pub(super) fn excerpt(text: &str, limit: usize, id: Option<&str>) -> String {
     }
     let trimmed = text.trim();
     if (trimmed.starts_with('{') && trimmed.ends_with('}') || trimmed.starts_with('[') && trimmed.ends_with(']'))
-        && let Some(json) = json_preview(trimmed, limit, &hint)
+        && let Some(json) = json_preview(name, trimmed, limit, &hint)
     {
         return json;
     }
@@ -139,17 +140,186 @@ fn table_delimiter(text: &str) -> Option<char> {
     })
 }
 
+/// Only project typed receipt data. In particular, never promote instructions,
+/// remote IDs or arbitrary nested fields from a tool to a checkpoint.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Receipt<'a> {
+    id: Option<&'a str>,
+    spec: Option<serde::de::IgnoredAny>,
+    artifacts: Option<serde::de::IgnoredAny>,
+    cloud_video_job_id: Option<&'a str>,
+    comfy_job_id: Option<&'a str>,
+    job_id: Option<&'a str>,
+    submission_id: Option<&'a str>,
+    creation_operation_id: Option<&'a str>,
+    #[serde(borrow)]
+    job: Option<Job<'a>>,
+    #[serde(alias = "operationStopPolling")]
+    stop_polling: Option<bool>,
+    #[serde(alias = "operationAutomaticRetryAllowed")]
+    automatic_retry_allowed: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Job<'a> {
+    #[serde(rename = "submissionId")]
+    submission_id: Option<&'a str>,
+}
+
+impl<'a> Receipt<'a> {
+    /// Include both product aliases and the collision names assigned by
+    /// aion-mcp. A file or web result containing similar JSON is not a receipt.
+    pub(crate) fn source(name: &str) -> Option<&str> {
+        let tool = [
+            "mcp__openh3-video-media_",
+            "mcp__aionui-video-media_",
+            "mcp__openh3-image-generation_",
+            "mcp__aionui-image-generation_",
+        ]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name);
+        tool.strip_prefix("openh3_")
+            .or_else(|| tool.strip_prefix("aionui_"))
+            .filter(|&name| {
+                name.starts_with("cloud_video_")
+                    || name.starts_with("comfy_")
+                    || name.starts_with("h3_")
+                    || name.starts_with("video_")
+                    || name == "image_generation"
+            })
+    }
+
+    pub(crate) fn parse(text: &'a str) -> Option<Self> {
+        // For large jobs serde skips unknown payloads
+        // without building a Value tree, still bounded by the reader limit.
+        if text.len() > super::budget::CACHE_BYTES || !text.starts_with('{') {
+            return None;
+        }
+        serde_json::from_str(text).ok()
+    }
+
+    pub(crate) fn valid_id(id: &str) -> bool {
+        (1..=128).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    }
+
+    pub(crate) fn flags(&self) -> impl Iterator<Item = (&'static str, bool)> {
+        [
+            ("stopPolling", self.stop_polling),
+            ("automaticRetryAllowed", self.automatic_retry_allowed.filter(|v| !v)),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value?)))
+    }
+
+    pub(crate) fn ids(&self, tool: &str, input: Option<&'a Value>) -> impl Iterator<Item = (&'static str, &'a str)> {
+        // Only the direct H3 generation snapshot has an unqualified job id.
+        // videoMediaServer.ts checks spec and artifacts before h3AgentSnapshot.
+        let direct = tool == "h3_generate_video"
+            && self.spec.is_some()
+            && self.artifacts.is_some()
+            && self.stop_polling.is_some()
+            && self.automatic_retry_allowed == Some(false);
+        [
+            // Installation flags describe the operation even after it has
+            // submitted a separate job. The first ID owns the flags.
+            ("creationOperationId", self.creation_operation_id),
+            ("cloudVideoJobId", self.cloud_video_job_id),
+            ("comfyJobId", self.comfy_job_id),
+            (
+                "jobId",
+                self.job_id
+                    .or_else(|| input?["jobId"].as_str())
+                    .or(self.id.filter(|_| direct)),
+            ),
+            (
+                "submissionId",
+                self.submission_id
+                    .or_else(|| self.job.as_ref()?.submission_id)
+                    .or_else(|| input?["submissionId"].as_str()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(k, id)| Some((k, id.filter(|s| Self::valid_id(s))?)))
+    }
+}
+
 /// Bound the temporary parse tree as well as the final preview. Keep table
 /// columns, file/part metadata and small status fields before bulky values.
-fn json_preview(text: &str, limit: usize, hint: &str) -> Option<String> {
+fn json_preview(name: &str, text: &str, limit: usize, hint: &str) -> Option<String> {
     let mut output = json!({"_truncated":hint});
-    let remaining = limit.checked_sub(output.to_string().len() + 1)?;
-    if text.len() <= 512 * 1024
-        && let Ok(value) = serde_json::from_str::<Value>(text)
+    let small = text.len() <= 512 * 1024;
+    let mut parsed = small.then(|| serde_json::from_str::<Value>(text).ok()).flatten();
+    if let Some(tool) = Receipt::source(name)
+        && let Some(receipt) = if small {
+            parsed.as_ref().and_then(|value| Receipt::deserialize(value).ok())
+        } else {
+            Receipt::parse(text)
+        }
     {
+        output = json!({});
+        let mut add = |key: &str, value: Value| {
+            output[key] = value;
+            if output.to_string().len() > limit {
+                output.as_object_mut().unwrap().remove(key);
+                return false;
+            }
+            true
+        };
+        let handoff = receipt.creation_operation_id.is_some()
+            && (receipt.job_id.is_some() || receipt.cloud_video_job_id.is_some());
+        if !handoff {
+            for (key, value) in receipt.flags() {
+                add(key, value.into());
+            }
+        }
+        for (key, id) in receipt.ids(tool, None) {
+            add(key, id.into());
+        }
+        // Both UUIDs fit at 128 bytes, even if the marker and operation
+        // flags do not. Never expose the installation stop as a job stop.
+        if handoff {
+            for (key, value) in receipt.flags() {
+                add(
+                    if key == "stopPolling" {
+                        "operationStopPolling"
+                    } else {
+                        "operationAutomaticRetryAllowed"
+                    },
+                    value.into(),
+                );
+            }
+        }
+        if !add("_truncated", hint.into()) {
+            add("_truncated", true.into());
+        }
+        if let Some(Value::Object(map)) = &mut parsed {
+            if tool == "h3_generate_video" && output.get("jobId").is_some() {
+                map.remove("id");
+            }
+            if handoff {
+                map.remove("stopPolling");
+                map.remove("automaticRetryAllowed");
+                if let Some(Value::Object(next)) = map.get_mut("nextAction") {
+                    next.remove("jobId");
+                }
+            }
+        }
+    }
+    let remaining = limit.checked_sub(output.to_string().len())?.saturating_sub(1);
+    if remaining < 4 {
+        return Some(output.to_string());
+    }
+    if let Some(value) = parsed {
         let fields = match value {
             Value::Object(mut map) => {
-                map.remove("_truncated");
+                for key in output.as_object()?.keys() {
+                    map.remove(key);
+                }
                 Value::Object(map)
             }
             Value::Array(rows) => {

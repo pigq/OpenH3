@@ -2,16 +2,36 @@ use std::env;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use aion_config::config::{Config, ProviderType};
 use aion_types::llm::{LlmEvent, LlmRequest};
+use aion_types::message::TokenUsage;
 
 use crate::anthropic;
 use crate::bedrock;
 use crate::error::ProviderError;
 use crate::openai;
 use crate::vertex;
+
+/// Per-stream accounting for model turns with client-side continuations.
+#[derive(Debug)]
+pub enum TurnReport {
+    /// The terminal Done carries cumulative usage; this is only the final request.
+    LastRequest(TokenUsage),
+    /// The next request failed after one or more successful requests.
+    Interrupted {
+        completed: TokenUsage,
+        /// A new request can fail before the stream exists. Otherwise the
+        /// original stream event already carries its failure classification.
+        error: Option<ProviderError>,
+    },
+}
+
+pub struct TurnStream {
+    pub events: mpsc::Receiver<LlmEvent>,
+    pub report: Option<oneshot::Receiver<TurnReport>>,
+}
 
 /// Unified interface for LLM API providers
 #[async_trait]
@@ -33,6 +53,13 @@ pub trait LlmProvider: Send + Sync {
     }
 
     async fn stream(&self, request: &LlmRequest) -> Result<mpsc::Receiver<LlmEvent>, ProviderError>;
+
+    async fn stream_turn(&self, request: &LlmRequest) -> Result<TurnStream, ProviderError> {
+        Ok(TurnStream {
+            events: self.stream(request).await?,
+            report: None,
+        })
+    }
 }
 
 /// Create a provider from resolved config

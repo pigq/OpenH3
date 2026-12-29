@@ -396,6 +396,32 @@ async fn stop_invalidates_waiters_queued_replies_and_cards_before_the_next_turn(
 }
 
 #[tokio::test]
+async fn interrupted_turn_drains_an_accepted_reply_and_closes_unanswered_cards() {
+    let (q, guard, mut rx) = fixture();
+    ask(&q, json!([{"question":"A"}]), false).await;
+    let first = card_event(&mut rx);
+    ask(&q, json!([{"question":"B"}]), false).await;
+    let second = card_event(&mut rx);
+    q.answer_ask(first["request_id"].as_str().unwrap(), Some(vec![answer("A", "yes")]))
+        .unwrap();
+    tool_event(&mut rx, ToolCallStatus::Completed);
+    let ready = q.finish_interrupted().expect("already accepted");
+    assert_eq!(
+        serde_json::from_str::<Value>(&ready).unwrap()["responses"],
+        json!([{"question":"A","answer":"yes"}])
+    );
+    assert_eq!(
+        tool_event(&mut rx, ToolCallStatus::Canceled).call_id,
+        second["request_id"]
+    );
+    assert!(q.finish_interrupted().is_none());
+    assert!(q.confirmations().is_empty());
+    assert!(q.answer_ask(second["request_id"].as_str().unwrap(), None).is_err());
+    drop(guard);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn dropping_turn_closes_only_outstanding_questions() {
     let (q, guard, mut rx) = fixture();
     ask(&q, json!([{"question":"Unfinished"}]), false).await;
