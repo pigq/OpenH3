@@ -137,23 +137,32 @@ fn error_event(event: &Value, state: &mut StreamState) -> Vec<LlmEvent> {
     vec![LlmEvent::Error(message.to_string())]
 }
 
+pub(crate) fn valid_completed_function(item: &Value) -> bool {
+    (item["id"].is_null() || item["id"].is_string())
+        && (item["status"].is_null() || item["status"] == "completed")
+        && ["call_id", "name"]
+            .into_iter()
+            .all(|key| item[key].as_str().is_some_and(|s| !s.trim().is_empty()))
+}
+
 fn events_for_output_item(item: &Value, state: &mut StreamState) -> Vec<LlmEvent> {
-    // Check completed raw function items before deduplication or tolerant BYOK
-    // defaults can discard missing IDs or turn missing/invalid arguments into {}.
-    if state.managed && item.get("type").and_then(Value::as_str) == Some("function_call") {
-        let valid = ["call_id", "name"].into_iter().all(|key| {
-            item.get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-        }) && item
-            .get("arguments")
-            .and_then(Value::as_str)
-            .is_some_and(|arguments| serde_json::from_str::<Value>(arguments).is_ok_and(|input| input.is_object()));
-        if !valid {
+    // Validate managed calls before deduplication and reuse the decoded arguments.
+    let kind = item["type"].as_str();
+    // Optional provider metadata is never a substitute for visible output.
+    // Drop an unusable item before dedup so a valid final snapshot can win.
+    if state.managed && kind == Some("reasoning") && !crate::projector::valid_reasoning(item) {
+        return Vec::new();
+    }
+    let managed_input = if state.managed && kind == Some("function_call") {
+        let input = function_input(item);
+        if !input.as_ref().is_some_and(Value::is_object) || !valid_completed_function(item) {
             state.terminal = true;
             return vec![LlmEvent::Error("Malformed managed tool call".into())];
         }
-    }
+        input
+    } else {
+        None
+    };
     let identity = item
         .get("id")
         .and_then(Value::as_str)
@@ -163,12 +172,12 @@ fn events_for_output_item(item: &Value, state: &mut StreamState) -> Vec<LlmEvent
         return Vec::new();
     }
 
-    match item.get("type").and_then(Value::as_str) {
+    match kind {
         Some("reasoning") => vec![LlmEvent::ProviderItem {
             provider: PROVIDER_ITEM_OWNER.to_string(),
             item: item.clone(),
         }],
-        Some("function_call") => function_call_event(item, state).into_iter().collect(),
+        Some("function_call") => function_call_event(item, state, managed_input).into_iter().collect(),
         Some("video_metadata_call" | "video_read_call") => {
             state.saw_tool_call = true;
             vec![LlmEvent::ProviderItem {
@@ -180,11 +189,16 @@ fn events_for_output_item(item: &Value, state: &mut StreamState) -> Vec<LlmEvent
     }
 }
 
-fn function_call_event(item: &Value, state: &mut StreamState) -> Option<LlmEvent> {
+fn function_input(item: &Value) -> Option<Value> {
+    serde_json::from_str(item["arguments"].as_str()?).ok()
+}
+
+fn function_call_event(item: &Value, state: &mut StreamState, managed_input: Option<Value>) -> Option<LlmEvent> {
     let call_id = item.get("call_id").and_then(Value::as_str)?.to_string();
     let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-    let arguments = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-    let input = serde_json::from_str(arguments).unwrap_or_else(|_| Value::Object(Map::new()));
+    let input = managed_input
+        .or_else(|| function_input(item))
+        .unwrap_or_else(|| Value::Object(Map::new()));
 
     let mut provider_metadata = Map::new();
     let mut function_call = Map::new();

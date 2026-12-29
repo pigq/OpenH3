@@ -617,7 +617,7 @@ fn complete_call_fields(item: &Value) -> bool {
     (item["id"].is_null() || item["id"].is_string()) && (item["status"].is_null() || item["status"] == "completed")
 }
 
-fn valid_reasoning(item: &Value) -> bool {
+pub(crate) fn valid_reasoning(item: &Value) -> bool {
     // Optional output id/status are copied only if strings. The replay
     // payload itself must remain intact even for older stored responses.
     (item["encrypted_content"].is_null() || item["encrypted_content"].is_string())

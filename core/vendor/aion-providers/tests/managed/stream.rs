@@ -526,6 +526,88 @@ async fn responses_delivers_client_video_calls_once_only_after_a_consistent_term
 }
 
 #[tokio::test]
+async fn completed_arguments_cannot_authorize_a_failed_tool() {
+    let args = json!({"type":"response.function_call_arguments.done","item_id":"fc","output_index":0,"arguments":"{}"});
+    let frames = sse(&[
+        json!({"type":"response.output_item.added","output_index":0,
+            "item":{"type":"function_call","id":"fc","name":"read","call_id":"a","status":"failed"}}),
+        args,
+        json!({"type":"response.completed","response":{"output":[]}}),
+    ]);
+    failure(
+        &from_stream(OpenAiApiMode::Responses, frames).await,
+        "streaming",
+        "invalid",
+    );
+}
+
+#[tokio::test]
+async fn responses_reject_malformed_tool_identity_before_later_snapshots_can_replace_it() {
+    let item = json!({"type":"function_call","id":"fc_a","name":"read","call_id":"call_a","arguments":"{}"});
+    for (key, value) in [("name", json!("")), ("call_id", Value::Null), ("id", json!(17))] {
+        let mut invalid = item.clone();
+        invalid[key] = value;
+        let frames = sse(&[
+            json!({"type":"response.output_item.done","output_index":0,"item":invalid}),
+            json!({"type":"response.completed","response":{"output":[item]}}),
+        ]);
+        failure(
+            &from_stream(OpenAiApiMode::Responses, frames).await,
+            "streaming",
+            "invalid",
+        );
+    }
+}
+
+#[tokio::test]
+async fn managed_answer_does_not_persist_unusable_reasoning_into_the_next_turn() {
+    let malformed = json!({"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":3}]});
+    let valid = json!({"type":"reasoning","id":"rs","summary":[],"encrypted_content":"valid"});
+    for final_item in [malformed.clone(), valid.clone()] {
+        let frames = sse(&[
+            json!({"type":"response.output_item.done","item":malformed}),
+            json!({"type":"response.output_text.delta","delta":"ok"}),
+            json!({"type":"response.completed","response":{"output":[final_item]}}),
+        ]);
+        let events = from_stream(OpenAiApiMode::Responses, frames).await;
+        assert_eq!(visible_text(&events), "ok");
+        let items: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                LlmEvent::ProviderItem { item, .. } => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, if final_item == valid { vec![&valid] } else { vec![] });
+        assert!(matches!(
+            events.last(),
+            Some(LlmEvent::Done {
+                stop_reason: StopReason::EndTurn,
+                ..
+            })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn responses_do_not_resurrect_a_malformed_completed_tool_call() {
+    let item = json!({"type":"function_call","id":"fc_a","name":"read","call_id":"call_a","arguments":"{}"});
+    for arguments in ["", "[]", "null", "{"] {
+        let mut malformed = item.clone();
+        malformed["arguments"] = json!(arguments);
+        let frames = sse(&[
+            json!({"type":"response.output_item.done","output_index":0,"item":malformed}),
+            json!({"type":"response.completed","response":{"output":[item]}}),
+        ]);
+        failure(
+            &from_stream(OpenAiApiMode::Responses, frames).await,
+            "streaming",
+            "invalid",
+        );
+    }
+}
+
+#[tokio::test]
 async fn responses_rejects_conflicting_terminal_call_identity_or_arguments() {
     let item = json!({"type":"function_call","id":"fc_a","name":"read","call_id":"call_a","arguments":"{}"});
     for (key, changed) in [("call_id", "call_b"), ("arguments", "{\"path\":\"b\"}"), ("id", "fc_b")] {

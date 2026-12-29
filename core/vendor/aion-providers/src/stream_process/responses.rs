@@ -111,8 +111,8 @@ impl Responses {
             return Err("invalid");
         }
         call.index = call.index.or(index);
-        if let Some(id) = id {
-            call.item_id = Some(id.to_owned());
+        if call.item_id.is_none() {
+            call.item_id = id.map(str::to_owned);
         }
         Ok(call)
     }
@@ -142,7 +142,12 @@ impl Responses {
             if !item["status"].is_null() && item["status"] != "completed" {
                 return Err("interrupted");
             }
+            if !openai_responses::valid_completed_function(item) {
+                return Err("invalid");
+            }
             call.finish(item["arguments"].as_str().ok_or("invalid")?)?;
+        } else if !item["status"].is_null() && item["status"] != "in_progress" && item["status"] != "completed" {
+            return Err("invalid");
         } else if let Some(prefix) = item["arguments"].as_str().filter(|args| !args.is_empty()) {
             call.arguments.push_str(prefix);
         }
@@ -240,13 +245,21 @@ impl Responses {
 
 impl Call {
     fn finish(&mut self, args: &str) -> Result<(), &'static str> {
-        if !self.arguments.is_empty() && self.arguments != args {
-            let previous: Value = serde_json::from_str(&self.arguments).map_err(|_| "invalid")?;
-            if previous != serde_json::from_str::<Value>(args).map_err(|_| "invalid")? {
-                return Err("invalid");
-            }
+        // An empty terminal argument string is not the JSON object "{}".
+        // A later snapshot must not turn it into an executable call.
+        if args.is_empty() {
+            return Err("invalid");
         }
-        self.arguments = args.to_owned();
+        if self.arguments != args {
+            if !self.arguments.is_empty() {
+                let previous: Value = serde_json::from_str(&self.arguments).map_err(|_| "invalid")?;
+                if previous != serde_json::from_str::<Value>(args).map_err(|_| "invalid")? {
+                    return Err("invalid");
+                }
+            }
+            self.arguments.clear();
+            self.arguments.push_str(args);
+        }
         self.finished = true;
         Ok(())
     }

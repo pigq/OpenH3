@@ -294,12 +294,10 @@ pub(crate) fn parse_sse_value(json: &Value, raw: &[u8], state: &mut StreamState,
         if state.managed
             && ((finish_reason == "tool_calls" && state.tool_calls.is_empty())
                 || (!state.tool_calls.is_empty() && !matches!(finish_reason, "tool_calls" | "stop"))
-                || state.tool_calls.iter().any(|tc| {
-                    tc.id.trim().is_empty()
-                        || !call_ids.insert(&tc.id)
-                        || tc.name.trim().is_empty()
-                        || !serde_json::from_str::<Value>(&tc.arguments).is_ok_and(|input| input.is_object())
-                }))
+                || state
+                    .tool_calls
+                    .iter()
+                    .any(|tc| tc.id.trim().is_empty() || !call_ids.insert(&tc.id) || tc.name.trim().is_empty()))
         {
             state.stream_error = Some(ProviderError::Parse("Malformed managed tool call".into()));
             return Vec::new();
@@ -315,8 +313,14 @@ pub(crate) fn parse_sse_value(json: &Value, raw: &[u8], state: &mut StreamState,
                         } else {
                             tc.id
                         };
-                        let input: Value =
-                            serde_json::from_str(&tc.arguments).unwrap_or(Value::Object(serde_json::Map::new()));
+                        let input = match serde_json::from_str::<Value>(&tc.arguments) {
+                            Ok(input) if !state.managed || input.is_object() => input,
+                            _ if state.managed => {
+                                state.stream_error = Some(ProviderError::Parse("Malformed managed tool call".into()));
+                                return Vec::new();
+                            }
+                            _ => Value::Object(serde_json::Map::new()),
+                        };
                         if tc.name.is_empty() {
                             tracing::warn!(
                                 target: "aion_providers",
