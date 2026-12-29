@@ -159,6 +159,14 @@
         "title": "Histórico da conversa incompatível",
         "body": "Não foi possível converter o histórico com segurança. Confira as chamadas de ferramentas pendentes ou inicie outra conversa. O histórico foi preservado."
       },
+      "history_rejected": {
+        "title": "Não foi possível usar o histórico da conversa",
+        "body": "Esta solicitação não chegou ao serviço do modelo e não gerou cobrança. Sua conversa foi salva. Inicie outra apenas se não conseguir continuar aqui."
+      },
+      "input_rejected": {
+        "title": "Dados de entrada inválidos",
+        "body": "Esta solicitação não chegou ao serviço do modelo e não gerou cobrança. Confira a mensagem e os anexos antes de enviar novamente."
+      },
       "rate_limited": {
         "title": "Muitas solicitações",
         "body": "Aguarde antes de enviar outra mensagem."

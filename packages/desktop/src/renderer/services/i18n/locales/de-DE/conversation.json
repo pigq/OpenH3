@@ -158,6 +158,14 @@
         "title": "Verlauf nicht kompatibel",
         "body": "Der Verlauf konnte nicht sicher konvertiert werden. Prüfe ausstehende Werkzeugaufrufe oder starte eine neue Unterhaltung. Der bisherige Verlauf bleibt erhalten."
       },
+      "history_rejected": {
+        "title": "Verlauf konnte nicht verwendet werden",
+        "body": "Diese Anfrage hat den Modelldienst nicht erreicht. Dafür sind keine Kosten entstanden. Deine Unterhaltung bleibt erhalten. Starte nur dann eine neue, wenn du hier nicht fortfahren kannst."
+      },
+      "input_rejected": {
+        "title": "Ungültige Eingabe",
+        "body": "Diese Anfrage hat den Modelldienst nicht erreicht. Dafür sind keine Kosten entstanden. Prüfe deine Nachricht und alle Anhänge, bevor du sie erneut sendest."
+      },
       "rate_limited": {
         "title": "Zu viele Anfragen",
         "body": "Warte etwas, bevor du eine weitere Nachricht sendest."

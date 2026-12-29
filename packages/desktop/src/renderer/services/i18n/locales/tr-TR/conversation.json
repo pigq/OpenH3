@@ -141,6 +141,14 @@
         "title": "Görüşme geçmişi uyumsuz",
         "body": "Geçmiş güvenli bir şekilde dönüştürülemedi. Bekleyen araç çağrılarını kontrol edin veya yeni bir görüşme başlatın. Geçmişiniz korunuyor."
       },
+      "history_rejected": {
+        "title": "Görüşme geçmişi kullanılamadı",
+        "body": "Bu istek model hizmetine ulaşmadı. Ücret alınmadı. Görüşmeniz kaydedildi. Yalnızca burada devam edemiyorsanız yeni bir görüşme başlatın."
+      },
+      "input_rejected": {
+        "title": "Geçersiz girdi",
+        "body": "Bu istek model hizmetine ulaşmadı. Ücret alınmadı. Yeniden göndermeden önce mesajınızı ve varsa ekleri kontrol edin."
+      },
       "rate_limited": {
         "title": "Çok fazla istek gönderildi",
         "body": "Yeni bir mesaj göndermeden önce biraz bekleyin."

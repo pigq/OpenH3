@@ -205,7 +205,7 @@ const MessageTipsBody: React.FC<MessageTipsProps> = ({ message, recoveryAction }
           )}`
         : null;
     const detailParts = [
-      errorCode ? `${t('conversation.agentError.errorCode')}: ${errorCode}` : '',
+      errorCode && diagnostic?.stage !== 'admission' ? `${t('conversation.agentError.errorCode')}: ${errorCode}` : '',
       diagnostic !== undefined
         ? safeDetails
         : structuredError?.detail || structuredError?.message || (json ? JSON.stringify(data, null, 2) : content),

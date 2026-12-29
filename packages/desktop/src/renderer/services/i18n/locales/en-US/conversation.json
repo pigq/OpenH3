@@ -158,6 +158,14 @@
         "title": "Conversation history is incompatible",
         "body": "OpenH3 couldn’t safely convert this history. Review pending tool calls or start a new conversation. Your history is preserved."
       },
+      "history_rejected": {
+        "title": "Conversation history couldn’t be used",
+        "body": "This request didn’t reach the model service. You weren’t charged. Your conversation is saved. If you can’t continue here, start a new one."
+      },
+      "input_rejected": {
+        "title": "Invalid input",
+        "body": "This request didn’t reach the model service. You weren’t charged. Check your message and any attachments before sending again."
+      },
       "rate_limited": {
         "title": "Too many requests",
         "body": "Wait before sending another message."

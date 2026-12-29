@@ -14,6 +14,8 @@ export const MANAGED_ERROR_KEYS = {
   image_unavailable: 'managed.image_unavailable',
   image_invalid: 'managed.image_invalid',
   history_incompatible: 'managed.history_incompatible',
+  history_rejected: 'managed.history_rejected',
+  input_rejected: 'managed.input_rejected',
   rate_limited: 'managed.rate_limited',
   gateway: 'managed.gateway',
   interrupted: 'managed.interrupted',
@@ -28,7 +30,7 @@ export const MANAGED_ERROR_KEYS = {
 } as const;
 
 export type ManagedReason = keyof typeof MANAGED_ERROR_KEYS;
-const STAGES = ['catalog', 'binding', 'projection', 'request', 'awaiting_output', 'streaming'] as const;
+const STAGES = ['catalog', 'binding', 'projection', 'admission', 'request', 'awaiting_output', 'streaming'] as const;
 const TYPE = 'openh3_managed_v1';
 
 type ManagedDiagnostic = {
@@ -45,7 +47,7 @@ type ManagedDiagnostic = {
 const isSafeModel = (model: unknown): boolean =>
   typeof model === 'string' &&
   /^[A-Za-z0-9_./:+-]{1,160}$/.test(model) &&
-  !/bearer|:\/\/|(?:^|[/:])(?:sk-|eyJ|api[_-]?key|authorization|token:)/i.test(model);
+  !/bearer|:\/\/|token:|(?:^|[/:])(?:sk-|eyJ|api[_-]?key|authorization)/i.test(model);
 
 /**
  * Missing provenance is expected on persisted send_failed tips. Only the
@@ -70,12 +72,18 @@ export function managedDiagnostic(message: IMessageTips): ManagedDiagnostic | nu
   try {
     const value = JSON.parse(detail) as Partial<ManagedDiagnostic>;
     const { type, reason, stage, time_ms, model, protocol, request_id, status } = value;
+    const admission = reason === 'history_rejected' || reason === 'input_rejected';
     if (
       Object.keys(value).length !== 8 ||
+      // All eight values are comma-free scalars. JSON.parse alone loses duplicate keys.
+      detail.split(',').length !== 8 ||
       type !== TYPE ||
       typeof reason !== 'string' ||
       !Object.hasOwn(MANAGED_ERROR_KEYS, reason) ||
       !STAGES.includes(stage) ||
+      // Only a verified pre-forward rejection can promise that no charge was made.
+      (stage === 'admission') !== admission ||
+      (admission && (status !== 400 || message.content.error?.code !== 'USER_LLM_PROVIDER_INVALID_REQUEST')) ||
       !Number.isSafeInteger(time_ms) ||
       time_ms < 0 ||
       time_ms > 8_640_000_000_000_000 ||

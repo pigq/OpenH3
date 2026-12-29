@@ -158,6 +158,14 @@
         "title": "Historique de conversation incompatible",
         "body": "La conversion de l’historique présente un risque. Vérifiez les appels d’outils en attente ou démarrez une autre conversation. Votre historique est conservé."
       },
+      "history_rejected": {
+        "title": "Impossible d’utiliser l’historique de la conversation",
+        "body": "Cette demande n’est pas parvenue au service du modèle et n’a pas été facturée. Votre conversation est conservée. N’en démarrez une autre que si vous ne pouvez pas continuer ici."
+      },
+      "input_rejected": {
+        "title": "Données saisies non valides",
+        "body": "Cette demande n’est pas parvenue au service du modèle et n’a pas été facturée. Vérifiez votre message et les pièces jointes avant de le renvoyer."
+      },
       "rate_limited": {
         "title": "Trop de requêtes",
         "body": "Patientez avant d’envoyer un autre message."

@@ -158,6 +158,14 @@
         "title": "Historial de conversación incompatible",
         "body": "No se pudo convertir el historial de forma segura. Revisa las llamadas a herramientas pendientes o inicia otra conversación. El historial se conserva."
       },
+      "history_rejected": {
+        "title": "No se pudo usar el historial de la conversación",
+        "body": "Esta solicitud no llegó al servicio del modelo y no se te ha cobrado por ella. Tu conversación se ha guardado. Inicia otra solo si no puedes continuar aquí."
+      },
+      "input_rejected": {
+        "title": "Datos de entrada no válidos",
+        "body": "Esta solicitud no llegó al servicio del modelo y no se te ha cobrado por ella. Revisa el mensaje y los archivos adjuntos antes de volver a enviarlo."
+      },
       "rate_limited": {
         "title": "Demasiadas solicitudes",
         "body": "Espera antes de enviar otro mensaje."

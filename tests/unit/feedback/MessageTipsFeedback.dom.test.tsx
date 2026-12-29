@@ -166,9 +166,7 @@ describe('Managed text error diagnostics', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(['live', 'history', 'unbound'] as const)('shows the same safe diagnosis on the %s path', async (route) => {
-    const user = userEvent.setup();
-    const row = failure();
+  const routedTip = (row: IMessageTips, route: 'live' | 'history' | 'unbound') => {
     const data = { ...row.content, source: 'send_failed', code: 'BAD_GATEWAY' };
     const message =
       route !== 'live'
@@ -185,6 +183,12 @@ describe('Managed text error diagnostics', () => {
             msg_id: 'failure',
           });
     if (message?.type !== 'tips') throw new Error('expected error tip');
+    return message;
+  };
+
+  it.each(['live', 'history', 'unbound'] as const)('shows the same safe diagnosis on the %s path', async (route) => {
+    const user = userEvent.setup();
+    const message = routedTip(failure(), route);
     render(<MessageTips message={message} />);
     expect(screen.getByText('Reply interrupted')).toBeInTheDocument();
     expect(screen.queryByText(/automatically retried|API key/i)).not.toBeInTheDocument();
@@ -198,6 +202,80 @@ describe('Managed text error diagnostics', () => {
     const snapshot = projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 });
     expect(workProgressFailureReason(snapshot, resolveConversationKey as TFunction)).toBe('Reply interrupted');
     expect(JSON.stringify(snapshot)).not.toMatch(/private|request_id/);
+  });
+
+  const admission = { ...detail, reason: 'history_rejected', stage: 'admission', status: 400 };
+  const admissionTip = (data: string): IMessageTips => {
+    const message = failure(data);
+    message.content.error!.code = 'USER_LLM_PROVIDER_INVALID_REQUEST';
+    message.content.error!.retryable = false;
+    return message;
+  };
+
+  it.each([
+    ['live', admission, 'Conversation history couldn’t be used', /conversation is saved.*if you can’t continue here/i],
+    [
+      'unbound',
+      { ...admission, reason: 'input_rejected', protocol: 'responses', request_id: null },
+      'Invalid input',
+      /check your message and any attachments/i,
+    ],
+  ] as const)('explains a verified %s admission rejection without replay', async (route, data, title, guidance) => {
+    const user = userEvent.setup();
+    const message = routedTip(admissionTip(JSON.stringify(data)), route);
+    const onClick = vi.fn();
+    render(
+      <MessageTips message={message} recoveryAction={{ kind: 'resend', onClick, disabled: false, loading: false }} />
+    );
+    expect(screen.getByText(title)).toBeVisible();
+    expect(screen.getByText(guidance)).toBeVisible();
+    expect(document.body).toHaveTextContent('This request didn’t reach the model service. You weren’t charged.');
+    expect(screen.queryByRole('button', { name: /Send again|settings.cloudAccount/ })).toBeNull();
+    await user.click(screen.getByText('common.technical_details'));
+    expect(document.body).toHaveTextContent(data.reason);
+    expect(document.body).toHaveTextContent('"stage": "admission"');
+    expect(document.body).not.toHaveTextContent(/private|USER_LLM_PROVIDER|provider rejected|API key|balance/i);
+    await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(JSON.parse(await navigator.clipboard.readText())).toEqual({ ...data, client_version: '3.1.8' });
+    expect(onClick).not.toHaveBeenCalled();
+    const snapshot = projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 });
+    expect(workProgressFailureReason(snapshot, resolveConversationKey as TFunction)).toBe(title);
+    expect(JSON.stringify(snapshot)).not.toMatch(/private|request_id/);
+  });
+
+  it.each([
+    { stage: 'request' },
+    { stage: 'projection', reason: 'input_rejected' },
+    { reason: 'history_incompatible' },
+    { reason: 'invalid' },
+    { status: 401 },
+    { status: null, reason: 'input_rejected' },
+    { request_id: undefined },
+    { model: 'sk-private' },
+    { model: 'org/mytoken:private' },
+  ])('rejects inconsistent or incomplete admission metadata %#', (fields) => {
+    render(<MessageTips message={admissionTip(JSON.stringify({ ...admission, ...fields }))} />);
+    expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).toBeNull();
+    fireEvent.click(screen.getByText('common.technical_details'));
+    expect(document.body).not.toHaveTextContent(/weren’t charged|private|openh3_managed_v1/);
+  });
+
+  it('does not claim a free request for BYOK, conflicting codes, duplicate fields or other managed 400s', () => {
+    const data = JSON.stringify(admission);
+    const byok = admissionTip(data);
+    byok.model_source = { kind: 'byok', provider_id: 'own', provider: 'own', model: 'own', protocol: 'Responses' };
+    const view = render(<MessageTips message={byok} />);
+    expect(screen.getByText(enConversation.agentError.codes.USER_LLM_PROVIDER_INVALID_REQUEST.title)).toBeVisible();
+    for (const message of [failure(data), admissionTip(data.replace('{', '{"status":500,'))]) {
+      view.rerender(<MessageTips message={message} />);
+      expect(screen.queryByRole('button', { name: 'Copy diagnostics' })).toBeNull();
+      expect(document.body).not.toHaveTextContent(/weren’t charged/);
+    }
+    view.rerender(
+      <MessageTips message={admissionTip(JSON.stringify({ ...admission, stage: 'request', reason: 'invalid' }))} />
+    );
+    expect(screen.getByText('Invalid request or response')).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/weren’t charged/);
   });
 
   it.each([
