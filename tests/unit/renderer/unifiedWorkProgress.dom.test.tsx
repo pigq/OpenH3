@@ -591,10 +591,85 @@ describe('unified work projection', () => {
 });
 
 describe('work progress right-panel integration', () => {
+  function mountVideoViews(messages: TMessage[]) {
+    setCurrentConversation('c1');
+    let update!: ReturnType<typeof useUpdateMessageList>;
+    function Observer() {
+      update = useUpdateMessageList();
+      return <WorkProgressBridge conversationId='c1' />;
+    }
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <MessageListProvider value={messages}>
+          <Observer />
+          <CloudVideoResult id={jobId} conversationId='c1' />
+        </MessageListProvider>
+        <ConversationWorkProgress conversationId='c1' />
+      </SWRConfig>
+    );
+    return (next: TMessage[]) => act(async () => update(next));
+  }
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const finished = { id: jobId, conversationId: 'c1', status: 'succeeded', updatedAt: '2026-10-27T00:00:20Z' } as const;
+  const recovery = (callId: string) =>
+    tool('history-row', 'openh3_cloud_video_recover', 'completed', {
+      call_id: callId,
+      output: JSON.stringify({ cloudVideoJobId: jobId, job: finished, stopPolling: true }),
+    });
+  it.each(['first read', 'active poll', 'already completed read'] as const)(
+    'waits for a pending %s before deciding whether to refresh a recovered receipt',
+    async (phase) => {
+      const initial = tool('generate', 'openh3_cloud_video_generate', 'completed', {
+        output: JSON.stringify({ cloudVideoJobId: jobId }),
+      });
+      const read = Promise.withResolvers<Partial<CloudVideoJob>>();
+      const complete = phase === 'already completed read';
+      const verified = { ...finished, playbackToken: 'verified' };
+      if (phase === 'active poll') mocks.cloudJob.mockResolvedValueOnce({ ...finished, status: 'running' });
+      mocks.cloudJob.mockReturnValueOnce(read.promise).mockResolvedValue(verified);
+      vi.useFakeTimers();
+      try {
+        const update = mountVideoViews([initial]);
+        await advance(0);
+        if (phase === 'active poll') await advance(2600);
+        const started = phase === 'active poll' ? 2 : 1;
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(started);
+        await update([initial, recovery('recover')]);
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(started);
+        await act(async () =>
+          read.resolve(
+            complete ? verified : { ...finished, status: 'failed', readIssue: { operation: 'status', reason: 'limit' } }
+          )
+        );
+        await advance(0);
+        expect(screen.getByLabelText('guid.creation.cloudVideo')).toHaveAttribute(
+          'src',
+          '/video/' + jobId + '?verified'
+        );
+        expect(document.querySelector('[data-work-task="generation"]')).toHaveAttribute('data-status', 'completed');
+        await advance(8000);
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(complete ? started : started + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+  it('rechecks an unchanged receipt on a new recovery call after denied access, but not on history reconciliation', async () => {
+    mocks.cloudJob.mockRejectedValueOnce(new Error('CLOUD_MEDIA_ACCOUNT_CHANGED')).mockResolvedValue(finished);
+    const update = mountVideoViews([recovery('first')]);
+    expect(await screen.findByText('guid.creation.cloudVideoSetup.accessPaused')).toBeInTheDocument();
+    await update([{ ...recovery('first'), id: 'reconciled-row' }]);
+    expect(mocks.cloudJob).toHaveBeenCalledOnce();
+    await update([recovery('second')]);
+    expect(screen.getByLabelText('guid.creation.cloudVideo')).toBeInTheDocument();
+    expect(mocks.cloudJob).toHaveBeenCalledTimes(2);
+  });
   it.each(['succeeded', 'running', 'wrong account', 'remount', 'restored access'] as const)(
     'rechecks a stopped video once for both mounted views on a new recovery result (%s)',
     async (outcome) => {
-      setCurrentConversation('c1');
       const original = {
         id: jobId,
         conversationId: 'c1',
@@ -619,26 +694,9 @@ describe('work progress right-panel integration', () => {
       if (outcome === 'wrong account') mocks.cloudJob.mockRejectedValueOnce(new Error('CLOUD_MEDIA_ACCOUNT_CHANGED'));
       if (outcome === 'running') mocks.cloudJob.mockResolvedValueOnce({ ...original, status: 'running' });
       mocks.cloudJob.mockResolvedValue({ ...original, status: 'succeeded', playbackToken: 'verified' });
-      let update!: ReturnType<typeof useUpdateMessageList>;
-      function Observer() {
-        update = useUpdateMessageList();
-        return <WorkProgressBridge conversationId='c1' />;
-      }
-      const advance = (ms: number) =>
-        act(async () => {
-          await vi.advanceTimersByTimeAsync(ms);
-        });
       vi.useFakeTimers();
       try {
-        render(
-          <SWRConfig value={{ provider: () => new Map() }}>
-            <MessageListProvider value={[initial]}>
-              <Observer />
-              <CloudVideoResult id={jobId} conversationId='c1' />
-            </MessageListProvider>
-            <ConversationWorkProgress conversationId='c1' />
-          </SWRConfig>
-        );
+        const update = mountVideoViews([initial]);
         await advance(0);
         if (restored) await advance(2600);
         const row = document.querySelector('[data-work-task="generation"]');
@@ -657,7 +715,7 @@ describe('work progress right-panel integration', () => {
           output: JSON.stringify({ ...payload, job: { ...snapshot, conversationId: 'c2' } }),
         });
         const pending = tool('recover', name, 'running', { args: payload, output: JSON.stringify(payload) });
-        await act(async () => update([initial, other, pending]));
+        await update([initial, other, pending]);
         // Cover both a quick recovery inside SWR's deduplication window and a long pause.
         await advance(outcome === 'succeeded' || outcome === 'remount' ? 100 : 8000);
         const initialReads = restored ? 2 : 1;
@@ -689,12 +747,12 @@ describe('work progress right-panel integration', () => {
           expect(mocks.cloudJob).toHaveBeenCalledTimes(initialReads);
           act(() => setCurrentConversation('c2'));
         }
-        await act(async () => update([initial, other, recovered]));
+        await update([initial, other, recovered]);
         if (outcome === 'remount') act(() => setCurrentConversation('c1'));
         await advance(100);
         expect(mocks.cloudJob).toHaveBeenCalledTimes(initialReads + 1);
         expect(mocks.cloudJob).toHaveBeenLastCalledWith(jobId, 'c1');
-        await act(async () => update([initial, other, { ...recovered }, tool('later', 'Read', 'completed')]));
+        await update([initial, other, { ...recovered }, tool('later', 'Read', 'completed')]);
         if (outcome === 'running') {
           expect(row).toHaveAttribute('data-status', 'running');
           expect(screen.getByTestId('cloud-video-result')).toHaveAttribute('aria-busy', 'true');

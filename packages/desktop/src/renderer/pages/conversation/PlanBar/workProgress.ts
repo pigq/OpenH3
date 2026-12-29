@@ -105,23 +105,29 @@ export function workComfyIds(messages: TMessage[]): { operations: string[]; jobs
 /** Tool snapshots only signal changes. Playback and status always come from the scoped job API. */
 export function workCloudVideoResults(messages: TMessage[], conversationId?: string) {
   const results = new Map<string, string | undefined>();
-  for (const message of messages) {
-    if (conversationId && message.conversation_id !== conversationId) continue;
-    const completed =
-      (message.type === 'tool_call' && message.content.status === 'completed') ||
-      (message.type === 'acp_tool_call' && message.content.update?.status === 'completed') ||
-      message.type === 'tool_group';
-    const output =
-      conversationId && message.type === 'tool_group'
-        ? { type: message.type, content: message.content.filter((entry) => entry.status === 'Success') }
-        : message;
+  const collect = (output: { type: string; content: unknown }, callId?: string) => {
     for (const { cloudVideoJobId: id, job } of toolResultRecords(output)) {
       if (!uuid(id)) continue;
       if (!results.has(id)) results.set(id, undefined);
-      if (!conversationId || !completed) continue;
+      if (!callId) continue;
       const receipt = job as Partial<CloudVideoJob> | undefined;
       if (receipt?.id === id && receipt.conversationId === conversationId && typeof receipt.status === 'string')
-        results.set(id, JSON.stringify([receipt.updatedAt ?? message.id, receipt.status, receipt.readIssue?.reason]));
+        results.set(id, JSON.stringify([callId, receipt.updatedAt, receipt.status, receipt.readIssue?.reason]));
+    }
+  };
+  for (const message of messages) {
+    if (!conversationId) collect(message);
+    else if (message.conversation_id !== conversationId) continue;
+    else if (message.type === 'tool_call') {
+      const { content } = message;
+      collect(message, content.status === 'completed' ? content.call_id || message.id : undefined);
+    } else if (message.type === 'acp_tool_call') {
+      const { update } = message.content;
+      collect(message, update?.status === 'completed' ? update.tool_call_id || message.id : undefined);
+    } else if (message.type === 'tool_group') {
+      for (const entry of message.content)
+        if (entry.status === 'Success')
+          collect({ type: message.type, content: entry.result_display }, entry.call_id || message.id);
     }
   }
   return results;

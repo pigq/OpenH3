@@ -15,6 +15,7 @@ export function useCloudVideoJob(id: string, conversationId: string, revision?: 
   const {
     data: receipt,
     error: failure,
+    isValidating,
     mutate: refresh,
   } = useSWR<CloudVideoJob, Error>(
     ['cloud-video.job', conversationId, id, accountKey],
@@ -40,7 +41,9 @@ export function useCloudVideoJob(id: string, conversationId: string, revision?: 
     if (revision === undefined) return;
     const key = ['cloud-video.revision', conversationId, id, accountKey];
     const previous = cache.get(unstable_serialize(key))?.data;
-    if (previous === revision) return;
+    // Record the initial baseline immediately. A later update must wait for
+    // the current GET, which can still turn a cached running job into a paused one.
+    if (previous === revision || (previous !== undefined && isValidating)) return;
     void mutate(key, revision, { revalidate: false });
     if (
       revision &&
@@ -49,6 +52,6 @@ export function useCloudVideoJob(id: string, conversationId: string, revision?: 
       (error || !data || data.status === 'failed' || data.submissionUncertain)
     )
       void refresh();
-  }, [revision, conversationId, id, accountKey, cache, mutate, blocked, error, data, refresh]);
+  }, [revision, conversationId, id, accountKey, cache, mutate, isValidating, blocked, error, data, refresh]);
   return { data, error };
 }
