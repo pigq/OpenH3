@@ -127,9 +127,10 @@ function isEmptyBalance(wallet: CloudWallet): boolean {
   if (!Number.isFinite(money) || money > 0) return false;
   if (wallet.billing_preference === 'wallet_only') return true;
   if (wallet.subscriptions.status !== 'available') return false;
-  return !wallet.subscriptions.items.some(
-    (item) => item.unlimited || Number(item.remaining?.display_amount?.amount ?? 0) > 0
-  );
+  return wallet.subscriptions.items.every((item) => {
+    const remaining = Number(item.remaining?.display_amount?.amount);
+    return !item.unlimited && Number.isFinite(remaining) && remaining <= 0;
+  });
 }
 const waves = (
   <svg

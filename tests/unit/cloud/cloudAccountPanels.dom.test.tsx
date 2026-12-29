@@ -538,6 +538,21 @@ it('shows unavailable money without deriving it from raw account units', async (
   expect(within(balance).getByText('settings.cloudAccount.unavailable')).toBeVisible();
   expect(within(balance).queryByText('1 USD')).not.toBeInTheDocument();
 });
+it.each([
+  ['missing', { amount: '7654321', unit: 'new_api_quota' }, false],
+  ['zero', { amount: '0', unit: 'new_api_quota', display_amount: { amount: '0.00', currency: 'USD' } }, true],
+] as const)('checks the empty balance hint for a %s subscription display amount', async (_case, remaining, empty) => {
+  const subscriptions = { status: 'available', items: [{ ...wallet.subscriptions.items[0], remaining }] };
+  f.request.mockImplementation(async (r) =>
+    r.operation === 'wallet' ? { success: true, data: { ...wallet, subscriptions } } : response(r)
+  );
+  await mount();
+  expect(await screen.findByText('−$199999999999999.999998')).toBeVisible();
+  expect(screen.queryByText('settings.cloudAccount.emptyBalance') !== null).toBe(empty);
+  await click('billingHelp');
+  expect(await screen.findByText('settings.cloudAccount.allowance')).toBeVisible();
+  expect(document.body).not.toHaveTextContent(/7654321|new_api_quota/);
+});
 it('retains failed same-session wallet as visibly stale and clears on owner replacement before late result', async () => {
   const view = await mount();
   await screen.findByText('−$199999999999999.999998');
