@@ -447,14 +447,10 @@ fn check_video_exchange<'a>(
     video_calls: &mut VideoCalls<'a>,
 ) -> Result<(), ProviderError> {
     use ProviderError::ManagedHistoryIncompatible as Incompatible;
-    let id = nonempty(&item["call_id"]).ok_or(Incompatible)?;
+    let id = item["call_id"].as_str().ok_or(Incompatible)?;
     match item["type"].as_str() {
         Some(kind @ ("video_metadata_call" | "video_read_call"))
             if valid_video_call(item)
-                && (kind != "video_read_call"
-                    || item["modalities"].as_array().is_some_and(|parts| {
-                        !parts.is_empty() && parts.iter().all(|part| part == "frames" || part == "audio")
-                    }))
                 && !videos.is_empty()
                 && !pending.contains(id)
                 && video_calls
@@ -502,11 +498,43 @@ fn valid_media_reference(item: &Value, mode: OpenAiApiMode) -> bool {
 }
 
 pub(crate) fn valid_video_call(item: &Value) -> bool {
-    matches!(item["type"].as_str(), Some("video_metadata_call" | "video_read_call"))
-        && nonempty(&item["call_id"]).is_some()
-        && nonempty(&item["video_id"]).is_some()
-        && complete_call_fields(item)
-        && (item["execution"].is_null() || item["execution"] == "client")
+    if nonempty(&item["call_id"]).is_none() || nonempty(&item["video_id"]).is_none() {
+        return false;
+    }
+    match item["type"].as_str() {
+        Some("video_metadata_call") => {
+            complete_call_fields(item) && (item["execution"].is_null() || item["execution"] == "client")
+        }
+        Some("video_read_call") => {
+            // Validate the same completed client request before local access
+            // and replay. The host owns decoder limits and crop validation.
+            let Some(start) = item["start_seconds"].as_f64() else {
+                return false;
+            };
+            let Some(modalities) = item["modalities"].as_array() else {
+                return false;
+            };
+            let frames = &item["frames"];
+            nonempty(&item["id"]).is_some()
+                && item["execution"] == "client"
+                && item["status"] == "completed"
+                && start >= 0.0
+                && item["end_seconds"].as_f64().is_some_and(|end| end > start)
+                && (item["compression"].is_null()
+                    || item["compression"].as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)))
+                && !modalities.is_empty()
+                && modalities.iter().all(|mode| match mode.as_str() {
+                    Some("audio") => true,
+                    Some("frames") => {
+                        frames["fps"].as_f64().is_some_and(|fps| fps > 0.0)
+                            && frames["size"]["width"].as_u64().is_some_and(|width| width > 0)
+                            && frames["size"]["height"].as_u64().is_some_and(|height| height > 0)
+                    }
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
 }
 
 fn valid_base64(data: &str) -> bool {

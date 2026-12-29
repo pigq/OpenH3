@@ -266,11 +266,47 @@ async fn native_video_history_projects_only_client_protocol_fields_including_nes
 }
 
 #[tokio::test]
-async fn malformed_video_replay_cannot_forward_local_paths_or_empty_media() {
+async fn audio_only_video_read_replays_without_frame_parameters_or_compression() {
+    let mut exchange = video_exchange();
+    exchange[1]["modalities"] = json!(["audio"]);
+    exchange[1].as_object_mut().unwrap().remove("frames");
+    exchange[1].as_object_mut().unwrap().remove("compression");
+    exchange[3]["output"].as_object_mut().unwrap().remove("frames");
+    let req = video_request(exchange.clone());
+    validate_managed_history(&req.messages, Responses).unwrap();
+    let body = sent(&req, Responses).await;
+    assert_eq!(&body["input"].as_array().unwrap()[1..], exchange);
+}
+
+#[tokio::test]
+async fn malformed_video_replay_stops_before_http() {
     let server = gateway(Responses).await;
     let provider = provider(&server, Responses);
     for (index, key, value) in [
+        (1, "id", Value::Null),
+        (1, "id", json!(" ")),
+        (1, "call_id", json!("")),
+        (1, "video_id", json!(" ")),
+        (1, "status", Value::Null),
+        (1, "status", json!("incomplete")),
+        (1, "execution", Value::Null),
+        (1, "execution", json!("server")),
+        (1, "start_seconds", json!(-1)),
+        (1, "start_seconds", json!("0")),
+        (1, "end_seconds", Value::Null),
+        (1, "end_seconds", json!(0)),
+        (1, "start_seconds", json!(2)),
+        (1, "modalities", Value::Null),
+        (1, "modalities", json!([])),
+        (1, "modalities", json!(["audio", "other"])),
         (1, "modalities", json!(["frames", {"token":"PRIVATE-FIELD"}])),
+        (1, "frames", Value::Null),
+        (1, "frames", json!({"fps":0,"size":{"width":160,"height":90}})),
+        (1, "frames", json!({"fps":1,"size":{"width":0,"height":90}})),
+        (1, "frames", json!({"fps":1,"size":{"width":160}})),
+        (1, "compression", json!(-0.01)),
+        (1, "compression", json!(1.01)),
+        (1, "compression", json!("0")),
         (3, "status", json!("incomplete")),
         (
             3,
@@ -288,10 +324,13 @@ async fn malformed_video_replay_cannot_forward_local_paths_or_empty_media() {
         let mut exchange = video_exchange();
         exchange[index][key] = value;
         let req = video_request(exchange);
-        assert!(matches!(
-            validate_managed_history(&req.messages, Responses),
-            Err(ProviderError::ManagedHistoryIncompatible)
-        ));
+        assert!(
+            matches!(
+                validate_managed_history(&req.messages, Responses),
+                Err(ProviderError::ManagedHistoryIncompatible)
+            ),
+            "accepted invalid {key} on video item {index}"
+        );
         let error = provider.stream(&req).await.unwrap_err();
         assert!(matches!(error, ProviderError::ManagedHistoryIncompatible));
         assert!(!format!("{error:?} {error}").contains("PRIVATE-"));
