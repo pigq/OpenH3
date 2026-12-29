@@ -451,12 +451,10 @@ export class CloudVideoService {
     const binding = scope.requestId && this.state.bindings[scope.requestId];
     if (!binding) {
       const job = await this.replayAccount(scope, runtime, submissionId);
-      // An explicit check of a paused receipt may have been cancelled during authorization.
-      if (!refresh || !job?.readIssue || disconnected?.()) return job;
+      if (!refresh || !job?.readIssue) return job;
       const record = this.jobRecord(job.id, scope.requestId ?? scope.conversationId);
-      if (!(await this.recheckStopped(record, disconnected)) || disconnected?.()) return job;
-      await this.accountBroker.verify(runtime);
-      return this.authorizedAccountJob(record, scope);
+      await this.recheckStopped(record, runtime, () => this.assertAccountJob(record, scope), disconnected);
+      return disconnected?.() ? job : publicJob(record);
     }
     if (runtime.conversationId !== scope.conversationId || binding.conversationId !== scope.conversationId)
       throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
@@ -480,22 +478,33 @@ export class CloudVideoService {
         binding.managed ? MANAGED_H3_MODEL_ID : 'cloud-video:' + binding.connectionId
       );
     await assertCreation();
-    if (refresh && !disconnected?.() && (await this.recheckStopped(prior, disconnected)) && !disconnected?.()) {
-      await this.accountBroker.verify(runtime);
-      await assertCreation();
-    }
+    if (refresh) await this.recheckStopped(prior, runtime, assertCreation, disconnected);
     return publicJob(prior);
   }
-  private async recheckStopped(record: RecordJob, disconnected?: () => boolean) {
+  private async recheckStopped(
+    record: RecordJob,
+    runtime: MediaRuntime,
+    assertAccess: () => Promise<void>,
+    disconnected?: () => boolean
+  ) {
     if (
-      record.job.status === 'failed' &&
-      record.job.readIssue &&
-      ['limit', 'unavailable'].includes(record.job.readIssue.reason)
-    ) {
-      await this.readAccepted(record, true, disconnected);
-      return true;
-    }
-    return false;
+      record.job.status !== 'failed' ||
+      !record.job.readIssue ||
+      !['limit', 'unavailable'].includes(record.job.readIssue.reason) ||
+      disconnected?.()
+    )
+      return;
+    // Authorize active results before restarting automatic reads. Terminal results
+    // still need the same final access check after any download has finished.
+    let verified = false;
+    const verify = async () => {
+      await this.accountBroker.verify(runtime);
+      if (disconnected?.()) return;
+      await assertAccess();
+      verified = true;
+    };
+    await this.readAccepted(record, { verify, disconnected });
+    if (!verified && !disconnected?.()) await verify();
   }
   /** Recover a scoped task using its original account, without reading the catalog or attachments. */
   async replayAccount(
@@ -509,6 +518,10 @@ export class CloudVideoService {
     if (prior) return this.authorizedAccountJob(prior, scope);
   }
   private async authorizedAccountJob(record: RecordJob, scope: AccountScope) {
+    await this.assertAccountJob(record, scope);
+    return publicJob(record);
+  }
+  private async assertAccountJob(record: RecordJob, scope: AccountScope) {
     if (!('account' in record)) throw new Error('CLOUD_VIDEO_SCOPE_MISMATCH');
     await this.accountBroker.assertCreation(
       scope.conversationId,
@@ -518,7 +531,6 @@ export class CloudVideoService {
       accountMediaId(record.account.accountId, record.account.modelId)
     );
     await this.accountBroker.assertAccount(record.account);
-    return publicJob(record);
   }
   private accountJob(scope: AccountScope, submissionId: string): RecordJob | undefined {
     const requestId = scope.requestId ?? scope.conversationId;
@@ -858,8 +870,13 @@ export class CloudVideoService {
     fs.renameSync(temp, target);
   }
   /** Advance an accepted job using only its original receipt and binding. */
-  private async readAccepted(record: RecordJob, once = false, disconnected?: () => boolean): Promise<void> {
+  private async readAccepted(
+    record: RecordJob,
+    check?: { verify: () => Promise<void>; disconnected?: () => boolean }
+  ): Promise<void> {
     const { job } = record;
+    const once = !!check;
+    const disconnected = check?.disconnected;
     if (!job.remoteId || this.closed || this.active.has(job.id)) return;
     const operation = job.readIssue?.operation ?? (job.stage === 'downloading' ? 'download' : 'status');
     const retry = record.readRetry;
@@ -886,6 +903,11 @@ export class CloudVideoService {
           if (remote.status === 'completed')
             this.stopReading(record, 'download', 'unavailable', 'CLOUD_VIDEO_DOWNLOAD_PAUSED');
           return;
+        }
+        if (check && (remote.status === 'queued' || remote.status === 'in_progress')) {
+          // Leave the durable receipt paused and locked while the final grant is in flight.
+          await check.verify();
+          if (disconnected?.() || this.closed) return;
         }
         delete record.readRetry;
         delete job.readIssue;

@@ -1436,7 +1436,7 @@ describe('account media selection, execution and artifact delivery', () => {
       }
     );
 
-    it.each(['authorization', 'status'] as const)(
+    it.each(['authorization', 'status', 'final verification', 'final grant'] as const)(
       'leaves a paused receipt stopped when the observer disconnects during %s',
       async (phase) => {
         const f = await setup();
@@ -1458,10 +1458,21 @@ describe('account media selection, execution and artifact delivery', () => {
           entered.resolve();
           return release.promise;
         };
-        if (phase === 'authorization') {
-          const authorize = broker.assertAccount.bind(broker);
-          vi.spyOn(broker, 'assertAccount').mockImplementationOnce(async (account) => {
-            await authorize(account);
+        const finalCheck = phase === 'final verification' || phase === 'final grant';
+        if (phase !== 'status') {
+          const method = phase === 'final verification' ? 'verify' : 'assertAccount';
+          const authorize = broker[method].bind(broker);
+          const check = vi.spyOn(broker, method);
+          if (finalCheck) {
+            check.mockImplementationOnce(authorize);
+            f.onRead((operation, count) =>
+              operation === 'status' && count <= 2
+                ? Response.json({ success: true, data: { job_id: saved.jobs[0].job.remoteId, status: 'in_progress' } })
+                : undefined
+            );
+          }
+          check.mockImplementationOnce(async (value) => {
+            await authorize(value);
             await pause();
           });
         } else {
@@ -1482,16 +1493,25 @@ describe('account media selection, execution and artifact delivery', () => {
           controller.abort();
           expect((await observation).isError).toBe(true);
           await vi.waitFor(() => expect(lookup.mock.calls[0][4]?.()).toBe(true));
+          if (finalCheck) {
+            await f.service().poll();
+            expect(JSON.parse(f.persisted()).jobs[0].job.readIssue).toEqual({ operation: 'status', reason: 'limit' });
+          }
         } finally {
           release.resolve();
           await lookup.mock.results[0].value;
         }
         await f.service().poll();
         expect(f.downloads()).toBe(0);
-        expect(f.statusReads()).toBe(phase === 'status' ? 1 : 0);
+        expect(f.statusReads()).toBe(phase === 'authorization' ? 0 : 1);
         const resumed = await invoke('openh3_cloud_video_recover', { submissionId: f.submissionId });
-        expect(JSON.parse(resumed.content[0].text).job).toMatchObject({ id, status: 'succeeded' });
-        expect(f.statusReads()).toBe(1);
+        expect(JSON.parse(resumed.content[0].text).job).toMatchObject({
+          id,
+          status: finalCheck ? 'running' : 'succeeded',
+        });
+        await f.service().poll();
+        expect(f.service().job(id, f.conversationId).status).toBe('succeeded');
+        expect(f.statusReads()).toBe(finalCheck ? 3 : 1);
         expect(f.downloads()).toBe(1);
         expect(f.upstream).toHaveLength(1);
       }

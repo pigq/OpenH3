@@ -127,6 +127,8 @@ describe('persistent cloud video jobs', () => {
     ['managed', 'authorization'],
     ['manual', 'in_progress'],
     ['managed', 'completed'],
+    ['manual', 'final verification'],
+    ['managed', 'final creation check'],
   ] as const)('keeps a %s receipt stopped after disconnect during %s recovery', async (route, phase) => {
     const { service, adapter, connection, options } = fixture();
     const scope = { requestId: route, conversationId: 'conversation' };
@@ -144,8 +146,16 @@ describe('persistent cloud video jobs', () => {
     const authorize = vi.spyOn(accountBroker, 'assertCreation').mockResolvedValue(undefined);
     const resumed = new CloudVideoService({ ...options, accountBroker });
     const controller = new AbortController();
+    const finalCheck = phase === 'final verification' || phase === 'final creation check';
     if (phase === 'authorization') authorize.mockImplementationOnce(async () => controller.abort());
-    else
+    else if (finalCheck) {
+      adapter.retrieve.mockResolvedValueOnce({ id: 'remote-1', status: managed ? 'in_progress' : 'queued' });
+      const last = phase === 'final verification' ? verify : authorize;
+      last.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+        controller.abort();
+        await resumed.poll();
+      });
+    } else
       adapter.retrieve.mockImplementationOnce(async () => {
         controller.abort();
         return { id: 'remote-1', status: phase };
@@ -156,8 +166,8 @@ describe('persistent cloud video jobs', () => {
       status: 'failed',
       readIssue: { operation: phase === 'completed' ? 'download' : 'status', reason: 'unavailable' },
     });
-    expect(verify).toHaveBeenCalledOnce();
-    expect(authorize).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledTimes(finalCheck ? 2 : 1);
+    expect(authorize).toHaveBeenCalledTimes(phase === 'final creation check' ? 2 : 1);
     expect(adapter.retrieve).toHaveBeenCalledTimes(phase === 'authorization' ? 1 : 2);
     expect(adapter.download).not.toHaveBeenCalled();
 
@@ -165,7 +175,7 @@ describe('persistent cloud video jobs', () => {
       id,
       status: 'succeeded',
     });
-    expect(adapter.retrieve).toHaveBeenCalledTimes(phase === 'in_progress' ? 3 : 2);
+    expect(adapter.retrieve).toHaveBeenCalledTimes(finalCheck || phase === 'in_progress' ? 3 : 2);
     expect(adapter.download).toHaveBeenCalledExactlyOnceWith('remote-1');
     expect(adapter.submit).toHaveBeenCalledOnce();
     expect(resumed.connections()).toEqual([connection]);

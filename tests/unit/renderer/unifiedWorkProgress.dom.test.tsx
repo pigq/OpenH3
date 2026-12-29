@@ -29,6 +29,7 @@ it('keeps cloud generation active after the agent submission turn ends', () => {
 const mocks = vi.hoisted(() => ({
   activity: vi.fn(),
   cloudJob: vi.fn(),
+  account: undefined as { accountKey: string; session?: { state: 'connected' | 'disconnected' } } | undefined,
   authorize: vi.fn(),
   prefill: vi.fn(),
   h3Get: vi.fn(),
@@ -42,6 +43,9 @@ vi.mock('@/common/chat/document/creation/cloudVideoApi', () => ({
     job: mocks.cloudJob,
     artifactUrl: (id: string, _conversation: string, token?: string) => '/video/' + id + (token ? '?' + token : ''),
   },
+}));
+vi.mock('@/renderer/components/settings/SettingsModal/CloudAccount/Provider', () => ({
+  useOptionalCloudAccount: () => mocks.account,
 }));
 vi.mock('@/common/chat/document/h3JobApi', () => ({
   h3JobApi: {
@@ -150,6 +154,7 @@ const job = (status: ComfyGenerationJob['status'] = 'succeeded'): ComfyGeneratio
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.cloudJob.mockReset();
+  mocks.account = undefined;
   mocks.activity.mockResolvedValue({ operations: [], jobs: [] });
   mocks.authorize.mockResolvedValue(operation('running'));
   mocks.runtime.isProcessing = false;
@@ -586,7 +591,7 @@ describe('unified work projection', () => {
 });
 
 describe('work progress right-panel integration', () => {
-  it.each(['succeeded', 'running', 'wrong account'] as const)(
+  it.each(['succeeded', 'running', 'wrong account', 'remount', 'restored access'] as const)(
     'rechecks a stopped video once for both mounted views on a new recovery result (%s)',
     async (outcome) => {
       setCurrentConversation('c1');
@@ -598,13 +603,19 @@ describe('work progress right-panel integration', () => {
         status: 'queued',
       };
       const initial = tool('generate', 'openh3_cloud_video_generate', 'completed', {
-        output: JSON.stringify({ cloudVideoJobId: jobId, job: original }),
+        output: JSON.stringify({ cloudVideoJobId: jobId, job: outcome === 'remount' ? undefined : original }),
       });
-      mocks.cloudJob.mockResolvedValueOnce({
-        ...original,
-        status: 'failed',
-        readIssue: { operation: 'status', reason: 'limit' },
-      });
+      const restored = outcome === 'restored access';
+      if (restored)
+        mocks.cloudJob
+          .mockResolvedValueOnce({ ...original, status: 'running' })
+          .mockRejectedValueOnce(new Error('CLOUD_AUTH_REQUIRED'));
+      else
+        mocks.cloudJob.mockResolvedValueOnce({
+          ...original,
+          status: 'failed',
+          readIssue: { operation: 'status', reason: 'limit' },
+        });
       if (outcome === 'wrong account') mocks.cloudJob.mockRejectedValueOnce(new Error('CLOUD_MEDIA_ACCOUNT_CHANGED'));
       if (outcome === 'running') mocks.cloudJob.mockResolvedValueOnce({ ...original, status: 'running' });
       mocks.cloudJob.mockResolvedValue({ ...original, status: 'succeeded', playbackToken: 'verified' });
@@ -629,9 +640,12 @@ describe('work progress right-panel integration', () => {
           </SWRConfig>
         );
         await advance(0);
+        if (restored) await advance(2600);
         const row = document.querySelector('[data-work-task="generation"]');
         expect(row).toHaveAttribute('data-status', 'interrupted');
-        expect(screen.getByText('guid.creation.cloudVideoSetup.statusPaused')).toBeInTheDocument();
+        expect(
+          screen.getByText('guid.creation.cloudVideoSetup.' + (restored ? 'accessPaused' : 'statusPaused'))
+        ).toBeInTheDocument();
         const name = 'openh3_cloud_video_recover';
         const snapshot = {
           ...original,
@@ -645,8 +659,9 @@ describe('work progress right-panel integration', () => {
         const pending = tool('recover', name, 'running', { args: payload, output: JSON.stringify(payload) });
         await act(async () => update([initial, other, pending]));
         // Cover both a quick recovery inside SWR's deduplication window and a long pause.
-        await advance(outcome === 'succeeded' ? 100 : 8000);
-        expect(mocks.cloudJob).toHaveBeenCalledExactlyOnceWith(jobId, 'c1');
+        await advance(outcome === 'succeeded' || outcome === 'remount' ? 100 : 8000);
+        const initialReads = restored ? 2 : 1;
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(initialReads);
         const text = JSON.stringify(payload);
         const recovered: TMessage =
           outcome === 'running'
@@ -667,12 +682,18 @@ describe('work progress right-panel integration', () => {
                 },
               }
             : tool('recover', name, 'completed', { output: JSON.stringify({ content: [{ type: 'text', text }] }) });
+        if (outcome === 'remount') {
+          act(() => setCurrentConversation('c2'));
+          act(() => setCurrentConversation('c1'));
+          await advance(100);
+          expect(mocks.cloudJob).toHaveBeenCalledTimes(initialReads);
+          act(() => setCurrentConversation('c2'));
+        }
         await act(async () => update([initial, other, recovered]));
-        await advance(0);
-        expect(mocks.cloudJob.mock.calls).toEqual([
-          [jobId, 'c1'],
-          [jobId, 'c1'],
-        ]);
+        if (outcome === 'remount') act(() => setCurrentConversation('c1'));
+        await advance(100);
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(initialReads + 1);
+        expect(mocks.cloudJob).toHaveBeenLastCalledWith(jobId, 'c1');
         await act(async () => update([initial, other, { ...recovered }, tool('later', 'Read', 'completed')]));
         if (outcome === 'running') {
           expect(row).toHaveAttribute('data-status', 'running');
@@ -691,12 +712,49 @@ describe('work progress right-panel integration', () => {
           );
         }
         await advance(8000);
-        expect(mocks.cloudJob).toHaveBeenCalledTimes(outcome === 'running' ? 3 : 2);
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(initialReads + (outcome === 'running' ? 2 : 1));
       } finally {
         vi.useRealTimers();
       }
     }
   );
+  it('withholds account playback on returning to an unresolved session while keeping manual media available', async () => {
+    setCurrentConversation('c1');
+    const messages = [jobId, operationId].map((id) =>
+      tool(id, 'openh3_cloud_video_generate', 'completed', { output: JSON.stringify({ cloudVideoJobId: id }) })
+    );
+    mocks.cloudJob.mockImplementation(async (id: string) => ({
+      id,
+      conversationId: 'c1',
+      status: 'succeeded',
+      connectionId: id === jobId ? 'account-media' : 'manual',
+      playbackToken: id === jobId ? 'old-session' : undefined,
+    }));
+    const cache = new Map();
+    const chat = () => (
+      <SWRConfig value={{ provider: () => cache }}>
+        <MessageListProvider value={messages}>
+          <WorkProgressBridge conversationId='c1' />
+          <CloudVideoResult id={jobId} conversationId='c1' />
+          <CloudVideoResult id={operationId} conversationId='c1' />
+        </MessageListProvider>
+        <ConversationWorkProgress conversationId='c1' />
+      </SWRConfig>
+    );
+    mocks.account = { accountKey: 'unresolved' };
+    const view = render(chat());
+    const manual = 'video[src="/video/' + operationId + '"]';
+    await waitFor(() => expect(document.querySelector(manual)).toBeInTheDocument());
+    expect(document.querySelector('video[src*="old-session"]')).toBeNull();
+    mocks.account = { accountKey: 'connected', session: { state: 'connected' } };
+    view.rerender(chat());
+    await waitFor(() => expect(document.querySelectorAll('video')).toHaveLength(2));
+    mocks.account = { accountKey: 'unresolved' };
+    view.rerender(chat());
+    expect(document.querySelector('video[src*="old-session"]')).toBeNull();
+    expect(document.querySelector(manual)).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-work-task="generation"][data-status="completed"]')).toHaveLength(1);
+  });
   it('shares the original receipt lookup with the result card and only polls active cloud videos', async () => {
     setCurrentConversation('c1');
     const uncertain = '12345678-1234-1234-1234-123456789fea';

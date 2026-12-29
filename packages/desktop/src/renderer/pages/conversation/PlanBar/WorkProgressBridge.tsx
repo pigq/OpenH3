@@ -14,27 +14,19 @@ import { useCurrentConversation } from '@/renderer/pages/conversation/explorer/c
 import { useOptionalCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import { useH3Jobs } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
 import { useCloudVideoJob } from '@/renderer/pages/conversation/runtime/useCloudVideoJob';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr';
 import { projectWorkProgress, publishWorkProgress, workComfyIds, workCloudVideoResults } from './workProgress';
 
 type VideoObserverProps = {
   id: string;
   conversationId: string;
-  accountKey?: string;
   revision?: string;
   report: (id: string, job?: CloudVideoJob | null) => void;
 };
 
-function VideoObserver({ id, conversationId, accountKey, revision, report }: VideoObserverProps): null {
-  const { data, error, mutate } = useCloudVideoJob(id, conversationId, accountKey);
-  const previous = useRef(revision);
-  useEffect(() => {
-    // A stopped receipt has no polling timer. Refresh the shared card and panel once on a new result.
-    if (revision && previous.current !== revision && (!data || data.status === 'failed' || data.submissionUncertain))
-      void mutate();
-    previous.current = revision;
-  }, [revision, data, mutate]);
+function VideoObserver({ id, conversationId, revision, report }: VideoObserverProps): null {
+  const { data, error } = useCloudVideoJob(id, conversationId, revision ?? null);
   useEffect(() => {
     if (!data && !error) return;
     report(id, !error && data?.id === id && data.conversationId === conversationId ? data : null);
@@ -235,7 +227,6 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
           key={scope + id}
           id={id}
           conversationId={conversationId}
-          accountKey={accountKey}
           revision={revision}
           report={reportVideo}
         />

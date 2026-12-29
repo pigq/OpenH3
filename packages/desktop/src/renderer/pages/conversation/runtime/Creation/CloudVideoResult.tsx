@@ -9,7 +9,6 @@ import { ratioFromSize } from '@/renderer/pages/conversation/runtime/GenerationC
 import GenerationActions from '@/renderer/pages/conversation/runtime/GenerationCard/GenerationActions';
 import { useCloudVideoJob } from '../useCloudVideoJob';
 import { creationTurnResults } from './turnResults';
-import { useOptionalCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 
 export function cloudVideoJobIds(messages: Array<{ type: string; content: unknown }>): string[] {
   return [
@@ -29,8 +28,7 @@ export default function CloudVideoResult({ id, conversationId }: { id: string; c
   const { t } = useTranslation();
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
   const [now, setNow] = useState(Date.now);
-  const account = useOptionalCloudAccount();
-  const { data: job, error } = useCloudVideoJob(id, conversationId, account?.accountKey);
+  const { data: job, error } = useCloudVideoJob(id, conversationId);
   const issue = job?.readIssue;
   const accessLost = cloudVideoAccessLost(error);
   const active = !accessLost && job && ['queued', 'running'].includes(job.status);

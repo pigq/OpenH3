@@ -1,12 +1,22 @@
 import { cloudVideoAccessLost, type CloudVideoJob } from '@/common/chat/document/creation/cloudVideo';
 import { cloudVideoApi } from '@/common/chat/document/creation/cloudVideoApi';
+import { useOptionalCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import { useEffect, useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { unstable_serialize, useSWRConfig } from 'swr';
+
+const accountRequired = new Error('CLOUD_AUTH_REQUIRED');
 
 /** Share a scoped receipt read between the result card and the work panel. */
-export function useCloudVideoJob(id: string, conversationId: string, accountKey?: string) {
+export function useCloudVideoJob(id: string, conversationId: string, revision?: string | null) {
+  const account = useOptionalCloudAccount();
+  const accountKey = account?.accountKey;
+  const { cache, mutate } = useSWRConfig();
   const [polling, setPolling] = useState(false);
-  const { data, error, mutate } = useSWR<CloudVideoJob, Error>(
+  const {
+    data: receipt,
+    error: failure,
+    mutate: refresh,
+  } = useSWR<CloudVideoJob, Error>(
     ['cloud-video.job', conversationId, id, accountKey],
     () => cloudVideoApi.job(id, conversationId),
     {
@@ -17,7 +27,28 @@ export function useCloudVideoJob(id: string, conversationId: string, accountKey?
       revalidateOnFocus: false,
     }
   );
+  // Startup and logout can have the same unresolved account key. Never expose
+  // cached account media in that state. Manual connections need no account.
+  const blocked = account && account.session?.state !== 'connected' && receipt?.connectionId === 'account-media';
+  const data = blocked ? undefined : receipt;
+  const error = blocked ? accountRequired : failure;
   const active = !error && !!data && !data.submissionUncertain && ['queued', 'running'].includes(data.status);
   useEffect(() => setPolling(active), [active]);
-  return { data, error, mutate };
+  useEffect(() => {
+    // Only the work observer records tool updates. Keep its last revision across
+    // remounts, including a return within SWR's request deduplication window.
+    if (revision === undefined) return;
+    const key = ['cloud-video.revision', conversationId, id, accountKey];
+    const previous = cache.get(unstable_serialize(key))?.data;
+    if (previous === revision) return;
+    void mutate(key, revision, { revalidate: false });
+    if (
+      revision &&
+      previous !== undefined &&
+      !blocked &&
+      (error || !data || data.status === 'failed' || data.submissionUncertain)
+    )
+      void refresh();
+  }, [revision, conversationId, id, accountKey, cache, mutate, blocked, error, data, refresh]);
+  return { data, error };
 }
