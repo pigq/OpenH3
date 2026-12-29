@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloudVideoService } from '@/process/services/media/cloud/CloudVideoService';
+import { AccountMediaBroker } from '@/process/services/media/cloud/accountMediaBroker';
 import type { RemoteVideoJob } from '@/common/chat/document/creation/cloudVideo';
 
 const roots: string[] = [];
@@ -120,6 +121,54 @@ describe('persistent cloud video jobs', () => {
     adapter.retrieve.mockRejectedValue(Object.assign(new Error('unauthorized'), { status: 401 }));
     await service.poll();
     expect(service.job(job.id, 'conversation')).toMatchObject({ status: 'failed', error: 'CLOUD_VIDEO_HTTP_401' });
+  });
+  it.each([
+    ['manual', 'authorization'],
+    ['managed', 'authorization'],
+    ['manual', 'in_progress'],
+    ['managed', 'completed'],
+  ] as const)('keeps a %s receipt stopped after disconnect during %s recovery', async (route, phase) => {
+    const { service, adapter, connection, options } = fixture();
+    const scope = { requestId: route, conversationId: 'conversation' };
+    const runtime = { conversationId: scope.conversationId, userId: 'system_default_user', token: 'valid' };
+    const managed = route === 'managed';
+    service.bind(route, scope.conversationId, connection.id, managed);
+    const expected = managed ? { protocol: connection.protocol, baseUrl: connection.baseUrl } : undefined;
+    const { id } = await service.submit(route, { prompt: 'fox' }, 'original', expected);
+    adapter.retrieve.mockRejectedValueOnce(new Error('CLOUD_VIDEO_REMOTE_LOST'));
+    await service.poll();
+    service.close();
+
+    const accountBroker = new AccountMediaBroker(() => undefined);
+    const verify = vi.spyOn(accountBroker, 'verify').mockResolvedValue(undefined);
+    const authorize = vi.spyOn(accountBroker, 'assertCreation').mockResolvedValue(undefined);
+    const resumed = new CloudVideoService({ ...options, accountBroker });
+    const controller = new AbortController();
+    if (phase === 'authorization') authorize.mockImplementationOnce(async () => controller.abort());
+    else
+      adapter.retrieve.mockImplementationOnce(async () => {
+        controller.abort();
+        return { id: 'remote-1', status: phase };
+      });
+    await resumed.recoverVideo(scope, runtime, 'original', true, () => controller.signal.aborted);
+    await resumed.poll();
+    expect(resumed.job(id, scope.conversationId)).toMatchObject({
+      status: 'failed',
+      readIssue: { operation: phase === 'completed' ? 'download' : 'status', reason: 'unavailable' },
+    });
+    expect(verify).toHaveBeenCalledOnce();
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(adapter.retrieve).toHaveBeenCalledTimes(phase === 'authorization' ? 1 : 2);
+    expect(adapter.download).not.toHaveBeenCalled();
+
+    await expect(resumed.recoverVideo(scope, runtime, 'original', true)).resolves.toMatchObject({
+      id,
+      status: 'succeeded',
+    });
+    expect(adapter.retrieve).toHaveBeenCalledTimes(phase === 'in_progress' ? 3 : 2);
+    expect(adapter.download).toHaveBeenCalledExactlyOnceWith('remote-1');
+    expect(adapter.submit).toHaveBeenCalledOnce();
+    expect(resumed.connections()).toEqual([connection]);
   });
   it('reports an invalid completed file as a terminal failure without another download or generation', async () => {
     const { service, adapter } = fixture();

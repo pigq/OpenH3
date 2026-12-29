@@ -14,19 +14,27 @@ import { useCurrentConversation } from '@/renderer/pages/conversation/explorer/c
 import { useOptionalCloudAccount } from '@/renderer/components/settings/SettingsModal/CloudAccount/Provider';
 import { useH3Jobs } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
 import { useCloudVideoJob } from '@/renderer/pages/conversation/runtime/useCloudVideoJob';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr';
-import { projectWorkProgress, publishWorkProgress, workComfyIds, workCloudVideoIds } from './workProgress';
+import { projectWorkProgress, publishWorkProgress, workComfyIds, workCloudVideoResults } from './workProgress';
 
 type VideoObserverProps = {
   id: string;
   conversationId: string;
   accountKey?: string;
+  revision?: string;
   report: (id: string, job?: CloudVideoJob | null) => void;
 };
 
-function VideoObserver({ id, conversationId, accountKey, report }: VideoObserverProps): null {
-  const { data, error } = useCloudVideoJob(id, conversationId, accountKey);
+function VideoObserver({ id, conversationId, accountKey, revision, report }: VideoObserverProps): null {
+  const { data, error, mutate } = useCloudVideoJob(id, conversationId, accountKey);
+  const previous = useRef(revision);
+  useEffect(() => {
+    // A stopped receipt has no polling timer. Refresh the shared card and panel once on a new result.
+    if (revision && previous.current !== revision && (!data || data.status === 'failed' || data.submissionUncertain))
+      void mutate();
+    previous.current = revision;
+  }, [revision, data, mutate]);
   useEffect(() => {
     if (!data && !error) return;
     report(id, !error && data?.id === id && data.conversationId === conversationId ? data : null);
@@ -73,17 +81,12 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
           : 5000,
     }
   );
-  const cloudIds = useMemo(
-    () => [
-      ...new Set([
-        ...workCloudVideoIds(messages),
-        ...(creationData?.operations ?? []).flatMap((operation) =>
-          operation.cloudJobId ? [operation.cloudJobId] : []
-        ),
-      ]),
-    ],
-    [messages, creationData]
-  );
+  const cloudJobs = useMemo(() => {
+    const results = workCloudVideoResults(messages, conversationId);
+    for (const { cloudJobId } of creationData?.operations ?? [])
+      if (cloudJobId && !results.has(cloudJobId)) results.set(cloudJobId, undefined);
+    return [...results];
+  }, [messages, conversationId, creationData]);
   const scope = JSON.stringify([conversationId, accountKey]);
   const [videos, setVideos] = useState<{ scope: string; jobs: CloudVideoJob[]; unavailable: string[] }>();
   const reportVideo = useCallback<VideoObserverProps['report']>(
@@ -227,8 +230,15 @@ export default function WorkProgressBridge({ conversationId }: { conversationId:
     cloudData,
   ]);
   return activeConversation === conversationId
-    ? cloudIds.map((id) => (
-        <VideoObserver key={id} id={id} conversationId={conversationId} accountKey={accountKey} report={reportVideo} />
+    ? cloudJobs.map(([id, revision]) => (
+        <VideoObserver
+          key={scope + id}
+          id={id}
+          conversationId={conversationId}
+          accountKey={accountKey}
+          revision={revision}
+          report={reportVideo}
+        />
       ))
     : null;
 }

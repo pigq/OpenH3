@@ -38,7 +38,10 @@ const mocks = vi.hoisted(() => ({
   runtime: { isProcessing: false, hydrated: true, view: { pendingConfirmations: 0 } },
 }));
 vi.mock('@/common/chat/document/creation/cloudVideoApi', () => ({
-  cloudVideoApi: { job: mocks.cloudJob, artifactUrl: (id: string) => '/video/' + id },
+  cloudVideoApi: {
+    job: mocks.cloudJob,
+    artifactUrl: (id: string, _conversation: string, token?: string) => '/video/' + id + (token ? '?' + token : ''),
+  },
 }));
 vi.mock('@/common/chat/document/h3JobApi', () => ({
   h3JobApi: {
@@ -81,7 +84,7 @@ vi.mock('@/renderer/pages/conversation/runtime/Creation/ComfyOperationResult', (
   ),
 }));
 
-import { MessageListProvider } from '@/renderer/pages/conversation/Messages/hooks';
+import { MessageListProvider, useUpdateMessageList } from '@/renderer/pages/conversation/Messages/hooks';
 import WorkProgressBridge from '@/renderer/pages/conversation/PlanBar/WorkProgressBridge';
 import CloudVideoResult from '@/renderer/pages/conversation/runtime/Creation/CloudVideoResult';
 import { resetH3JobsForTest } from '@/renderer/pages/conversation/runtime/Creation/useH3Jobs';
@@ -146,6 +149,7 @@ const job = (status: ComfyGenerationJob['status'] = 'succeeded'): ComfyGeneratio
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.cloudJob.mockReset();
   mocks.activity.mockResolvedValue({ operations: [], jobs: [] });
   mocks.authorize.mockResolvedValue(operation('running'));
   mocks.runtime.isProcessing = false;
@@ -582,6 +586,117 @@ describe('unified work projection', () => {
 });
 
 describe('work progress right-panel integration', () => {
+  it.each(['succeeded', 'running', 'wrong account'] as const)(
+    'rechecks a stopped video once for both mounted views on a new recovery result (%s)',
+    async (outcome) => {
+      setCurrentConversation('c1');
+      const original = {
+        id: jobId,
+        conversationId: 'c1',
+        connectionId: 'account-media',
+        createdAt: '2026-10-27T00:00:00Z',
+        status: 'queued',
+      };
+      const initial = tool('generate', 'openh3_cloud_video_generate', 'completed', {
+        output: JSON.stringify({ cloudVideoJobId: jobId, job: original }),
+      });
+      mocks.cloudJob.mockResolvedValueOnce({
+        ...original,
+        status: 'failed',
+        readIssue: { operation: 'status', reason: 'limit' },
+      });
+      if (outcome === 'wrong account') mocks.cloudJob.mockRejectedValueOnce(new Error('CLOUD_MEDIA_ACCOUNT_CHANGED'));
+      if (outcome === 'running') mocks.cloudJob.mockResolvedValueOnce({ ...original, status: 'running' });
+      mocks.cloudJob.mockResolvedValue({ ...original, status: 'succeeded', playbackToken: 'verified' });
+      let update!: ReturnType<typeof useUpdateMessageList>;
+      function Observer() {
+        update = useUpdateMessageList();
+        return <WorkProgressBridge conversationId='c1' />;
+      }
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      vi.useFakeTimers();
+      try {
+        render(
+          <SWRConfig value={{ provider: () => new Map() }}>
+            <MessageListProvider value={[initial]}>
+              <Observer />
+              <CloudVideoResult id={jobId} conversationId='c1' />
+            </MessageListProvider>
+            <ConversationWorkProgress conversationId='c1' />
+          </SWRConfig>
+        );
+        await advance(0);
+        const row = document.querySelector('[data-work-task="generation"]');
+        expect(row).toHaveAttribute('data-status', 'interrupted');
+        expect(screen.getByText('guid.creation.cloudVideoSetup.statusPaused')).toBeInTheDocument();
+        const name = 'openh3_cloud_video_recover';
+        const snapshot = {
+          ...original,
+          status: outcome === 'running' ? 'running' : 'succeeded',
+          updatedAt: '2026-10-27T00:00:20Z',
+        };
+        const payload = { cloudVideoJobId: jobId, job: snapshot, stopPolling: snapshot.status === 'succeeded' };
+        const other = tool('elsewhere', name, 'completed', {
+          output: JSON.stringify({ ...payload, job: { ...snapshot, conversationId: 'c2' } }),
+        });
+        const pending = tool('recover', name, 'running', { args: payload, output: JSON.stringify(payload) });
+        await act(async () => update([initial, other, pending]));
+        // Cover both a quick recovery inside SWR's deduplication window and a long pause.
+        await advance(outcome === 'succeeded' ? 100 : 8000);
+        expect(mocks.cloudJob).toHaveBeenCalledExactlyOnceWith(jobId, 'c1');
+        const text = JSON.stringify(payload);
+        const recovered: TMessage =
+          outcome === 'running'
+            ? {
+                id: 'recover',
+                type: 'acp_tool_call',
+                conversation_id: 'c1',
+                content: {
+                  session_id: 'c1',
+                  update: {
+                    sessionUpdate: 'tool_call_update',
+                    tool_call_id: 'recover',
+                    status: 'completed',
+                    title: name,
+                    kind: 'read',
+                    content: [{ type: 'content', content: { type: 'text', text } }],
+                  },
+                },
+              }
+            : tool('recover', name, 'completed', { output: JSON.stringify({ content: [{ type: 'text', text }] }) });
+        await act(async () => update([initial, other, recovered]));
+        await advance(0);
+        expect(mocks.cloudJob.mock.calls).toEqual([
+          [jobId, 'c1'],
+          [jobId, 'c1'],
+        ]);
+        await act(async () => update([initial, other, { ...recovered }, tool('later', 'Read', 'completed')]));
+        if (outcome === 'running') {
+          expect(row).toHaveAttribute('data-status', 'running');
+          expect(screen.getByTestId('cloud-video-result')).toHaveAttribute('aria-busy', 'true');
+          await advance(2600);
+        }
+        if (outcome === 'wrong account') {
+          expect(row).toHaveAttribute('data-status', 'interrupted');
+          expect(screen.getByText('guid.creation.cloudVideoSetup.accessPaused')).toBeInTheDocument();
+          expect(document.querySelector('video')).toBeNull();
+        } else {
+          expect(row).toHaveAttribute('data-status', 'completed');
+          expect(screen.getByLabelText('guid.creation.cloudVideo')).toHaveAttribute(
+            'src',
+            '/video/' + jobId + '?verified'
+          );
+        }
+        await advance(8000);
+        expect(mocks.cloudJob).toHaveBeenCalledTimes(outcome === 'running' ? 3 : 2);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
   it('shares the original receipt lookup with the result card and only polls active cloud videos', async () => {
     setCurrentConversation('c1');
     const uncertain = '12345678-1234-1234-1234-123456789fea';

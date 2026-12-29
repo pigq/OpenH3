@@ -6,7 +6,7 @@ import useSWR from 'swr';
 /** Share a scoped receipt read between the result card and the work panel. */
 export function useCloudVideoJob(id: string, conversationId: string, accountKey?: string) {
   const [polling, setPolling] = useState(false);
-  const { data, error } = useSWR<CloudVideoJob, Error>(
+  const { data, error, mutate } = useSWR<CloudVideoJob, Error>(
     ['cloud-video.job', conversationId, id, accountKey],
     () => cloudVideoApi.job(id, conversationId),
     {
@@ -19,5 +19,5 @@ export function useCloudVideoJob(id: string, conversationId: string, accountKey?
   );
   const active = !error && !!data && !data.submissionUncertain && ['queued', 'running'].includes(data.status);
   useEffect(() => setPolling(active), [active]);
-  return { data, error };
+  return { data, error, mutate };
 }

@@ -480,7 +480,7 @@ export class CloudVideoService {
         binding.managed ? MANAGED_H3_MODEL_ID : 'cloud-video:' + binding.connectionId
       );
     await assertCreation();
-    if (refresh && (await this.recheckStopped(prior))) {
+    if (refresh && !disconnected?.() && (await this.recheckStopped(prior, disconnected)) && !disconnected?.()) {
       await this.accountBroker.verify(runtime);
       await assertCreation();
     }

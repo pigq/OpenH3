@@ -102,15 +102,32 @@ export function workComfyIds(messages: TMessage[]): { operations: string[]; jobs
     jobs: [...new Set(records.map((item) => item.comfyJobId).filter(uuid))],
   };
 }
-export function workCloudVideoIds(messages: Array<{ type: string; content: unknown }>): string[] {
-  return [
-    ...new Set(
-      messages
-        .flatMap(toolResultRecords)
-        .map((item) => item.cloudVideoJobId)
-        .filter(uuid)
-    ),
-  ];
+/** Tool snapshots only signal changes. Playback and status always come from the scoped job API. */
+export function workCloudVideoResults(messages: TMessage[], conversationId?: string) {
+  const results = new Map<string, string | undefined>();
+  for (const message of messages) {
+    if (conversationId && message.conversation_id !== conversationId) continue;
+    const completed =
+      (message.type === 'tool_call' && message.content.status === 'completed') ||
+      (message.type === 'acp_tool_call' && message.content.update?.status === 'completed') ||
+      message.type === 'tool_group';
+    const output =
+      conversationId && message.type === 'tool_group'
+        ? { type: message.type, content: message.content.filter((entry) => entry.status === 'Success') }
+        : message;
+    for (const { cloudVideoJobId: id, job } of toolResultRecords(output)) {
+      if (!uuid(id)) continue;
+      if (!results.has(id)) results.set(id, undefined);
+      if (!conversationId || !completed) continue;
+      const receipt = job as Partial<CloudVideoJob> | undefined;
+      if (receipt?.id === id && receipt.conversationId === conversationId && typeof receipt.status === 'string')
+        results.set(id, JSON.stringify([receipt.updatedAt ?? message.id, receipt.status, receipt.readIssue?.reason]));
+    }
+  }
+  return results;
+}
+export function workCloudVideoIds(messages: TMessage[]): string[] {
+  return [...workCloudVideoResults(messages).keys()];
 }
 
 function status(value: string | undefined): WorkStatus {
@@ -301,7 +318,7 @@ export function projectWorkProgress(
       const entries = message.content.filter(
         (entry) =>
           !h3ToolJobIds([{ type: 'tool_group', content: [entry] }]).length &&
-          !workCloudVideoIds([{ type: 'tool_group', content: [entry] }]).length &&
+          !workCloudVideoIds([{ ...message, content: [entry] }]).length &&
           !creationOperationIds([{ type: 'tool_group', content: [entry] }]).length
       );
       if (!entries.length) continue;
