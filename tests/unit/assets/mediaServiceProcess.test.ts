@@ -9,12 +9,41 @@ import {
   MEDIA_SERVICE_LISTENING,
   MediaServiceProcess,
   mediaServiceCorsHeaders,
+  selectMediaPort,
 } from '@/process/services/media/MediaServiceProcess';
 import * as accountChannel from '@/process/services/media/cloud/accountMediaChannel';
 import type { MediaServiceProcessOptions } from '@/process/services/media/MediaServiceProcess';
 import { acquireUpdateInstallLease } from '@/process/startup/updateInstallGuard';
 
 describe('media service process', () => {
+  it.each(['EADDRINUSE', 'EACCES'])(
+    'selects one OS-assigned port when the default is unavailable (%s)',
+    async (code) => {
+      vi.stubEnv('OPENH3_MEDIA_PORT', undefined);
+      vi.stubEnv('AIONUI_MEDIA_PORT', undefined);
+      const find = vi
+        .fn()
+        .mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+        .mockResolvedValueOnce(40123);
+      expect(await selectMediaPort(find)).toBe(40123);
+      expect(find.mock.calls).toEqual([[33002], []]);
+    }
+  );
+
+  it('respects the explicit port and only probes the default when there is no override', async () => {
+    const find = vi.fn().mockResolvedValue(33002);
+    vi.stubEnv('OPENH3_MEDIA_PORT', undefined);
+    vi.stubEnv('AIONUI_MEDIA_PORT', '34001');
+    expect(await selectMediaPort(find)).toBe(34001);
+    vi.stubEnv('OPENH3_MEDIA_PORT', '34002');
+    expect(await selectMediaPort(find)).toBe(34002);
+    expect(find).not.toHaveBeenCalled();
+    vi.stubEnv('OPENH3_MEDIA_PORT', undefined);
+    vi.stubEnv('AIONUI_MEDIA_PORT', undefined);
+    expect(await selectMediaPort(find)).toBe(33002);
+    expect(find.mock.calls).toEqual([[33002]]);
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.useRealTimers();

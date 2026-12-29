@@ -33,7 +33,7 @@ import { createShutdownRelaunchGate, shouldRegisterBackendStartup } from './proc
 import { ProcessConfig } from './process/utils/initStorage';
 import type { BackendStartupFailureInfo } from './common/types/platform/electron';
 import { registerWindowMaximizeListeners } from '@process/bridge';
-import { BackendLifecycleManager } from '@openh3/web-host';
+import { BackendLifecycleManager, findAvailablePort } from '@openh3/web-host';
 import { pathToFileURL } from 'node:url';
 import { createCloudAccountClient, trustedCloudSender } from '@process/bridge/applicationBridgeCore/cloudAccount';
 import type { CloudAccountRequest } from '@/common/types/platform/cloudAccount';
@@ -87,7 +87,7 @@ import {
   setIsQuitting,
 } from './process/utils/tray';
 import { readCloseToTraySetting } from './process/utils/closeToTraySetting';
-import { MediaServiceProcess } from './process/services/media/MediaServiceProcess';
+import { MediaServiceProcess, selectMediaPort } from './process/services/media/MediaServiceProcess';
 // @ts-expect-error - electron-squirrel-startup doesn't have types
 import electronSquirrelStartup from 'electron-squirrel-startup';
 
@@ -247,12 +247,6 @@ const backendManager = new BackendLifecycleManager(
 );
 const cloudCapability = randomBytes(32).toString('hex');
 const mediaIdentity = generateKeyPairSync('ed25519');
-const ownedMediaPort = Number(process.env.OPENH3_MEDIA_PORT ?? process.env.AIONUI_MEDIA_PORT ?? 33002);
-if (!isWebUIMode && !isRemoteMode)
-  backendManager.configureDesktopMedia(
-    ownedMediaPort,
-    mediaIdentity.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
-  );
 backendManager.configureCloudAccount(cloudCapability);
 backendManager.configurePaperApproval(async ({ plot, text, texts, image, images, bytes, price }) => {
   const details = [i18n.t('common.paperApproval.input', { bytes, text, texts })];
@@ -980,6 +974,21 @@ const handleAppReady = async (): Promise<void> => {
        * separate Chrome — the exact behaviour we are eliminating.
        */
       console.error('[CDP] Failed to start single-target bridge; agent browser control stays off.', error);
+    }
+  }
+
+  // Use a single port for Core, the media child and the renderer. A failed
+  // media listener must not prevent unrelated chat sessions from starting.
+  let ownedMediaPort: number | undefined;
+  if (!isWebUIMode && !isRemoteMode) {
+    try {
+      ownedMediaPort = await selectMediaPort(findAvailablePort);
+      backendManager.configureDesktopMedia(
+        ownedMediaPort,
+        mediaIdentity.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+      );
+    } catch (error) {
+      console.error('[OpenH3] Unable to select a local media port', error);
     }
   }
 

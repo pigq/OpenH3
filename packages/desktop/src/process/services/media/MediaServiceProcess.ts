@@ -7,6 +7,24 @@ import { resolveComfyResourcesRoot } from './comfy/planning/catalog';
 import { accountMediaFetch } from './cloud/accountMediaChannel';
 
 export const MEDIA_SERVICE_LISTENING = 'openh3:media:listening';
+const DEFAULT_MEDIA_PORT = 33002;
+
+function configuredMediaPort(): string | undefined {
+  return process.env.OPENH3_MEDIA_PORT ?? process.env.AIONUI_MEDIA_PORT;
+}
+
+/** Resolve a single loopback port before Core snapshots its media context. */
+export async function selectMediaPort(findPort: (preferred?: number) => Promise<number>): Promise<number> {
+  const configured = configuredMediaPort();
+  if (configured !== undefined) return Number(configured);
+  try {
+    return await findPort(DEFAULT_MEDIA_PORT);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EACCES' && code !== 'EADDRINUSE') throw error;
+    return findPort();
+  }
+}
 
 /** Permit the application renderer, including its exact development origin. */
 export function mediaServiceCorsHeaders(origin?: string, rendererUrl?: string): Record<string, string> {
@@ -72,7 +90,7 @@ export class MediaServiceProcess {
   private readonly mediaPublicKey?: string;
 
   constructor(private readonly options: MediaServiceProcessOptions) {
-    const configured = options.port ?? process.env.OPENH3_MEDIA_PORT ?? process.env.AIONUI_MEDIA_PORT ?? 33002;
+    const configured = options.port ?? configuredMediaPort() ?? DEFAULT_MEDIA_PORT;
     this.port = Number(configured);
     if (!Number.isInteger(this.port) || this.port < 1 || this.port > 65535)
       throw new Error('MEDIA_SERVICE_PORT_INVALID');
