@@ -143,11 +143,11 @@
       },
       "history_rejected": {
         "title": "Görüşme geçmişi kullanılamadı",
-        "body": "Bu istek model hizmetine ulaşmadı. Ücret alınmadı. Görüşmeniz kaydedildi. Yalnızca burada devam edemiyorsanız yeni bir görüşme başlatın."
+        "body": "Model hizmetine ulaşmayan bu istek için ücret alınmadı. Görüşmeniz kaydedildi. Yalnızca burada devam edemiyorsanız yeni bir görüşme başlatın."
       },
       "input_rejected": {
         "title": "Geçersiz girdi",
-        "body": "Bu istek model hizmetine ulaşmadı. Ücret alınmadı. Yeniden göndermeden önce mesajınızı ve varsa ekleri kontrol edin."
+        "body": "Model hizmetine ulaşmayan bu istek için ücret alınmadı. Yeniden göndermeden önce mesajınızı ve varsa ekleri kontrol edin."
       },
       "rate_limited": {
         "title": "Çok fazla istek gönderildi",

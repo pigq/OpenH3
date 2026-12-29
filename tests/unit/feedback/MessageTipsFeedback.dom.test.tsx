@@ -166,27 +166,31 @@ describe('Managed text error diagnostics', () => {
     vi.unstubAllGlobals();
   });
 
-  const routedTip = (row: IMessageTips, route: 'live' | 'history' | 'unbound') => {
-    const data = { ...row.content, source: 'send_failed', code: 'BAD_GATEWAY' };
+  const routedTip = (row: IMessageTips, route: 'error' | 'tips' | 'history' | 'unbound') => {
+    const data =
+      route === 'history'
+        ? { ...row.content, content: row.content.error!.message }
+        : { ...row.content, source: 'send_failed', code: 'BAD_GATEWAY' };
     const message =
-      route !== 'live'
+      route === 'history' || route === 'unbound'
         ? normalizeDbMessage({
             ...row,
             model_source: route === 'history' ? source : null,
             content: JSON.stringify(data),
           } as unknown as IMessageTips)
         : transformMessage({
-            type: 'tips',
-            data,
+            type: route,
+            data: route === 'error' ? row.content.error : data,
             model_source: source,
             conversation_id: 'conversation',
             msg_id: 'failure',
           });
     if (message?.type !== 'tips') throw new Error('expected error tip');
+    expect(message.model_source).toEqual(route === 'unbound' ? null : source);
     return message;
   };
 
-  it.each(['live', 'history', 'unbound'] as const)('shows the same safe diagnosis on the %s path', async (route) => {
+  it.each(['tips', 'history', 'unbound'] as const)('shows the same safe diagnosis on the %s path', async (route) => {
     const user = userEvent.setup();
     const message = routedTip(failure(), route);
     render(<MessageTips message={message} />);
@@ -205,6 +209,16 @@ describe('Managed text error diagnostics', () => {
   });
 
   const admission = { ...detail, reason: 'history_rejected', stage: 'admission', status: 400 };
+  const historyRejection = [
+    admission,
+    'Conversation history couldn’t be used',
+    /conversation is saved.*if you can’t continue here/i,
+  ] as const;
+  const inputRejection = [
+    { ...admission, reason: 'input_rejected', protocol: 'responses', request_id: null },
+    'Invalid input',
+    /check your message and any attachments/i,
+  ] as const;
   const admissionTip = (data: string): IMessageTips => {
     const message = failure(data);
     message.content.error!.code = 'USER_LLM_PROVIDER_INVALID_REQUEST';
@@ -213,35 +227,39 @@ describe('Managed text error diagnostics', () => {
   };
 
   it.each([
-    ['live', admission, 'Conversation history couldn’t be used', /conversation is saved.*if you can’t continue here/i],
-    [
-      'unbound',
-      { ...admission, reason: 'input_rejected', protocol: 'responses', request_id: null },
-      'Invalid input',
-      /check your message and any attachments/i,
-    ],
-  ] as const)('explains a verified %s admission rejection without replay', async (route, data, title, guidance) => {
-    const user = userEvent.setup();
-    const message = routedTip(admissionTip(JSON.stringify(data)), route);
-    const onClick = vi.fn();
-    render(
-      <MessageTips message={message} recoveryAction={{ kind: 'resend', onClick, disabled: false, loading: false }} />
-    );
-    expect(screen.getByText(title)).toBeVisible();
-    expect(screen.getByText(guidance)).toBeVisible();
-    expect(document.body).toHaveTextContent('This request didn’t reach the model service. You weren’t charged.');
-    expect(screen.queryByRole('button', { name: /Send again|settings.cloudAccount/ })).toBeNull();
-    await user.click(screen.getByText('common.technical_details'));
-    expect(document.body).toHaveTextContent(data.reason);
-    expect(document.body).toHaveTextContent('"stage": "admission"');
-    expect(document.body).not.toHaveTextContent(/private|USER_LLM_PROVIDER|provider rejected|API key|balance/i);
-    await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
-    expect(JSON.parse(await navigator.clipboard.readText())).toEqual({ ...data, client_version: '3.1.8' });
-    expect(onClick).not.toHaveBeenCalled();
-    const snapshot = projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 });
-    expect(workProgressFailureReason(snapshot, resolveConversationKey as TFunction)).toBe(title);
-    expect(JSON.stringify(snapshot)).not.toMatch(/private|request_id/);
-  });
+    ['error', ...historyRejection],
+    ['error', ...inputRejection],
+    ['history', ...historyRejection],
+    ['history', ...inputRejection],
+    ['tips', ...historyRejection],
+    ['unbound', ...inputRejection],
+  ] as const)(
+    'explains an admission rejection on the %s path without replay %#',
+    async (route, data, title, guidance) => {
+      const user = userEvent.setup();
+      const message = routedTip(admissionTip(JSON.stringify(data)), route);
+      const onClick = vi.fn();
+      render(
+        <MessageTips message={message} recoveryAction={{ kind: 'resend', onClick, disabled: false, loading: false }} />
+      );
+      expect(screen.getByText(title)).toBeVisible();
+      expect(screen.getByText(guidance)).toBeVisible();
+      expect(document.body).toHaveTextContent(
+        'This request didn’t reach the model service, so you weren’t charged for it.'
+      );
+      expect(screen.queryByRole('button', { name: /Send again|settings.cloudAccount/ })).toBeNull();
+      await user.click(screen.getByText('common.technical_details'));
+      expect(document.body).toHaveTextContent(data.reason);
+      expect(document.body).toHaveTextContent('"stage": "admission"');
+      expect(document.body).not.toHaveTextContent(/private|USER_LLM_PROVIDER|provider rejected|API key|balance/i);
+      await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+      expect(JSON.parse(await navigator.clipboard.readText())).toEqual({ ...data, client_version: '3.1.8' });
+      expect(onClick).not.toHaveBeenCalled();
+      const snapshot = projectWorkProgress([message], { isProcessing: false, hydrated: true, pendingConfirmations: 0 });
+      expect(workProgressFailureReason(snapshot, resolveConversationKey as TFunction)).toBe(title);
+      expect(JSON.stringify(snapshot)).not.toMatch(/private|request_id/);
+    }
+  );
 
   it.each([
     { stage: 'request' },
