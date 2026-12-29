@@ -546,6 +546,54 @@ async fn mount_v2_catalog(server: &MockServer) {
 }
 
 #[tokio::test]
+async fn v2_dynamic_image_uses_provider_defaults_and_ambiguous_ids_never_dispatch() {
+    let (app, server, _, _) = router(true).await;
+    login_app(&app, &server).await;
+    let model = json!({"model_id":"future-image","display_name":"Future","kind":"image",
+        "modes":["text_to_image"],"sizes":[],"ratios":[]});
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(path("/api/openh3/media-models/v2"))
+        .respond_with(move |_: &wiremock::Request| {
+            let mut rows = vec![model.clone()];
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0 {
+                rows.push(json!({"model_id":"future-image","kind":"malformed"}));
+            }
+            ok(json!({"version":2,"models":rows}))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let png = b"\x89PNG\r\n\x1a\noutput";
+    Mock::given(path("/v1/images/generations"))
+        .and(method("POST"))
+        .and(body_json(json!({"model":"future-image","prompt":"fixture","mode":"text_to_image","n":1,"response_format":"b64_json"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{"b64_json":STANDARD.encode(png)}]})))
+        .expect(1)
+        .mount(&server).await;
+    let view = response(&app, request("GET", "/media/session", "", &[MEDIA]), StatusCode::OK).await;
+    let input =
+        json!({"binding":view["data"]["binding"],"model":"future-image","prompt":"fixture","mode":"text_to_image"});
+    assert_eq!(bytes(&app, "/media/image", input.clone(), "image/png").await, png);
+    let denied = response(
+        &app,
+        request("POST", "/media/image", &input.to_string(), &POST_HEADERS),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(denied["code"], "CLOUD_MEDIA_MODEL_UNAVAILABLE");
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().starts_with("/v1/"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn v2_image_edit_and_video_keep_all_references_order_and_pinned_parameters() {
     let (app, server, _, _) = router(true).await;
     login_app(&app, &server).await;

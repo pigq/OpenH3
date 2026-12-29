@@ -1,5 +1,5 @@
 //! Grant-bound media catalog, inference, and resumable video job handles.
-use super::super::VideoSubmissionError;
+use super::super::{VideoSubmissionError, client::MediaRequest};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -242,7 +242,7 @@ impl CloudAccountService {
         result
     }
 
-    async fn infer(&self, s: &Stored, path: &str, body: Option<&serde_json::Value>, limit: usize) -> Result<Vec<u8>> {
+    async fn infer(&self, s: &Stored, path: &str, body: MediaRequest<'_>, limit: usize) -> Result<Vec<u8>> {
         let key = s.inference_key.as_deref().ok_or(Error::Authentication)?;
         self.while_connected(s, self.gateway()?.media_call(path, key, body, limit))
             .await
@@ -267,7 +267,7 @@ impl CloudAccountService {
             .infer(
                 &s,
                 "v1/images/generations",
-                Some(&body),
+                MediaRequest::Json(&body),
                 IMAGE_LIMIT.div_ceil(3) * 4 + 65536,
             )
             .await?;
@@ -314,7 +314,7 @@ impl CloudAccountService {
             CloudMediaCapability::TextToVideo
         };
         let s = self.admitted(owner, &input.binding, &model, cap).await?;
-        self.submit_video(&s, &body, input.binding).await
+        self.submit_video(&s, MediaRequest::Json(&body), input.binding).await
     }
 
     /// Both catalog versions cross the same dispatch boundary. A local account
@@ -322,7 +322,7 @@ impl CloudAccountService {
     async fn submit_video(
         &self,
         grant: &Stored,
-        body: &serde_json::Value,
+        body: MediaRequest<'_>,
         binding: String,
     ) -> std::result::Result<CloudMediaJob, VideoSubmissionError> {
         use VideoSubmissionError::{Dispatched, NotSent, Uncertain};
@@ -332,7 +332,7 @@ impl CloudAccountService {
         let result = self
             .while_connected(grant, async {
                 dispatched = true;
-                gateway.media_call("v1/videos", key, Some(body), 65536).await
+                gateway.media_call("v1/videos", key, body, 65536).await
             })
             .await;
         let bytes = result.map_err(|error| match error {
@@ -367,7 +367,9 @@ impl CloudAccountService {
 
     pub async fn video_status(&self, owner: &str, input: CloudMediaJobRequest) -> Result<CloudMediaJob> {
         let (s, id) = self.open_job(owner, &input).await?;
-        let bytes = self.infer(&s, &format!("v1/videos/{id}"), None, 65536).await?;
+        let bytes = self
+            .infer(&s, &format!("v1/videos/{id}"), MediaRequest::Get, 65536)
+            .await?;
         let remote: RemoteJob = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
         if remote.id != id {
             return Err(Error::Protocol);
@@ -382,7 +384,7 @@ impl CloudAccountService {
         let _slot = self.transfer_slot()?;
         let (s, id) = self.open_job(owner, &input).await?;
         let bytes = self
-            .infer(&s, &format!("v1/videos/{id}/content"), None, VIDEO_LIMIT)
+            .infer(&s, &format!("v1/videos/{id}/content"), MediaRequest::Get, VIDEO_LIMIT)
             .await?;
         if bytes.get(4..8) != Some(b"ftyp") || bytes.len() < 12 {
             return Err(Error::Protocol);

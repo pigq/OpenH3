@@ -18,6 +18,14 @@ pub(super) struct Gateway {
     client: Client,
     endpoint: Url,
 }
+
+/// Billable v2 bodies have already been encoded and size-checked before dispatch.
+pub(super) enum MediaRequest<'a> {
+    Get,
+    Json(&'a serde_json::Value),
+    V2(Vec<u8>),
+}
+
 impl Gateway {
     pub fn new(config: &CloudAccountConfig) -> Result<Option<Self>> {
         let Some(endpoint) = &config.endpoint else {
@@ -201,13 +209,20 @@ impl Gateway {
         &self,
         path: &str,
         key: &str,
-        body: Option<&serde_json::Value>,
+        body: MediaRequest<'_>,
         limit: usize,
     ) -> Result<Vec<u8>> {
         let url = self.endpoint.join(path).map_err(|_| Error::Protocol)?;
+        let read = matches!(body, MediaRequest::Get);
+        let v2 = matches!(body, MediaRequest::V2(_));
         let request = match body {
-            Some(body) => self.client.post(url).json(body),
-            None => self.client.get(url),
+            MediaRequest::Json(value) => self.client.post(url).json(value),
+            MediaRequest::V2(bytes) => self
+                .client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes),
+            MediaRequest::Get => self.client.get(url),
         };
         let response = request
             .bearer_auth(key)
@@ -217,7 +232,6 @@ impl Gateway {
             .map_err(|_| Error::Transport)?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let v2 = body.is_some_and(|body| body.get("mode").is_some());
             let retry_after = response
                 .headers()
                 .get("retry-after")
@@ -249,7 +263,7 @@ impl Gateway {
                     }
                 }
                 403 => Error::Policy,
-                404 if body.is_none() => Error::MediaJobNotFound,
+                404 if read => Error::MediaJobNotFound,
                 404 => Error::Policy,
                 429 => Error::RateLimited { retry_after: None },
                 408 => Error::Transport,

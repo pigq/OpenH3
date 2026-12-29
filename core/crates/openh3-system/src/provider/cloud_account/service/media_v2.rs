@@ -206,7 +206,7 @@ fn model(value: Value, grant: &Stored) -> Option<CloudMediaModelV2> {
 }
 
 impl CloudAccountService {
-    async fn media_catalog_v2_for(&self, grant: &Stored) -> Result<Vec<CloudMediaModelV2>> {
+    async fn media_catalog_v2_for(&self, grant: &Stored) -> Result<Vec<Value>> {
         let response = self
             .gateway()?
             .get::<Catalog>("media-models/v2", Some(&grant.credentials.access_token))
@@ -225,15 +225,20 @@ impl CloudAccountService {
         {
             return Err(Error::Protocol);
         }
+        Ok(catalog.models)
+    }
+
+    pub async fn media_models_v2(&self, owner: &str) -> Result<CloudMediaModelsV2> {
+        let grant = self.connected(owner).await?;
+        let entries = self.media_catalog_v2_for(&grant).await?;
         // All occurrences of an ambiguous ID are removed, including malformed entries.
-        let mut counts = HashMap::new();
-        for value in &catalog.models {
+        let mut counts = HashMap::with_capacity(entries.len());
+        for value in &entries {
             if let Some(id) = value.get("model_id").and_then(Value::as_str) {
                 *counts.entry(id.to_owned()).or_insert(0usize) += 1;
             }
         }
-        let models = catalog
-            .models
+        let models = entries
             .into_iter()
             .filter(|value| {
                 value
@@ -241,15 +246,9 @@ impl CloudAccountService {
                     .and_then(Value::as_str)
                     .is_some_and(|id| counts.get(id) == Some(&1))
             })
-            .filter_map(|value| model(value, grant))
+            .filter_map(|value| model(value, &grant))
             .collect();
-        self.check_generation(&grant.owner, grant.generation).await?;
-        Ok(models)
-    }
-
-    pub async fn media_models_v2(&self, owner: &str) -> Result<CloudMediaModelsV2> {
-        let grant = self.connected(owner).await?;
-        let models = self.media_catalog_v2_for(&grant).await?;
+        self.check_generation(owner, grant.generation).await?;
         // Reuse the validated current-grant identity, never the gateway's projection.
         binding_id(&grant)?;
         Ok(CloudMediaModelsV2 {
@@ -269,11 +268,18 @@ impl CloudAccountService {
         kind: CloudMediaKind,
     ) -> Result<(Stored, CloudMediaModelV2)> {
         let grant = self.media_grant(owner, binding).await?;
-        let model = self
+        // Only the selected model needs decoding at submission. Count duplicates
+        // before validating its kind so an invalid sibling cannot shadow a row.
+        let mut matches = self
             .media_catalog_v2_for(&grant)
             .await?
             .into_iter()
-            .find(|model| model.model_id == id && model.kind == kind)
+            .filter(|entry| entry["model_id"] == id);
+        let selected = matches.next().filter(|_| matches.next().is_none());
+        let model = selected.and_then(|entry| model(entry, &grant));
+        self.check_generation(owner, grant.generation).await?;
+        let model = model
+            .filter(|model| model.kind == kind)
             .ok_or(Error::MediaModelUnavailable)?;
         if !model.modes.contains(&mode) {
             return Err(Error::MediaCapabilityUnsupported);
@@ -303,7 +309,7 @@ impl CloudAccountService {
         )?;
         body["response_format"] = "b64_json".into();
         body["n"] = 1.into();
-        body_budget(&body, 24 * MIB)?;
+        let encoded = encode_body(body, 24 * MIB)?;
         let path = match input.mode {
             CloudMediaMode::TextToImage => "v1/images/generations",
             CloudMediaMode::ImageEdit => "v1/images/edits",
@@ -311,7 +317,12 @@ impl CloudAccountService {
         };
         // These fixed native routes use the explicit v2 fields. No conversion or paid fallback is allowed.
         let bytes = self
-            .infer(&grant, path, Some(&body), IMAGE_LIMIT.div_ceil(3) * 4 + 65536)
+            .infer(
+                &grant,
+                path,
+                MediaRequest::V2(encoded),
+                IMAGE_LIMIT.div_ceil(3) * 4 + 65536,
+            )
             .await?;
         let output: ImageResult = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
         drop(bytes);
@@ -340,8 +351,9 @@ impl CloudAccountService {
             input.references,
             input.options,
         )?;
-        body_budget(&body, 32 * MIB)?;
-        self.submit_video(&grant, &body, input.binding).await
+        let encoded = encode_body(body, 32 * MIB)?;
+        self.submit_video(&grant, MediaRequest::V2(encoded), input.binding)
+            .await
     }
 }
 
@@ -457,22 +469,14 @@ fn validate_references(
     Ok(())
 }
 
-/// Count the fully encoded JSON without allocating another copy of private reference bytes.
-fn body_budget(body: &Value, limit: usize) -> Result<()> {
-    struct Budget(usize);
-    impl std::io::Write for Budget {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or(std::io::ErrorKind::FileTooLarge)?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+/// Check the exact bytes to be sent, including JSON escapes. The decoded
+/// references have already passed per-image and aggregate size limits.
+fn encode_body(body: Value, limit: usize) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(&body).map_err(|_| Error::MediaInputInvalid)?;
+    if bytes.len() > limit {
+        return Err(Error::MediaReferenceTooLarge);
     }
-    serde_json::to_writer(Budget(limit), body).map_err(|_| Error::MediaReferenceTooLarge)
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -519,7 +523,7 @@ mod tests {
         );
         // 24 MiB of decoded bytes already consumes 32 MiB in base64; JSON overhead cannot fit.
         let body = json!({"mode":"multi_reference_video", "references": references});
-        assert_eq!(body_budget(&body, 32 * MIB), Err(Error::MediaReferenceTooLarge));
+        assert_eq!(encode_body(body, 32 * MIB), Err(Error::MediaReferenceTooLarge));
         references.push(CloudMediaReferenceV2 {
             mime_type: "image/png".into(),
             data: STANDARD.encode(b"\x89PNG\r\n\x1a\n"),
@@ -543,7 +547,10 @@ mod tests {
         // Two backslashes and a quote require JSON escaping; this serializes to exactly 14 bytes.
         let body = json!({"a":"\\\\\""});
         assert_eq!(serde_json::to_string(&body).unwrap().len(), 14);
-        assert_eq!(body_budget(&body, 14), Ok(()));
-        assert_eq!(body_budget(&body, 13), Err(Error::MediaReferenceTooLarge));
+        assert_eq!(
+            encode_body(body.clone(), 14).unwrap(),
+            serde_json::to_vec(&body).unwrap()
+        );
+        assert_eq!(encode_body(body, 13), Err(Error::MediaReferenceTooLarge));
     }
 }

@@ -64,7 +64,7 @@ impl CloudAccountService {
             ),
             _ => return Err(Error::Policy),
         };
-        let bytes = self.infer(&grant, path, Some(&body), 2 * MIB).await?;
+        let bytes = self.infer(&grant, path, MediaRequest::Json(&body), 2 * MIB).await?;
         let response: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
         let text = extract_text(&response, &model.protocol).ok_or(Error::Protocol)?;
         if text.trim().is_empty() || text.len() > 256 * 1024 || contains_grant_secret(&text, &grant) {

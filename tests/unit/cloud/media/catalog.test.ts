@@ -30,6 +30,29 @@ const catalog = (models: unknown[]) => ({
   secret_unknown: 'strip me',
 });
 describe('public account media v2', () => {
+  it('keeps provider defaults when there are no proven size or ratio choices', () => {
+    const selected = accountMediaCatalogV2.parse(
+      catalog([
+        {
+          model_id: 'future-image',
+          display_name: 'Future',
+          kind: 'image',
+          modes: ['text_to_image'],
+          sizes: [],
+          ratios: [],
+        },
+      ])
+    ).models[0];
+    const input = { prompt: 'landscape', mode: 'text_to_image' as const };
+    expect(normalizeAccountMediaInput(selected, input)).toEqual({ input, adjustments: [] });
+    expect(() => normalizeAccountMediaInput(selected, { ...input, size: '1024x1024' })).toThrow(
+      'CLOUD_MEDIA_SIZE_UNSUPPORTED'
+    );
+    expect(() => normalizeAccountMediaInput(selected, { ...input, mode: 'image_edit' })).toThrow(
+      'CLOUD_MEDIA_CAPABILITY_UNSUPPORTED'
+    );
+  });
+
   it('preserves only the optional current-group display price fields, including zero and starting prices', () => {
     const prices = [
       { unit: 'image', usd: 0.08 },
