@@ -54,6 +54,52 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_long_histories_have_the_same_wire_shape_on_both_openai_paths() {
+        let mut req = test_request(test_tools(), None);
+        for round in 0..64 {
+            req.messages.push(Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::Text {
+                        text: format!("read {round}"),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "reused".into(),
+                        name: "read".into(),
+                        input: json!({"path":format!("file {round}")}),
+                        extra: None,
+                    },
+                ],
+            ));
+            req.messages.push(Message::new(
+                Role::Tool,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "reused".into(),
+                    content: format!("result {round}\n{}", "x".repeat(4096)),
+                    is_error: false,
+                }],
+            ));
+        }
+        for mode in [OpenAiApiMode::ChatCompletions, OpenAiApiMode::Responses] {
+            let mut compat = ProviderCompat::openai_defaults();
+            compat.transport.openai_api_mode = Some(mode);
+            let (managed, _) = project_managed(&req, &compat).unwrap();
+            let byok = match mode {
+                OpenAiApiMode::ChatCompletions => {
+                    assert_eq!(managed["messages"].as_array().unwrap().len(), 2 + 64 * 2);
+                    OpenAiProjector::project(&req, &compat)
+                }
+                OpenAiApiMode::Responses => {
+                    assert_eq!(managed["input"].as_array().unwrap().len(), 1 + 64 * 3);
+                    OpenAiResponsesProjector::project(&req, &compat)
+                }
+            }
+            .unwrap();
+            assert_eq!(managed, byok);
+        }
+    }
+
+    #[test]
     fn test_build_tools_deferred_has_empty_parameters() {
         let tools = vec![
             ToolDef {

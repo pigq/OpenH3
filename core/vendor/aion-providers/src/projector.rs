@@ -1,7 +1,7 @@
 use aion_config::compat::{self, OpenAiApiMode, ProviderCompat, ToolWireShape};
 use aion_config::schema::legalize_json_schema;
 use aion_types::llm::{LlmRequest, ThinkingConfig};
-use aion_types::message::{ContentBlock, Message, Role};
+use aion_types::message::{ContentBlock, Message, Role, SUPPORTED_IMAGE_MEDIA_TYPES};
 use aion_types::tool::{ToolDef, truncate_deferred_description};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::ProviderError;
 use crate::openai_responses::PROVIDER_ITEM_OWNER;
-use crate::openai_responses_projector::OpenAiResponsesProjector;
+use crate::openai_responses_projector::{OpenAiResponsesProjector, recorded_call};
 use crate::{anthropic_shared, openai_messages};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,7 +205,7 @@ impl OpenAiProjector {
         if !request.tools.is_empty() && compat.emit_tools() {
             let tools = project_tools(&request.tools, Self::resolved_tool_wire_shape(compat));
             tool_count = tools.len();
-            body["tools"] = json!(tools);
+            body["tools"] = Value::Array(tools);
         } else if !request.tools.is_empty() {
             tracing::warn!(
                 target: "aion_providers",
@@ -247,30 +247,45 @@ impl OpenAiProjector {
 /// binding or appending another turn. The caller checks the new grant, which
 /// is also enforced on the actual request, including images from earlier turns.
 pub fn validate_managed_history(messages: &[Message], mode: OpenAiApiMode) -> Result<(), ProviderError> {
-    validate_managed_input(messages, mode, None)
+    managed_input(messages, mode, None).map(drop)
 }
 
 // Only saved history may contain unresolved local references. The host checks
 // grants and materializes them before submission. Never project a local path.
-fn validate_managed_input(
+fn managed_input(
     messages: &[Message],
     mode: OpenAiApiMode,
-    submission: Option<&ProviderCompat>,
-) -> Result<(), ProviderError> {
+    submission: Option<(&str, &ProviderCompat)>,
+) -> Result<Vec<Value>, ProviderError> {
     use ProviderError::ManagedHistoryIncompatible as Incompatible;
+    let chat = mode == OpenAiApiMode::ChatCompletions;
+    let mut wire = Vec::new();
+    let mut content = Vec::new();
+    if let Some((system, _)) = submission {
+        wire.reserve(messages.len() + 1);
+        if chat && !system.is_empty() {
+            wire.push(openai_messages::message(Role::System, Value::String(system.to_owned())));
+        }
+    }
     let mut pending = HashSet::new();
     let mut turn = None;
     let mut videos = HashSet::new();
     for message in messages {
+        let mut calls = Vec::new();
         // Native video calls and their outputs belong to one assistant round.
         let mut video_calls = HashMap::new();
-        if !pending.is_empty()
-            && (!matches!(message.role, Role::User | Role::Tool)
-                || turn.zip(message.turn_id.as_deref()).is_some_and(|(a, b)| a != b))
-        {
-            return Err(Incompatible);
+        if !pending.is_empty() {
+            if !matches!(message.role, Role::User | Role::Tool)
+                || turn.zip(message.turn_id.as_deref()).is_some_and(|(a, b)| a != b)
+            {
+                return Err(Incompatible);
+            }
+            // Legacy calls can lack a turn ID. The first tagged reply still
+            // binds all remaining parallel replies to that same turn.
+            turn = turn.or(message.turn_id.as_deref());
         }
-        let mixed_reply = mode == OpenAiApiMode::Responses
+        let mixed_reply = !pending.is_empty()
+            && mode == OpenAiApiMode::Responses
             && message
                 .content
                 .iter()
@@ -287,71 +302,83 @@ fn validate_managed_input(
                         return Err(Incompatible);
                     }
                     turn = message.turn_id.as_deref();
-                    if let Some(raw) = response_call(extra)
-                        && (raw["type"] != "function_call"
-                            || raw["name"] != *name
-                            || raw["call_id"] != *id
-                            || !valid_item_fields(raw)
-                            || !raw["arguments"]
-                                .as_str()
-                                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                                .is_some_and(|arguments| arguments == *input))
+                    let raw = recorded_call(extra);
+                    let arguments = submission
+                        .map(|_| serde_json::to_string(input))
+                        .transpose()
+                        .map_err(|_| Incompatible)?;
+                    if let Some(raw) = raw
+                        && !matches_recorded_call(raw, id, name, input, arguments.as_deref())
                     {
                         return Err(Incompatible);
                     }
+                    if let Some(arguments) = arguments {
+                        let mut call = openai_messages::function_call(mode, id, name, arguments);
+                        if chat {
+                            calls.push(call);
+                        } else {
+                            flush_content(&mut wire, &mut content, message.role, mode);
+                            if let Some(raw) = raw {
+                                copy_item_fields(raw, &mut call);
+                            }
+                            wire.push(call);
+                        }
+                    }
+                    continue;
                 }
-                (Role::User | Role::Tool, ContentBlock::ToolResult { tool_use_id, .. }) => {
+                (
+                    Role::User | Role::Tool,
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content: result,
+                        is_error,
+                    },
+                ) => {
                     if !pending.remove(tool_use_id.as_str()) {
                         return Err(Incompatible);
                     }
+                    if submission.is_some() {
+                        flush_content(&mut wire, &mut content, message.role, mode);
+                        // Native protocols have no is_error field on outputs.
+                        let output = if *is_error {
+                            json!({"is_error":true,"content":result}).to_string()
+                        } else {
+                            result.clone()
+                        };
+                        wire.push(openai_messages::function_output(mode, tool_use_id, output));
+                    }
+                    continue;
                 }
                 (Role::Assistant, ContentBlock::ProviderItem { provider, item }) => {
-                    if provider != PROVIDER_ITEM_OWNER {
+                    let reasoning = item["type"] == "reasoning";
+                    if provider != PROVIDER_ITEM_OWNER || (chat && reasoning) {
                         continue;
                     }
-                    if item["type"] == "reasoning" {
-                        if mode == OpenAiApiMode::Responses && !valid_reasoning(item) {
-                            return Err(Incompatible);
-                        }
-                        continue;
-                    }
-                    if mode != OpenAiApiMode::Responses {
+                    if chat || (reasoning && !valid_reasoning(item)) {
                         return Err(Incompatible);
                     }
-                    let id = nonempty(&item["call_id"]).ok_or(Incompatible)?;
-                    match item["type"].as_str() {
-                        Some(kind @ ("video_metadata_call" | "video_read_call"))
-                            if valid_video_call(item)
-                                && !videos.is_empty()
-                                && !pending.contains(id)
-                                && video_calls
-                                    .insert(id, Some((kind, item["video_id"].as_str().ok_or(Incompatible)?)))
-                                    .is_none() => {}
-                        Some("video_metadata_call_output" | "video_read_call_output") => {
-                            let (kind, video_id) =
-                                video_calls.get_mut(id).and_then(Option::take).ok_or(Incompatible)?;
-                            // An unavailable reference gets a diagnostic string from the host.
-                            // Only a known attachment can produce a metadata or media object.
-                            if item["type"].as_str().and_then(|s| s.strip_suffix("_output")) != Some(kind)
-                                || item["execution"] != "client"
-                                || (nonempty(&item["output"]).is_none()
-                                    && !(item["output"].is_object() && videos.contains(video_id)))
-                            {
-                                return Err(Incompatible);
-                            }
-                        }
-                        _ => return Err(Incompatible),
+                    if !reasoning {
+                        check_video_exchange(item, &videos, &pending, &mut video_calls)?;
                     }
+                    if submission.is_some() {
+                        flush_content(&mut wire, &mut content, message.role, mode);
+                        wire.push(if reasoning {
+                            response_reasoning(item)
+                        } else {
+                            response_video(item)
+                        });
+                    }
+                    continue;
                 }
-                (Role::Assistant, ContentBlock::Thinking { .. }) => {}
+                // Untagged private thinking never becomes visible text.
+                (Role::Assistant, ContentBlock::Thinking { .. }) => continue,
                 (Role::Assistant, ContentBlock::Text { .. })
                     if pending.is_empty() || mode == OpenAiApiMode::Responses => {}
                 (Role::User | Role::System, ContentBlock::Text { .. }) if pending.is_empty() || mixed_reply => {}
                 (Role::User, ContentBlock::Image { image_url })
-                    if submission.is_none_or(|compat| compat.image_input().supports_images())
+                    if submission.is_none_or(|(_, compat)| compat.image_input().supports_images())
                         && (pending.is_empty() || mixed_reply)
-                        && image_url.decoded_byte_size().is_some_and(|size| size > 0)
-                        && image_url.validate().is_ok() => {}
+                        && valid_image(&image_url.url) => {}
                 (Role::User, ContentBlock::ProviderItem { provider, item }) if pending.is_empty() || mixed_reply => {
                     if submission.is_none()
                         && provider == "openh3_managed_media_reference"
@@ -376,12 +403,79 @@ fn validate_managed_input(
                 // A missing result must never be borrowed from a subsequent round.
                 _ => return Err(Incompatible),
             }
+            if submission.is_some() {
+                content.push(block);
+            }
         }
         if video_calls.values().any(Option::is_some) {
             return Err(Incompatible);
         }
+        if !calls.is_empty() && content.is_empty() {
+            wire.push(json!({"role":"assistant"}));
+        } else {
+            flush_content(&mut wire, &mut content, message.role, mode);
+        }
+        if !calls.is_empty() {
+            wire.last_mut().expect("assistant message was flushed")["tool_calls"] = Value::Array(calls);
+        }
     }
-    if pending.is_empty() { Ok(()) } else { Err(Incompatible) }
+    if pending.is_empty() {
+        Ok(wire)
+    } else {
+        Err(Incompatible)
+    }
+}
+
+fn matches_recorded_call(raw: &Value, id: &str, name: &str, input: &Value, encoded: Option<&str>) -> bool {
+    raw["type"] == "function_call"
+        && raw["name"] == name
+        && raw["call_id"] == id
+        && complete_call_fields(raw)
+        && raw["arguments"].as_str().is_some_and(|args| {
+            // A byte match with the outgoing canonical arguments needs no
+            // second JSON tree. Older recordings can differ in spacing or key order.
+            Some(args) == encoded || serde_json::from_str::<Value>(args).is_ok_and(|parsed| parsed == *input)
+        })
+}
+
+type VideoCalls<'a> = HashMap<&'a str, Option<(&'a str, &'a str)>>;
+
+fn check_video_exchange<'a>(
+    item: &'a Value,
+    videos: &HashSet<&str>,
+    pending: &HashSet<&str>,
+    video_calls: &mut VideoCalls<'a>,
+) -> Result<(), ProviderError> {
+    use ProviderError::ManagedHistoryIncompatible as Incompatible;
+    let id = nonempty(&item["call_id"]).ok_or(Incompatible)?;
+    match item["type"].as_str() {
+        Some(kind @ ("video_metadata_call" | "video_read_call"))
+            if valid_video_call(item)
+                && (kind != "video_read_call"
+                    || item["modalities"].as_array().is_some_and(|parts| {
+                        !parts.is_empty() && parts.iter().all(|part| part == "frames" || part == "audio")
+                    }))
+                && !videos.is_empty()
+                && !pending.contains(id)
+                && video_calls
+                    .insert(id, Some((kind, item["video_id"].as_str().ok_or(Incompatible)?)))
+                    .is_none() => {}
+        Some("video_metadata_call_output" | "video_read_call_output") => {
+            let (kind, video_id) = video_calls.get_mut(id).and_then(Option::take).ok_or(Incompatible)?;
+            // An unavailable reference gets a diagnostic string from the host.
+            // Only a known attachment can produce a metadata or media object.
+            if item["type"].as_str().and_then(|s| s.strip_suffix("_output")) != Some(kind)
+                || item["execution"] != "client"
+                || (!item["status"].is_null() && item["status"] != "completed")
+                || (nonempty(&item["output"]).is_none()
+                    && !(videos.contains(video_id) && valid_video_output(kind, &item["output"])))
+            {
+                return Err(Incompatible);
+            }
+        }
+        _ => return Err(Incompatible),
+    }
+    Ok(())
 }
 
 fn nonempty(value: &Value) -> Option<&str> {
@@ -411,9 +505,8 @@ pub(crate) fn valid_video_call(item: &Value) -> bool {
     matches!(item["type"].as_str(), Some("video_metadata_call" | "video_read_call"))
         && nonempty(&item["call_id"]).is_some()
         && nonempty(&item["video_id"]).is_some()
-        && valid_item_fields(item)
+        && complete_call_fields(item)
         && (item["execution"].is_null() || item["execution"] == "client")
-        && (item["status"].is_null() || item["status"] == "completed")
 }
 
 fn valid_base64(data: &str) -> bool {
@@ -428,14 +521,40 @@ fn valid_base64(data: &str) -> bool {
         })
 }
 
-fn data_url(value: &Value) -> Option<(&str, &str)> {
-    value.as_str()?.strip_prefix("data:")?.split_once(";base64,")
+fn valid_image(url: &str) -> bool {
+    data_url(url).is_some_and(|(mime, data)| SUPPORTED_IMAGE_MEDIA_TYPES.contains(&mime) && valid_base64(data))
+}
+
+fn data_url(url: &str) -> Option<(&str, &str)> {
+    url.strip_prefix("data:")?.split_once(";base64,")
+}
+
+fn valid_video_output(kind: &str, output: &Value) -> bool {
+    if kind == "video_metadata_call" {
+        return output.is_object();
+    }
+    // Only the client can supply frame pixels or audio. A saved path or
+    // remote URL is not an inline payload and must never leave the client.
+    let frames = &output["frames"];
+    let audio = &output["audio"];
+    (frames.as_array().is_some_and(|parts| !parts.is_empty()) || !audio.is_null())
+        && (frames.is_null()
+            || frames.as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .all(|part| part["image_url"].as_str().is_some_and(valid_image))
+            }))
+        && (audio.is_null()
+            || audio["audio_url"]
+                .as_str()
+                .and_then(data_url)
+                .is_some_and(|(mime, data)| matches!(mime, "audio/wav" | "audio/mp4") && valid_base64(data)))
 }
 
 fn audio_data(item: &Value, mode: OpenAiApiMode) -> Option<(&str, &str)> {
     match (item.get("audio_url"), item.get("input_audio")) {
         (Some(url), None) => {
-            let (mime, data) = data_url(url)?;
+            let (mime, data) = data_url(url.as_str()?)?;
             let format = match mime {
                 "audio/wav" => "wav",
                 "audio/mpeg" => "mp3",
@@ -454,28 +573,26 @@ fn audio_data(item: &Value, mode: OpenAiApiMode) -> Option<(&str, &str)> {
 
 fn valid_file(item: &Value, mode: OpenAiApiMode) -> bool {
     nonempty(&item["filename"]).is_some_and(|name| !name.contains(['/', '\\']))
-        && data_url(&item["file_data"]).is_some_and(|(mime, data)| {
-            (mime == "application/pdf"
-                || (mode == OpenAiApiMode::Responses
-                    && (mime.starts_with("application/") || mime.starts_with("text/"))
-                    && mime.bytes().all(|b| b.is_ascii_alphanumeric() || b"/.-+".contains(&b))))
-                && valid_base64(data)
-        })
+        && item["file_data"]
+            .as_str()
+            .and_then(data_url)
+            .is_some_and(|(mime, data)| {
+                (mime == "application/pdf"
+                    || (mode == OpenAiApiMode::Responses
+                        && (mime.starts_with("application/") || mime.starts_with("text/"))
+                        && mime.bytes().all(|b| b.is_ascii_alphanumeric() || b"/.-+".contains(&b))))
+                    && valid_base64(data)
+            })
 }
 
-fn response_call(extra: &Option<Value>) -> Option<&Value> {
-    extra.as_ref()?.get(PROVIDER_ITEM_OWNER)?.get("function_call")
-}
-
-fn valid_item_fields(item: &Value) -> bool {
-    ["id", "status"]
-        .iter()
-        .all(|key| item[*key].is_null() || item[*key].is_string())
+fn complete_call_fields(item: &Value) -> bool {
+    (item["id"].is_null() || item["id"].is_string()) && (item["status"].is_null() || item["status"] == "completed")
 }
 
 fn valid_reasoning(item: &Value) -> bool {
-    valid_item_fields(item)
-        && (item["encrypted_content"].is_null() || item["encrypted_content"].is_string())
+    // Optional output id/status are copied only if strings. The replay
+    // payload itself must remain intact even for older stored responses.
+    (item["encrypted_content"].is_null() || item["encrypted_content"].is_string())
         && (item["summary"].is_null()
             || item["summary"].as_array().is_some_and(|parts| {
                 parts
@@ -509,12 +626,78 @@ fn response_reasoning(item: &Value) -> Value {
     result
 }
 
+// Rebuild the client exchange instead of echoing provider output. Unlike
+// function arguments, video calls have a closed set of nested media fields.
+fn response_video(item: &Value) -> Value {
+    fn fields(source: &Value, keys: &[&str]) -> Value {
+        let mut result = json!({});
+        for &key in keys {
+            let field = &source[key];
+            if field.is_string() || field.is_number() || field.is_boolean() {
+                result[key] = field.clone();
+            }
+        }
+        result
+    }
+
+    let mut result = fields(item, &["type", "call_id", "execution", "status"]);
+    if item["type"] != "video_read_call_output" && item["id"].is_string() {
+        result["id"] = item["id"].clone();
+    }
+    match item["type"].as_str() {
+        Some("video_metadata_call") => result["video_id"] = item["video_id"].clone(),
+        Some("video_read_call") => {
+            result["video_id"] = item["video_id"].clone();
+            result["modalities"] = item["modalities"].clone();
+            for key in ["start_seconds", "end_seconds", "compression"] {
+                if item[key].is_number() {
+                    result[key] = item[key].clone();
+                }
+            }
+            let spec = &item["frames"];
+            if spec.is_object() {
+                let mut frames = fields(spec, &["fps"]);
+                if spec["size"].is_object() {
+                    frames["size"] = fields(&spec["size"], &["width", "height"]);
+                }
+                if spec["crop"].is_object() {
+                    frames["crop"] = fields(&spec["crop"], &["x", "y", "width", "height"]);
+                }
+                result["frames"] = frames;
+            }
+        }
+        _ if item["output"].is_string() => result["output"] = item["output"].clone(),
+        Some("video_metadata_call_output") => {
+            result["output"] = fields(
+                &item["output"],
+                &["duration_seconds", "width", "height", "source_fps", "has_audio"],
+            );
+        }
+        Some("video_read_call_output") => {
+            let output = &item["output"];
+            if let Some(frames) = output["frames"].as_array() {
+                result["output"]["frames"] = Value::Array(
+                    frames
+                        .iter()
+                        .map(|frame| fields(frame, &["timestamp_seconds", "image_url"]))
+                        .collect(),
+                );
+            }
+            if output["audio"].is_object() {
+                result["output"]["audio"] = fields(&output["audio"], &["start_seconds", "audio_url"]);
+            }
+        }
+        _ => unreachable!("only validated video calls and outputs are replayed"),
+    }
+    result
+}
+
 pub(crate) fn project_managed(
     request: &LlmRequest,
     compat: &ProviderCompat,
 ) -> Result<(Value, ResolvedToolWireShape), ProviderError> {
     let mode = compat.openai_api_mode();
-    validate_managed_input(&request.messages, mode, Some(compat))?;
+    let input = managed_input(&request.messages, mode, Some((&request.system, compat)))?;
     let mut names = HashSet::new();
     if !request.tools.is_empty()
         && (!compat.emit_tools()
@@ -529,7 +712,6 @@ pub(crate) fn project_managed(
             message: "Managed transport configuration invalid".into(),
         });
     }
-    let input = managed_input(request, mode);
     let body = match mode {
         OpenAiApiMode::ChatCompletions => OpenAiProjector::project_with_messages(request, compat, input, true),
         OpenAiApiMode::Responses => OpenAiResponsesProjector::project_with_input(request, compat, input, true),
@@ -538,97 +720,27 @@ pub(crate) fn project_managed(
     Ok((body, ResolvedToolWireShape::OpenAiFunction))
 }
 
-/// Only called after validation. Keep immutable canonical blocks separate from
-/// owner-specific replay items, especially on Responses -> Chat transitions.
-fn managed_input(request: &LlmRequest, mode: OpenAiApiMode) -> Vec<Value> {
-    let chat = mode == OpenAiApiMode::ChatCompletions;
-    let mut wire = Vec::new();
-    if chat && !request.system.is_empty() {
-        wire.push(json!({"role":"system","content":request.system}));
-    }
-    for message in &request.messages {
-        let mut content = Vec::new();
-        let mut calls = Vec::new();
-        for block in &message.content {
-            match block {
-                ContentBlock::Text { .. } | ContentBlock::Image { .. } => content.push(block),
-                ContentBlock::ToolUse { id, name, input, extra } => {
-                    let arguments = input.to_string();
-                    if chat {
-                        calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}}));
-                    } else {
-                        flush_content(&mut wire, &mut content, message.role, chat);
-                        let mut call = json!({"type":"function_call","call_id":id,"name":name,"arguments":arguments});
-                        if let Some(raw) = response_call(extra) {
-                            copy_item_fields(raw, &mut call);
-                        }
-                        wire.push(call);
-                    }
-                }
-                ContentBlock::ToolResult {
-                    tool_use_id,
-                    content: result,
-                    is_error,
-                } => {
-                    flush_content(&mut wire, &mut content, message.role, chat);
-                    // Neither native protocol accepts is_error as an output field.
-                    // Preserve the status and exact error text inside its string.
-                    let output = if *is_error {
-                        json!({"is_error":true,"content":result}).to_string()
-                    } else {
-                        result.clone()
-                    };
-                    wire.push(if chat {
-                        json!({"role":"tool","tool_call_id":tool_use_id,"content":output})
-                    } else {
-                        json!({"type":"function_call_output","call_id":tool_use_id,"output":output})
-                    });
-                }
-                ContentBlock::ProviderItem { .. } if message.role == Role::User => content.push(block),
-                ContentBlock::ProviderItem { provider, item } if !chat && provider == PROVIDER_ITEM_OWNER => {
-                    flush_content(&mut wire, &mut content, message.role, chat);
-                    wire.push(if item["type"] == "reasoning" {
-                        response_reasoning(item)
-                    } else {
-                        // Video calls and their paired client outputs are top-level Responses items.
-                        item.clone()
-                    });
-                }
-                // Thinking has no owner tag. Never turn it into text, or
-                // submit one protocol's private reasoning to another.
-                ContentBlock::Thinking { .. } | ContentBlock::ProviderItem { .. } => {}
-            }
-        }
-        if !calls.is_empty() && content.is_empty() {
-            wire.push(json!({"role":"assistant","tool_calls":calls}));
-        } else {
-            flush_content(&mut wire, &mut content, message.role, chat);
-            if !calls.is_empty() {
-                wire.last_mut().expect("assistant content was flushed")["tool_calls"] = Value::Array(calls);
-            }
-        }
-    }
-    wire
-}
-
-fn flush_content(wire: &mut Vec<Value>, blocks: &mut Vec<&ContentBlock>, role: Role, chat: bool) {
+fn flush_content(wire: &mut Vec<Value>, blocks: &mut Vec<&ContentBlock>, role: Role, mode: OpenAiApiMode) {
     if blocks.is_empty() {
         return;
     }
+    let chat = mode == OpenAiApiMode::ChatCompletions;
     let content = if role == Role::User && (!chat || blocks.iter().any(|b| !matches!(b, ContentBlock::Text { .. }))) {
         Value::Array(
             blocks
                 .drain(..)
                 .map(|block| match block {
-                    ContentBlock::Image { image_url } if chat => json!({"type":"image_url","image_url":image_url}),
-                    ContentBlock::Image { image_url } => json!({"type":"input_image","image_url":image_url.url}),
-                    ContentBlock::Text { text } if chat => json!({"type":"text","text":text}),
-                    ContentBlock::Text { text } => json!({"type":"input_text","text":text}),
+                    ContentBlock::Image { image_url } => openai_messages::image_part(mode, &image_url.url),
+                    ContentBlock::Text { text } => openai_messages::text_part(mode, text.clone()),
                     ContentBlock::ProviderItem { item, .. } => project_media(item, chat),
                     _ => unreachable!("only text and validated user media are buffered"),
                 })
                 .collect(),
         )
+    } else if let [ContentBlock::Text { text }] = blocks.as_slice() {
+        let text = text.clone();
+        blocks.clear();
+        Value::String(text)
     } else {
         let parts = blocks
             .drain(..)
@@ -639,9 +751,7 @@ fn flush_content(wire: &mut Vec<Value>, blocks: &mut Vec<&ContentBlock>, role: R
             .collect::<Vec<_>>();
         Value::String(parts.join(if role == Role::Assistant { "" } else { "\n" }))
     };
-    let mut message = json!({"role":role});
-    message["content"] = content;
-    wire.push(message);
+    wire.push(openai_messages::message(role, content));
 }
 
 fn project_media(item: &Value, chat: bool) -> Value {
@@ -701,21 +811,21 @@ pub(crate) fn project_tools(tools: &[ToolDef], shape: ResolvedToolWireShape) -> 
 
 fn project_tool(tool: &ToolDef, shape: ResolvedToolWireShape) -> Value {
     match shape {
-        ResolvedToolWireShape::OpenAiFunction => project_openai_function_tool(tool),
+        ResolvedToolWireShape::OpenAiFunction => {
+            let mut result = json!({"type":"function"});
+            result["function"] = project_openai_function(tool);
+            result
+        }
         ResolvedToolWireShape::AnthropicInputSchema => project_anthropic_input_schema_tool(tool),
     }
 }
 
-fn project_openai_function_tool(tool: &ToolDef) -> Value {
+pub(crate) fn project_openai_function(tool: &ToolDef) -> Value {
     let (description, parameters) = tool_description_and_schema(tool);
-    json!({
-        "type": "function",
-        "function": {
-            "name": tool.name,
-            "description": description,
-            "parameters": parameters
-        }
-    })
+    let mut function = json!({"name":tool.name});
+    function["description"] = Value::String(description);
+    function["parameters"] = parameters;
+    function
 }
 
 fn project_anthropic_input_schema_tool(tool: &ToolDef) -> Value {

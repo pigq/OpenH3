@@ -214,6 +214,91 @@ fn saved_references_need_a_protocol_that_can_represent_the_attachment() {
     }
 }
 
+fn video_exchange() -> Vec<Value> {
+    let metadata = json!({"type":"video_metadata_call","video_id":"v","call_id":"m","id":"metadata"});
+    let read = json!({
+        "type":"video_read_call","execution":"client","id":"read","video_id":"v","call_id":"r",
+        "status":"completed","start_seconds":0,"end_seconds":1,"modalities":["frames","audio"],
+        "frames":{"fps":1,"size":{"width":160,"height":90},"crop":{"x":0,"y":0,"width":320,"height":180}},
+        "compression":0.05
+    });
+    let metadata_output = json!({
+        "type":"video_metadata_call_output","execution":"client","call_id":"m",
+        "output":{"duration_seconds":1,"width":320,"height":180,"source_fps":24,"has_audio":true}
+    });
+    let read_output = json!({
+        "type":"video_read_call_output","execution":"client","call_id":"r","status":"completed",
+        "output":{"frames":[{"timestamp_seconds":0,"image_url":PNG}],
+                  "audio":{"start_seconds":0,"audio_url":"data:audio/wav;base64,UklGRg=="}}
+    });
+    vec![metadata, read, metadata_output, read_output]
+}
+
+fn video_request(items: Vec<Value>) -> LlmRequest {
+    let mut req = request(vec![
+        Message::new(
+            Role::User,
+            vec![native(json!({
+                "type":"input_video_reference","execution":"client","video_id":"v"
+            }))],
+        ),
+        Message::new(Role::Assistant, items.into_iter().map(native).collect()),
+    ]);
+    req.tools[0].name = "video_read".into();
+    req
+}
+
+#[tokio::test]
+async fn native_video_history_projects_only_client_protocol_fields_including_nested_media() {
+    let expected = video_exchange();
+    let mut legacy = expected.clone();
+    for item in &mut legacy {
+        item["trace"] = json!("PRIVATE-TRACE");
+    }
+    legacy[1]["frames"]["size"]["extra"] = json!("PRIVATE-SIZE");
+    legacy[1]["frames"]["crop"]["note"] = json!("PRIVATE-CROP");
+    legacy[2]["output"]["local_path"] = json!("PRIVATE-PATH");
+    legacy[3]["output"]["frames"][0]["extra"] = json!("PRIVATE-FRAME");
+    legacy[3]["output"]["audio"]["extra"] = json!("PRIVATE-AUDIO");
+    let req = video_request(legacy);
+    let body = sent(&req, Responses).await;
+    assert_eq!(&body["input"].as_array().unwrap()[1..], expected);
+}
+
+#[tokio::test]
+async fn malformed_video_replay_cannot_forward_local_paths_or_empty_media() {
+    let server = gateway(Responses).await;
+    let provider = provider(&server, Responses);
+    for (index, key, value) in [
+        (1, "modalities", json!(["frames", {"token":"PRIVATE-FIELD"}])),
+        (3, "status", json!("incomplete")),
+        (
+            3,
+            "output",
+            json!({"frames":[{"timestamp_seconds":0,"image_url":"PRIVATE-LOCAL-PATH"}]}),
+        ),
+        (
+            3,
+            "output",
+            json!({"audio":{"start_seconds":0,"audio_url":"https://invalid.example/PRIVATE-URL"}}),
+        ),
+        (3, "output", json!({"frames":[]})),
+        (3, "output", json!({"extra":"PRIVATE-EXTENSION"})),
+    ] {
+        let mut exchange = video_exchange();
+        exchange[index][key] = value;
+        let req = video_request(exchange);
+        assert!(matches!(
+            validate_managed_history(&req.messages, Responses),
+            Err(ProviderError::ManagedHistoryIncompatible)
+        ));
+        let error = provider.stream(&req).await.unwrap_err();
+        assert!(matches!(error, ProviderError::ManagedHistoryIncompatible));
+        assert!(!format!("{error:?} {error}").contains("PRIVATE-"));
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn native_video_replay_needs_the_reference_and_matching_outputs_in_the_same_round() {
     let user = Message::new(
@@ -554,6 +639,93 @@ async fn responses_history_to_chat_does_not_leak_reasoning_or_provider_metadata(
 }
 
 #[tokio::test]
+async fn legacy_reasoning_keeps_its_payload_when_optional_output_metadata_changes_shape() {
+    let mut read = call("A");
+    let ContentBlock::ToolUse { extra, .. } = &mut read else {
+        unreachable!()
+    };
+    *extra = Some(json!({"openai_responses":{"function_call":{
+        "type":"function_call","call_id":"A","name":"read","id":"fc","status":"completed",
+        "arguments":"{ \"path\" : \"A\" }","extension":"PRIVATE-EXTRA"
+    }}}));
+    let req = request(vec![
+        Message::new(Role::User, vec![text("first")]),
+        Message::new(
+            Role::Assistant,
+            vec![
+                native(json!({
+                    "type":"reasoning","id":42,"status":{"value":"PRIVATE-STATUS"},
+                    "encrypted_content":"cipher","content":[{"text":"PRIVATE-OUTPUT"}],
+                    "summary":[{"type":"summary_text","text":"kept","annotation":"PRIVATE-ANNOTATION"}]
+                })),
+                read,
+            ],
+        ),
+        Message::new(Role::Tool, vec![output("A", "saved", false)]),
+        Message::new(Role::User, vec![text("continue")]),
+    ]);
+    for (mode, stale) in [(Responses, ChatCompletions), (ChatCompletions, Responses)] {
+        validate_managed_history(&req.messages, mode).unwrap();
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.transport.openai_api_mode = Some(stale);
+        compat.messages.strip_patterns = Some(vec!["first".into(), "continue".into()]);
+        let body = sent_with_compat(&req, mode, compat).await;
+        assert!(!body.to_string().contains("PRIVATE-"));
+        if mode == Responses {
+            assert_eq!(body["input"][0]["content"][0]["text"], "first");
+            assert_eq!(
+                body["input"][1],
+                json!({
+                    "type":"reasoning","encrypted_content":"cipher","summary":[{"type":"summary_text","text":"kept"}]
+                })
+            );
+            assert_eq!(
+                body["input"][2],
+                json!({
+                    "type":"function_call","id":"fc","status":"completed","call_id":"A","name":"read",
+                    "arguments":"{\"path\":\"A\"}"
+                })
+            );
+            assert_eq!(
+                body["input"][3],
+                json!({"type":"function_call_output","call_id":"A","output":"saved"})
+            );
+            assert_eq!(body["input"][4]["content"][0]["text"], "continue");
+        } else {
+            assert!(!body.to_string().contains("cipher"));
+            assert_eq!(body["messages"][1]["content"], "first");
+            assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "A");
+            assert_eq!(
+                body["messages"][3],
+                json!({"role":"tool","tool_call_id":"A","content":"saved"})
+            );
+            assert_eq!(body["messages"][4]["content"], "continue");
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_reasoning_payloads_are_never_silently_discarded_on_responses() {
+    let server = gateway(Responses).await;
+    let provider = provider(&server, Responses);
+    for item in [
+        json!({"type":"reasoning","encrypted_content":{"text":"PRIVATE-CIPHER"}}),
+        json!({"type":"reasoning","summary":[{"type":"summary_text","text":3}]}),
+        json!({"type":"reasoning","summary":[{"type":"other","text":"PRIVATE-SUMMARY"}]}),
+    ] {
+        let req = request(vec![Message::new(Role::Assistant, vec![native(item), text("answer")])]);
+        assert!(matches!(
+            validate_managed_history(&req.messages, Responses),
+            Err(ProviderError::ManagedHistoryIncompatible)
+        ));
+        let error = provider.stream(&req).await.unwrap_err();
+        assert!(matches!(error, ProviderError::ManagedHistoryIncompatible));
+        assert!(!format!("{error:?} {error}").contains("PRIVATE-"));
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn incomplete_history_must_fail_locally_without_silent_repair() {
     for mode in [ChatCompletions, Responses] {
         let server = gateway(mode).await;
@@ -572,6 +744,8 @@ async fn preflight_and_submission_reject_ambiguous_or_corrupt_history_without_ex
     first.turn_id = Some("first".into());
     let mut second = reply("A");
     second.turn_id = Some("second".into());
+    let mut other_reply = reply("B");
+    other_reply.turn_id = Some("third".into());
     let mut invalid = vec![
         vec![reply("A")],
         vec![assistant("A"), reply("B")],
@@ -588,7 +762,13 @@ async fn preflight_and_submission_reject_ambiguous_or_corrupt_history_without_ex
             reply("A"),
             reply("A"),
         ],
-        vec![first, second],
+        vec![first, second.clone()],
+        // An old call may lack a turn ID, but its results still cannot cross turns.
+        vec![
+            Message::new(Role::Assistant, vec![call("A"), call("B")]),
+            second,
+            other_reply,
+        ],
         vec![Message::new(Role::User, vec![call("A")]), reply("A")],
         vec![Message::new(Role::System, vec![output("A", "PRIVATE-OUTPUT", false)])],
         vec![Message::new(
@@ -602,6 +782,13 @@ async fn preflight_and_submission_reject_ambiguous_or_corrupt_history_without_ex
     for (name, input, extra) in [
         ("  ", json!({}), None),
         ("read", json!(["PRIVATE-ARG"]), None),
+        (
+            "read",
+            json!({}),
+            Some(json!({"openai_responses":{"function_call":{
+                "type":"function_call","call_id":"A","name":"read","arguments":"{}","status":"incomplete"
+            }}})),
+        ),
         (
             "read",
             json!({}),

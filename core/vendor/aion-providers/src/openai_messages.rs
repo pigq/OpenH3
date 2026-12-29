@@ -1,10 +1,60 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use aion_config::compat::ProviderCompat;
+use aion_config::compat::{OpenAiApiMode, ProviderCompat};
 use aion_types::message::{ContentBlock, Message, Role};
 use serde_json::{Value, json};
 
 use crate::tool_call_sanitize::{DroppedToolCallReason, format_dropped_tool_call};
+
+use OpenAiApiMode::{ChatCompletions, Responses};
+
+// Share only the native wire shapes. The caller owns history validation,
+// compatibility cleanup and any provider-specific metadata.
+pub(crate) fn function_call(mode: OpenAiApiMode, id: &str, name: &str, arguments: String) -> Value {
+    match mode {
+        ChatCompletions => {
+            let mut call = json!({"id":id,"type":"function","function":{"name":name}});
+            call["function"]["arguments"] = Value::String(arguments);
+            call
+        }
+        Responses => {
+            let mut call = json!({"type":"function_call","call_id":id,"name":name});
+            call["arguments"] = Value::String(arguments);
+            call
+        }
+    }
+}
+
+pub(crate) fn function_output(mode: OpenAiApiMode, id: &str, output: String) -> Value {
+    let (mut item, field) = match mode {
+        ChatCompletions => (json!({"role":"tool","tool_call_id":id}), "content"),
+        Responses => (json!({"type":"function_call_output","call_id":id}), "output"),
+    };
+    item[field] = Value::String(output);
+    item
+}
+
+pub(crate) fn text_part(mode: OpenAiApiMode, text: String) -> Value {
+    let mut part = match mode {
+        ChatCompletions => json!({"type":"text"}),
+        Responses => json!({"type":"input_text"}),
+    };
+    part["text"] = Value::String(text);
+    part
+}
+
+pub(crate) fn image_part(mode: OpenAiApiMode, url: &str) -> Value {
+    match mode {
+        ChatCompletions => json!({"type":"image_url","image_url":{"url":url}}),
+        Responses => json!({"type":"input_image","image_url":url}),
+    }
+}
+
+pub(crate) fn message(role: Role, content: Value) -> Value {
+    let mut message = json!({"role":role});
+    message["content"] = content;
+    message
+}
 
 pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &ProviderCompat) -> Vec<Value> {
     let mut result: Vec<Value> = Vec::new();
@@ -56,11 +106,11 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                                 );
                                 continue;
                             }
-                            result.push(json!({
-                                "role": "tool",
-                                "tool_call_id": projected_tool_use_id,
-                                "content": content
-                            }));
+                            result.push(function_output(
+                                ChatCompletions,
+                                &projected_tool_use_id,
+                                content.clone(),
+                            ));
                         }
                     }
                 } else {
@@ -79,12 +129,9 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                         for block in &msg.content {
                             match block {
                                 ContentBlock::Text { text } => {
-                                    let text = strip_patterns_from_text(text, compat);
+                                    let text = strip_patterns(text.clone(), compat);
                                     if !text.is_empty() {
-                                        content_array.push(json!({
-                                            "type": "text",
-                                            "text": text
-                                        }));
+                                        content_array.push(text_part(ChatCompletions, text));
                                     }
                                 }
                                 ContentBlock::Image { image_url } => {
@@ -96,12 +143,7 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                                         );
                                         continue;
                                     }
-                                    content_array.push(json!({
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": image_url.url
-                                        }
-                                    }));
+                                    content_array.push(image_part(ChatCompletions, &image_url.url));
                                 }
                                 ContentBlock::ProviderItem { provider, item }
                                     if provider == "openai_responses"
@@ -121,20 +163,16 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                                 }
                                 ContentBlock::ProviderItem { provider, item }
                                     if provider == "openai_responses"
-                                        && item.get("type").and_then(Value::as_str) == Some("input_audio") =>
+                                        && item.get("type").and_then(Value::as_str) == Some("input_audio")
+                                        && item.get("input_audio").is_some() =>
                                 {
-                                    if item.get("input_audio").is_some() {
-                                        content_array.push(item.clone());
-                                    }
+                                    content_array.push(item.clone());
                                 }
                                 _ => {} // Skip other block types for user messages
                             }
                         }
 
-                        result.push(json!({
-                            "role": "user",
-                            "content": content_array
-                        }));
+                        result.push(message(Role::User, Value::Array(content_array)));
                     } else {
                         // Plain text content (backward compatible)
                         let text: String = msg
@@ -149,11 +187,8 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
-                        let text = strip_patterns_from_text(&text, compat);
-                        result.push(json!({
-                            "role": "user",
-                            "content": text
-                        }));
+                        let text = strip_patterns(text, compat);
+                        result.push(message(Role::User, Value::String(text)));
                     }
                 }
             }
@@ -181,7 +216,7 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                     .join("");
 
                 if !thinking.is_empty() {
-                    msg_json["reasoning_content"] = json!(thinking);
+                    msg_json["reasoning_content"] = Value::String(thinking);
                 }
 
                 let text: String = msg
@@ -196,7 +231,7 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                     })
                     .collect::<Vec<_>>()
                     .join("");
-                let text = strip_patterns_from_text(&text, compat);
+                let text = strip_patterns(text, compat);
 
                 let mut tool_calls: Vec<Value> = Vec::new();
                 let mut dropped_lines: Vec<String> = Vec::new();
@@ -244,14 +279,12 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                                 .push_back(tool_id.clone());
                         }
                         available_tool_call_ids.insert(tool_id.clone());
-                        let mut tc_json = json!({
-                            "id": tool_id,
-                            "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": serde_json::to_string(input).unwrap_or_default()
-                            }
-                        });
+                        let mut tc_json = function_call(
+                            ChatCompletions,
+                            &tool_id,
+                            name,
+                            serde_json::to_string(input).unwrap_or_default(),
+                        );
                         if let Some(extra_val) = extra {
                             tc_json["extra_content"] = extra_val.clone();
                         }
@@ -262,19 +295,19 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                 // Compose content: original text + downgrade lines.
                 let mut content_parts: Vec<String> = Vec::new();
                 if !text.is_empty() {
-                    content_parts.push(text.clone());
+                    content_parts.push(text);
                 }
                 content_parts.extend(dropped_lines);
                 let combined = content_parts.join("\n\n");
 
                 if !combined.is_empty() {
-                    msg_json["content"] = json!(combined);
+                    msg_json["content"] = Value::String(combined);
                 } else if tool_calls.is_empty() {
                     msg_json["content"] = json!("");
                 }
 
                 if !tool_calls.is_empty() {
-                    msg_json["tool_calls"] = json!(tool_calls);
+                    msg_json["tool_calls"] = Value::Array(tool_calls);
                 }
 
                 result.push(msg_json);
@@ -306,11 +339,11 @@ pub(crate) fn build_messages(messages: &[Message], system: &str, compat: &Provid
                             );
                             continue;
                         }
-                        result.push(json!({
-                            "role": "tool",
-                            "tool_call_id": projected_tool_use_id,
-                            "content": content
-                        }));
+                        result.push(function_output(
+                            ChatCompletions,
+                            &projected_tool_use_id,
+                            content.clone(),
+                        ));
                     }
                 }
             }
@@ -347,17 +380,13 @@ pub(crate) fn generate_call_id() -> String {
 }
 
 /// Strip configured patterns from text content.
-fn strip_patterns_from_text(text: &str, compat: &ProviderCompat) -> String {
-    match &compat.messages.strip_patterns {
-        Some(patterns) if !patterns.is_empty() => {
-            let mut result = text.to_string();
-            for pattern in patterns {
-                result = result.replace(pattern, "");
-            }
-            result
+pub(crate) fn strip_patterns(mut text: String, compat: &ProviderCompat) -> String {
+    if let Some(patterns) = &compat.messages.strip_patterns {
+        for pattern in patterns {
+            text = text.replace(pattern, "");
         }
-        _ => text.to_string(),
     }
+    text
 }
 
 /// Provider call IDs may recur in later rounds. Keep only the last

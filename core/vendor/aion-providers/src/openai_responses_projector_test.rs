@@ -109,6 +109,8 @@ mod tests {
             "id": "rs_1",
             "type": "reasoning",
             "encrypted_content": "encrypted",
+            "content": [],
+            "vendor_extension": {"token": "fixture"},
             "summary": []
         });
         let function_call = json!({
@@ -117,6 +119,7 @@ mod tests {
             "status": "completed",
             "call_id": "call_1",
             "name": "get_weather",
+            "namespace": "custom",
             "arguments": "{\"city\":\"Hangzhou\"}"
         });
         let extra = json!({

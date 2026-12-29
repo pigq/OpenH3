@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 
-use aion_config::compat::ProviderCompat;
+use aion_config::compat::{OpenAiApiMode::Responses, ProviderCompat};
 use aion_types::llm::LlmRequest;
 use aion_types::message::{ContentBlock, Message, Role};
 use serde_json::{Value, json};
 
-use crate::openai_messages::generate_call_id;
+use crate::openai_messages::{self, generate_call_id, strip_patterns};
 use crate::openai_responses::PROVIDER_ITEM_OWNER;
 use crate::projector::{
-    ProjectionError, ResolvedToolWireShape, WireProvider, openai_max_tokens, preflight_projected_body, project_tools,
+    ProjectionError, WireProvider, openai_max_tokens, preflight_projected_body, project_openai_function,
 };
 
 pub(crate) struct OpenAiResponsesProjector;
@@ -40,12 +40,19 @@ impl OpenAiResponsesProjector {
         let has_video_read = managed_account && request.tools.iter().any(|tool| tool.name == "video_read");
         let mut tool_count = 0;
         if !request.tools.is_empty() && compat.emit_tools() {
-            let mut tools = project_tools(&request.tools, ResolvedToolWireShape::OpenAiFunction)
-                .into_iter()
-                .filter_map(flatten_function_tool)
+            let mut tools = request
+                .tools
+                .iter()
+                .filter(|tool| !has_video_read || tool.name != "video_read")
+                .map(|tool| {
+                    let mut function = project_openai_function(tool);
+                    function["type"] = json!("function");
+                    // Match the non-strict default of Chat Completions tools.
+                    function["strict"] = Value::Bool(false);
+                    function
+                })
                 .collect::<Vec<_>>();
             if has_video_read {
-                tools.retain(|tool| tool.get("name").and_then(Value::as_str) != Some("video_read"));
                 tools.push(json!({"type":"video_read","execution":"client"}));
             }
             tool_count = tools.len();
@@ -73,16 +80,6 @@ impl OpenAiResponsesProjector {
     }
 }
 
-fn flatten_function_tool(tool: Value) -> Option<Value> {
-    let function = tool.get("function")?.as_object()?;
-    let mut flattened = function.clone();
-    flattened.insert("type".to_string(), json!("function"));
-    // Chat Completions tools are non-strict by default. Preserve that contract
-    // when the same ToolDef is projected to Responses.
-    flattened.insert("strict".to_string(), json!(false));
-    Some(Value::Object(flattened))
-}
-
 fn project_input(messages: &[Message], compat: &ProviderCompat) -> Vec<Value> {
     let mut input = Vec::new();
     let mut tool_use_ids = HashSet::new();
@@ -100,7 +97,7 @@ fn project_input(messages: &[Message], compat: &ProviderCompat) -> Vec<Value> {
                         && !id.is_empty()
                         && (!compat.sanitize_malformed_tool_calls() || !name.is_empty())
                     {
-                        tool_use_ids.insert(id.clone());
+                        tool_use_ids.insert(id.as_str());
                     }
                 }
                 for next in &messages[index + 1..] {
@@ -109,7 +106,7 @@ fn project_input(messages: &[Message], compat: &ProviderCompat) -> Vec<Value> {
                     }
                     for block in &next.content {
                         if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                            tool_result_ids.insert(tool_use_id.clone());
+                            tool_result_ids.insert(tool_use_id.as_str());
                         }
                     }
                 }
@@ -137,16 +134,16 @@ fn project_provider_items(message: &Message, input: &mut Vec<Value>) {
 fn project_user_message(
     message: &Message,
     compat: &ProviderCompat,
-    tool_use_ids: &HashSet<String>,
+    tool_use_ids: &HashSet<&str>,
     input: &mut Vec<Value>,
 ) {
     let mut content = Vec::new();
     for block in &message.content {
         match block {
             ContentBlock::Text { text } => {
-                let text = strip_patterns(text, compat);
+                let text = strip_patterns(text.clone(), compat);
                 if !text.is_empty() {
-                    content.push(json!({ "type": "input_text", "text": text }));
+                    content.push(openai_messages::text_part(Responses, text));
                 }
             }
             ContentBlock::Image { image_url } => {
@@ -158,17 +155,14 @@ fn project_user_message(
                     );
                     continue;
                 }
-                content.push(json!({
-                    "type": "input_image",
-                    "image_url": image_url.url
-                }));
+                content.push(openai_messages::image_part(Responses, &image_url.url));
             }
             ContentBlock::ToolResult {
                 tool_use_id,
                 content: output,
                 ..
             } => {
-                if compat.clean_orphan_tool_results() && !tool_use_ids.contains(tool_use_id) {
+                if compat.clean_orphan_tool_results() && !tool_use_ids.contains(tool_use_id.as_str()) {
                     tracing::warn!(
                         target: "aion_providers",
                         tool_call_id = %tool_use_id,
@@ -177,11 +171,7 @@ fn project_user_message(
                     );
                     continue;
                 }
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": tool_use_id,
-                    "output": output
-                }));
+                input.push(openai_messages::function_output(Responses, tool_use_id, output.clone()));
             }
             ContentBlock::ProviderItem { provider, item }
                 if provider == PROVIDER_ITEM_OWNER
@@ -206,14 +196,14 @@ fn project_user_message(
     }
 
     if !content.is_empty() {
-        input.push(json!({ "role": "user", "content": content }));
+        input.push(openai_messages::message(Role::User, Value::Array(content)));
     }
 }
 
 fn project_assistant_message(
     message: &Message,
     compat: &ProviderCompat,
-    tool_result_ids: &HashSet<String>,
+    tool_result_ids: &HashSet<&str>,
     input: &mut Vec<Value>,
 ) {
     let text = message
@@ -225,9 +215,9 @@ fn project_assistant_message(
         })
         .collect::<Vec<_>>()
         .join("");
-    let text = strip_patterns(&text, compat);
+    let text = strip_patterns(text, compat);
     if !text.is_empty() {
-        input.push(json!({ "role": "assistant", "content": text }));
+        input.push(openai_messages::message(Role::Assistant, Value::String(text)));
     }
 
     for block in &message.content {
@@ -250,7 +240,7 @@ fn project_assistant_message(
             );
             continue;
         }
-        if compat.clean_orphan_tool_calls() && !tool_result_ids.contains(id) {
+        if compat.clean_orphan_tool_calls() && !tool_result_ids.contains(id.as_str()) {
             tracing::warn!(
                 target: "aion_providers",
                 tool_call_id = %id,
@@ -260,7 +250,7 @@ fn project_assistant_message(
             continue;
         }
 
-        if let Some(item) = raw_function_call(extra) {
+        if let Some(item) = recorded_call(extra).filter(|item| item["type"] == "function_call") {
             input.push(item.clone());
             continue;
         }
@@ -270,31 +260,17 @@ fn project_assistant_message(
         } else {
             id.clone()
         };
-        input.push(json!({
-            "type": "function_call",
-            "call_id": call_id,
-            "name": name,
-            "arguments": serde_json::to_string(arguments).unwrap_or_default()
-        }));
+        input.push(openai_messages::function_call(
+            Responses,
+            &call_id,
+            name,
+            serde_json::to_string(arguments).unwrap_or_default(),
+        ));
     }
 }
 
-fn raw_function_call(extra: &Option<Value>) -> Option<&Value> {
-    extra
-        .as_ref()?
-        .get(PROVIDER_ITEM_OWNER)?
-        .get("function_call")
-        .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
-}
-
-fn strip_patterns(text: &str, compat: &ProviderCompat) -> String {
-    let mut result = text.to_string();
-    if let Some(patterns) = &compat.messages.strip_patterns {
-        for pattern in patterns {
-            result = result.replace(pattern, "");
-        }
-    }
-    result
+pub(crate) fn recorded_call(extra: &Option<Value>) -> Option<&Value> {
+    extra.as_ref()?.get(PROVIDER_ITEM_OWNER)?.get("function_call")
 }
 
 #[cfg(test)]
